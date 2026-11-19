@@ -53,6 +53,29 @@ test('vertex channel detection does not swallow ordinary relays', () => {
   assert.equal(isVertexChannel({ baseUrl: 'https://ai.comfly.org/v1', apiKey: 'sk-abc' }), false);
 });
 
+// 地址是 Vertex、Key 是别家的：必须在发请求前拦下。
+// 否则用户只会看到 Google 那句英文「API keys are not supported by this API」，
+// 看不出到底是 Key 错了还是地址错了。
+test('vertex names a foreign key before spending a request', async () => {
+  assert.throws(
+    () => createVertexProvider({ baseUrl: BASE, apiKey: 'sk-t-mismatch', model: 'gemini-3.1-flash-image' }),
+    (error) => error.code === 'VERTEX_KEY_FORMAT'
+      && /AQ\./.test(error.message)
+      && !error.message.includes('sk-t-mismatch'),   // 报错不能把 Key 带出去
+  );
+  // 正常形态不能被误拦：Express Key、Gemini Key 都放过，空 Key 由另一条分支报
+  assert.doesNotThrow(() => createVertexProvider({ baseUrl: BASE, apiKey: KEY }));
+  assert.doesNotThrow(() => createVertexProvider({ baseUrl: BASE, apiKey: 'AIza-normal' }));
+
+  // 连通测试也要提前说清楚，不能把英文 401 转述给用户
+  let called = false;
+  await assert.rejects(
+    createChannelProbe({ fetchImpl: async () => { called = true; return { ok: false, status: 401, text: async () => '' }; } })({ baseUrl: BASE, apiKey: 'sk-t-mismatch', model: '' }),
+    (error) => error.code === 'CHANNEL_TEST_FAILED' && /不是 Google 的/.test(error.message),
+  );
+  assert.equal(called, false, '形态不对就不该发请求');
+});
+
 // ── 连通测试：探针，不碰 /models ────────────────────────────────────────────
 // Express Mode 的 AQ. Key 调 GET /models 固定 401，用它测连通等于必然误报。
 test('connectivity test probes generateContent instead of listing models', async () => {

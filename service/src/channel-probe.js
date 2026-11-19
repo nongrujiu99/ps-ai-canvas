@@ -2,7 +2,7 @@
 
 const https = require('node:https');
 const { normalizeBaseUrl } = require('./providers/openai-compat');
-const { isVertexChannel, vertexGenerateUrl, PROBE_MODEL: VERTEX_PROBE_MODEL, classifyNetError, connectHint } = require('./providers/vertex');
+const { isVertexChannel, vertexGenerateUrl, PROBE_MODEL: VERTEX_PROBE_MODEL, isForeignKey, classifyNetError, connectHint } = require('./providers/vertex');
 const { isBflChannel, bflRoot, DEFAULT_TEXT_MODEL: BFL_DEFAULT_MODEL } = require('./providers/bfl');
 const { createNodeFetch } = require('./providers/node-fetch');
 const { problem } = require('./contract');
@@ -138,6 +138,13 @@ function bareId(id) {
 // Express Mode 根本不给列表，模型清单只能内置，面板会把这层说清楚。
 async function probeVertex(draft, { fetchImpl, timeoutMs }) {
   const started = Date.now();
+  // 地址是 Vertex、Key 是别家的：发过去必然是 401，而 Google 的英文原文
+  // 只会说「API keys are not supported」，看不出该改哪一项。先在这里说清楚。
+  if (isForeignKey(draft.apiKey)) {
+    throw problem('CHANNEL_TEST_FAILED',
+      '这个地址是 Vertex AI，但 Key 看起来不是 Google 的（Vertex 的 Key 以 AQ. 开头，'
+      + '中转站的 Key 通常是 sk- 开头）。请确认服务地址与 Key 来自同一家：换 Key，或把地址改成中转站地址。');
+  }
   let url;
   try {
     url = vertexGenerateUrl(draft.baseUrl, VERTEX_PROBE_MODEL);

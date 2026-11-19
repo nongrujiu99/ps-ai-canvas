@@ -80,6 +80,22 @@ function isVertexApiKey(apiKey) {
   return /^AQ\./i.test(String(apiKey || '').trim());
 }
 
+// 地址指向 Vertex，但 Key 明显是别家的（中转站 sk-、百炼 sk-…）时，Google 只会回一句
+// 英文的「API keys are not supported by this API. Expected OAuth2 access token」，
+// 用户看不出是「地址与 Key 不同源」。这里统一判定，生成与连通测试共用同一套说法。
+//
+// 只排除「明显不可能」的形态：AQ.（Express Mode）、AIza（Gemini API Key）、
+// OAuth2 的 JWT 与 access token。其余一律按「别家的 Key」处理——因为这套协议
+// 只通过 x-goog-api-key 传 Key，Bearer 令牌本来就不支持。
+function isForeignKey(apiKey) {
+  const key = String(apiKey || '').trim();
+  if (!key) return false;                                            // 空 Key 由调用方单独报
+  if (/^AQ\./i.test(key)) return false;                              // Vertex Express Mode
+  if (/^AIza/i.test(key)) return false;                              // Gemini API Key
+  if (/^eyJ/.test(key) || /^ya29\./.test(key)) return false;         // OAuth2
+  return true;
+}
+
 // Vertex 渠道的判定：地址是 Vertex 就算。
 //
 // 规范里「AQ. 开头 / 地址不含 /projects/」这两个特征是 Express Mode 的标志，
@@ -250,6 +266,14 @@ function createVertexProvider({
     throw problem('INVALID_ENDPOINT', '这个地址不是 Vertex AI 的接口：需要 https://aiplatform.googleapis.com/v1。');
   }
   if (!apiKey) throw problem('CHANNEL_NOT_CONFIGURED', '还没填 Vertex 的 API Key。');
+  // 先拦「地址是 Vertex、Key 是别家的」：否则要等一次网络往返，再把 Google 的
+  // 英文 401 转述给用户，而真正该做的是改 Key 或改地址。放在发请求前，省时间也省心。
+  if (isForeignKey(apiKey)) {
+    throw problem('VERTEX_KEY_FORMAT',
+      '服务地址是 Vertex AI，但 Key 看起来不是 Google 的（Vertex Express Mode 的 Key 以 AQ. 开头，'
+      + '中转站的 Key 通常是 sk- 开头）。请到 Google Cloud 的 Vertex AI Studio 生成 Key 后重填；'
+      + '如果你实际用的是中转站，请把服务地址改成该中转站地址（以 /v1 结尾）。');
+  }
 
   const root = vertexRoot(baseUrl);
   // 结果按 taskId 暂存：generateContent 是同步接口，提交那一刻图就已经回来了，
@@ -589,6 +613,7 @@ module.exports = {
   isVertexApiKey,
   isVertexChannel,
   isVertexExpress,
+  isForeignKey,
   vertexRoot,
   vertexGenerateUrl,
   sizeTierFor,
