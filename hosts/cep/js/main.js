@@ -25,7 +25,7 @@
     ? StudioLocalService.createLauncher({ extRoot: extRoot })
     : { readToken: function () { return null; }, canLaunch: function () { return false; }, ensure: function () { var error = new Error('启动器未加载，请重新安装扩展。'); error.code = 'NO_LAUNCHER'; return Promise.reject(error); } };
   var $ = function (id) { return document.getElementById(id); };
-  var controller = StudioPanel.createController({ host: host, service: service, notify: render, confirmCost: function () { return window.confirm('更多候选或重新生成会发起新的百炼请求，可能产生费用。继续吗？'); } });
+  var controller = StudioPanel.createController({ host: host, service: service, notify: render, confirmCost: function () { return window.confirm('更多候选或重新生成会再发起一次渠道请求，可能产生费用。继续吗？'); } });
 
   function fmtScale(value) {
     var n = Math.round(Number(value) * 1000) / 1000;
@@ -249,6 +249,8 @@
         : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
     // 切换模式后按选区状态重新评估按钮——用户很可能在没有选区时切到「选区编辑」。
     updateRunButton();
+    // 渠道按操作分配：切到扩图，顶部要显示 FLUX 的状态，不能还留着 Gemini。
+    paintProvider();
   }
   function values() {
     return {
@@ -293,6 +295,9 @@
   // 这些信息原来只埋在设置页里，用户往往是点了生成、失败之后才发现 Key 没填。
   // 文案判定在共享模块里（两端同一份），这里只管把结果画到 DOM 上。
   var serviceReady = false;
+  // 渠道视图缓存：渠道是按操作分配的，切模式时顶部这一行要跟着换内容，
+  // 但没必要每切一次就重新请求一次 /v1/channel。
+  var lastChannelView = null;
   var ensurePromise = null;
   // 「连接码不对」和「服务没起来」要分开：前者只能重填，后者面板能自己救。
   var providerNeedsManualToken = false;
@@ -342,15 +347,21 @@
     });
   }
 
+  function paintProvider() {
+    if (!lastChannelView) return;
+    var info = StudioChannelView.providerSummary(lastChannelView, controller.state().mode);
+    setProviderLine(info.label, info.detail, info.tone);
+    $('provider').title = info.text + '　点击查看或修改';
+    $('settings-status').textContent = info.tone === 'ok' ? '本地服务已连接。' : '已连接本地服务，但生成渠道还没配全。';
+  }
+
   function refreshProvider() {
     setProviderLine('本地服务', '正在检查…', '');
     service.channel().then(function (view) {
       serviceReady = true;
       providerNeedsManualToken = false;
-      var info = StudioChannelView.providerSummary(view);
-      setProviderLine(info.label, info.detail, info.tone);
-      $('provider').title = info.text + '　点击查看或修改';
-      $('settings-status').textContent = info.tone === 'ok' ? '本地服务已连接。' : '已连接本地服务，但生成渠道还没配全。';
+      lastChannelView = view;
+      paintProvider();
     }, function (error) {
       serviceReady = false;
       var message = (error && error.message) || '';
@@ -486,7 +497,7 @@
     try {
       service.setToken($('client-token').value);
       $('client-token').value = '';
-      service.status().then(function () {
+      service.channel().then(function () {
         serviceReady = true;
         providerNeedsManualToken = false;
         $('settings-status').textContent = '本地服务已连接。';

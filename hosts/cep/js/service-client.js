@@ -59,8 +59,9 @@
       cancel: function (id) { return request('DELETE', '/v1/jobs/' + encodeURIComponent(id)); },
       // 只重新下载已经生成好的结果图。用于「图出来了但下载失败」——不重新生成、不计费。
       recover: function (id) { return request('POST', '/v1/jobs/' + encodeURIComponent(id) + '/recover'); },
-      status: function () { return request('GET', '/v1/settings/status'); },
-      saveKey: function (apiKey, workspaceId) { return request('PUT', '/v1/settings/key', { apiKey: apiKey, workspaceId: workspaceId }); },
+      // 探活和读配置是同一个请求：GET /v1/channel 既证明连接码对、又带回当前路由。
+      // 旧的 /v1/settings/status 与 /v1/settings/key 是「业务空间 + API Key」时代的接口，
+      // 已经删掉了，别再往这两个路径上发请求。
       channel: function () { return request('GET', '/v1/channel'); },
       saveChannel: function (payload) { return request('PUT', '/v1/channel', payload); },
       // 只测不存：用面板里当前填的值敲一次渠道，确认地址、Key、模型名对得上。

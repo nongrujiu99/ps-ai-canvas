@@ -26,7 +26,7 @@ function isAllowedOrigin(origin, allowedOrigins) {
   });
 }
 
-function createServer({ jobManager, credentialStore, channelStore, channelTester, allowedOrigins = [], clientToken, maxBodyBytes = 160 * 1024 * 1024 }) {
+function createServer({ jobManager, channelStore, channelTester, allowedOrigins = [], clientToken, maxBodyBytes = 160 * 1024 * 1024 }) {
   if (!clientToken || typeof clientToken !== 'string') throw new Error('Local connection token is required');
   const expectedToken = Buffer.from(clientToken);
   function send(res, status, body, origin) {
@@ -141,9 +141,11 @@ function createServer({ jobManager, credentialStore, channelStore, channelTester
       if (req.method === 'POST' && path === '/v1/jobs') {
         const input = await readJson(req);
         const job = validateJob(input);
-        const settings = await credentialStore.read();
-        if (!settings || !settings.apiKey || !settings.workspaceId) {
-          const error = problem('NOT_CONFIGURED', '请先设置百炼 API Key 和业务空间。');
+        // 配置检查必须按操作来：同一个面板里，选区编辑走 Gemini、扩图走 FLUX。
+        // 用全局配置判断会让「只配了 Gemini」的用户在点扩图时看到一句不相干的报错。
+        const gate = await channelStore.readiness(job.operation);
+        if (!gate.ok) {
+          const error = problem('NOT_CONFIGURED', gate.reason);
           error.httpStatus = 409;
           throw error;
         }
@@ -198,20 +200,8 @@ function createServer({ jobManager, credentialStore, channelStore, channelTester
         send(res, 200, await channelTester(draft), origin);
         return;
       }
-      if (req.method === 'GET' && path === '/v1/settings/status') {
-        const settings = await credentialStore.read();
-        send(res, 200, { configured: !!(settings && settings.apiKey && settings.workspaceId), workspaceId: settings && settings.workspaceId || null }, origin);
-        return;
-      }
-      if (req.method === 'PUT' && path === '/v1/settings/key') {
-        const settings = await readJson(req);
-        if (!settings || typeof settings.apiKey !== 'string' || !settings.apiKey.trim() || typeof settings.workspaceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(settings.workspaceId)) {
-          throw problem('INVALID_SETTINGS', 'API Key 或业务空间 ID 无效。');
-        }
-        await credentialStore.save({ apiKey: settings.apiKey.trim(), workspaceId: settings.workspaceId });
-        send(res, 200, { configured: true, workspaceId: settings.workspaceId }, origin);
-        return;
-      }
+      // 旧的 /v1/settings/status 与 /v1/settings/key 是「业务空间 + API Key」时代的接口，
+      // 已经在按操作分渠道之后删掉：配置状态统一看 GET /v1/channel 的视图。
       const result = /^\/v1\/results\/([0-9a-f-]+)\/(\d+)(\/raw)?$/.exec(path);
       if (req.method === 'GET' && result) {
         const bytes = jobManager.getResult(result[1], Number(result[2]));

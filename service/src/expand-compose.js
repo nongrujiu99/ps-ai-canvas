@@ -882,7 +882,7 @@ async function encodeApiImage(bytes, maxBytes = API_IMAGE_MAX_BYTES) {
   return `data:image/jpeg;base64,${encoded.toString('base64')}`;
 }
 
-// 把「画布减去照片」拆成新增条带，规则与 aliyun.js / CEP 侧 bridge.jsx 的 newStrips 一致：
+// 把「画布减去照片」拆成新增条带，规则与 CEP 侧 bridge.jsx 的 newStrips 一致：
 // 扩张的那一侧向照片内让 1px，用来盖住比例反解带来的接缝。
 function expandStrips(frameW, frameH, b) {
   const strips = [];

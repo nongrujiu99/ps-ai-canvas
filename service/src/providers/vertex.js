@@ -396,7 +396,7 @@ function createVertexProvider({
     // generateContent 一次只回一个候选（传 candidateCount 直接 400）。面板的 2~4 张
     // 在这里没法兑现，就明说一句，别让人以为多花了钱、只是没显示出来。
     const notice = Number(job.n) > 1
-      ? '这个通道一次只出一张，已按 1 张生成（候选数量 2~4 只有百炼/中转站支持）。'
+      ? '这个通道一次只出一张，已按 1 张生成（候选数量 2~4 只有 OpenAI 兼容的中转站支持）。'
       : '';
     return { taskId, size: `${requested.width}*${requested.height}`, notice, seed,
       cost: { channel: 'openai', label: 'gemini', model, imageCount: 1 } };

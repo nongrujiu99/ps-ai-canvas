@@ -5,20 +5,24 @@
 }(this, function () {
   'use strict';
 
-  // 渠道设置视图：让用户在面板里自己切换「百炼 / 第三方 API」。
+  // 渠道设置视图：两条通道（Gemini / FLUX），按操作分配。
   //
   // 之前这个能力只存在于 openai.env + 终端命令里，等于只有开发者能用。
   // 这里只负责 DOM 渲染和事件，不碰业务逻辑——真正的校验、持久化、热切换都在服务端
   // channel-store.js，面板保存后下一次生成就生效，不需要重启服务。
   //
+  // 路由是**固定的**，不在面板里选：选区编辑和整图重绘走 Gemini，扩图走 FLUX 的
+  // 参数化 expand 端点。只有文生图允许选。这个约束写在服务端 FIXED_ROUTES 里，
+  // 面板只负责把它显示出来，不自己再判断一次。
+  //
   // 必须是 ES5（var + function）：PS 2021 之前的 CEP 内嵌 Chromium 61。
 
-  var CONTROLS = ['workspace-id', 'api-key', 'base-url', 'openai-key', 'openai-model', 'openai-model-custom', 'openai-size-mode', 'channel-name', 'bfl-key', 'bfl-base-url', 'bfl-model', 'bfl-model-custom', 'bfl-name', 'save-channel'];
+  var CONTROLS = ['base-url', 'openai-key', 'openai-model', 'openai-model-custom', 'openai-size-mode', 'channel-name', 'bfl-key', 'bfl-base-url', 'bfl-model', 'bfl-model-custom', 'bfl-name', 'generate-channel', 'save-channel'];
 
   // 「显示名称」的默认称呼。这个字面量只在这里写一次——设置页那段切换按钮、
   // 底部状态行、顶部渠道行三处都读它。以前分散在三处，改一处就出现「设置页叫
   // 第三方 API、顶部却叫 Gemini」这种自相矛盾的界面。
-  var DEFAULT_CHANNEL_NAME = '第三方 API';
+  var DEFAULT_CHANNEL_NAME = 'Gemini';
   var DEFAULT_BFL_NAME = 'FLUX';
 
   function channelName(channel, fallback) {
@@ -71,7 +75,7 @@
   function createChannelView(options) {
     var $ = options.$;
     var service = options.service;
-    var state = { kind: 'aliyun', locked: false, vertex: false, picked: false };
+    var state = { kind: 'gemini', locked: false, vertex: false, picked: false };
 
     // 地址是不是 Vertex。面板不引服务端代码，这里只做一个粗判：
     // 域名里出现 aiplatform / generativelanguage，或路径里出现 publishers/google/models，
@@ -185,37 +189,29 @@
     }
 
     function selectTab(kind) {
-      state.kind = kind === 'openai' ? 'openai' : (kind === 'bfl' ? 'bfl' : 'aliyun');
-      $('channel-aliyun-tab').className = 'seg' + (state.kind === 'aliyun' ? ' active' : '');
-      $('channel-openai-tab').className = 'seg' + (state.kind === 'openai' ? ' active' : '');
+      state.kind = kind === 'bfl' ? 'bfl' : 'gemini';
+      $('channel-openai-tab').className = 'seg' + (state.kind === 'gemini' ? ' active' : '');
       if ($('channel-bfl-tab')) $('channel-bfl-tab').className = 'seg' + (state.kind === 'bfl' ? ' active' : '');
-      $('channel-aliyun').className = 'channel-body' + (state.kind === 'aliyun' ? '' : ' hidden');
-      $('channel-openai').className = 'channel-body' + (state.kind === 'openai' ? '' : ' hidden');
+      $('channel-openai').className = 'channel-body' + (state.kind === 'gemini' ? '' : ' hidden');
       if ($('channel-bfl')) $('channel-bfl').className = 'channel-body' + (state.kind === 'bfl' ? '' : ' hidden');
-      // 百炼能测（/api/v1/models），但返回的是分页目录而不是 OpenAI 的 data[]，
-      // 探针还没接这一支。与其留一个点了必挨骂的按钮，不如先禁用并说清原因。
       var probe = $('test-channel');
       if (probe) {
-        probe.disabled = state.locked || state.kind === 'aliyun';
-        probe.title = state.kind === 'aliyun'
-          ? '百炼的列表格式不同，这一步还没接；先保存，再看生成时的真实报错'
-          : (state.kind === 'bfl'
-            ? '用一个只读请求验证 Key（BFL 走 /credits，顺带看余额），不会保存、不出图'
-            : '用一个只读请求验证地址和 Key（普通渠道走 /models，Vertex 走 generateContent 探针），不会保存');
+        probe.disabled = state.locked;
+        probe.title = state.kind === 'bfl'
+          ? '用一个只读请求验证 Key（BFL 走 /credits，顺带看余额），不会保存、不出图'
+          : '用一个只读请求验证地址和 Key（普通渠道走 /models，Vertex 走 generateContent 探针），不会保存';
       }
     }
 
+    // 设置页底部状态行：两块配置各说一句，用户一眼能看出「哪条通道配好了」。
     function label(view) {
-      if (view.kind === 'bfl') {
-        var bfl = view.bfl || {};
-        // 模型留空时服务端会用 flux-pro-1.1，这里显示同一件事，免得出现
-        // 「顶部写 FLUX · 未填模型，其实已经在用默认模型出图」的自相矛盾。
-        return channelName(bfl, DEFAULT_BFL_NAME) + ' · ' + (bfl.model || 'flux-pro-1.1（默认）');
-      }
-      if (view.kind !== 'openai') return '百炼';
-      // 只说「哪个渠道、哪个模型」。地址在上面的输入框里就摆着，再念一遍是噪音。
-      var model = view.openai && view.openai.model ? view.openai.model : '未填模型';
-      return channelName(view.openai) + ' · ' + model;
+      var gemini = view.gemini || {};
+      var bfl = view.bfl || {};
+      var geminiText = channelName(gemini) + ' · ' + (gemini.model || '未配模型');
+      // 模型留空时服务端会用 flux-pro-1.1，这里显示同一件事，免得出现
+      // 「顶部写 FLUX · 未填模型，其实已经在用默认模型出图」的自相矛盾。
+      var bflText = channelName(bfl, DEFAULT_BFL_NAME) + ' · ' + (bfl.model || 'flux-pro-1.1（默认）');
+      return geminiText + '　/　' + bflText;
     }
 
     // 顶部分段按钮的文案跟着「显示名称」走：用户刚在上面填完名字并保存，
@@ -242,28 +238,31 @@
     }
 
     function apply(view) {
-      var aliyun = view.aliyun || {};
-      var openai = view.openai || {};
+      var gemini = view.gemini || {};
       state.locked = Boolean(view.locked);
-      selectTab(view.kind);
+      // 保持用户当前打开的 tab；首次打开时落在 Gemini（选区编辑走它，最常配）。
+      selectTab(state.kind);
 
-      $('workspace-id').value = aliyun.workspaceId || '';
-      $('api-key').value = '';
-      $('api-key').placeholder = aliyun.hasKey ? '已保存，留空则沿用' : '输入后保存，不在面板回显';
+      // 文生图渠道：这是唯一一条用户可以改的路由。
+      var generate = $('generate-channel');
+      if (generate) {
+        generate.value = view.routes && view.routes.generate === 'bfl' ? 'bfl' : 'gemini';
+        generate.disabled = state.locked;
+      }
 
-      $('base-url').value = openai.baseUrl || '';
-      $('channel-name').value = openai.name || '';
-      syncTabName(openai);
-      var savedModel = openai.model || '';
-      state.vertex = openai.protocol === 'vertex' || isVertexAddress(openai.baseUrl);
+      $('base-url').value = gemini.baseUrl || '';
+      $('channel-name').value = gemini.name || '';
+      syncTabName(gemini);
+      var savedModel = gemini.model || '';
+      state.vertex = gemini.protocol === 'vertex' || isVertexAddress(gemini.baseUrl);
       state.picked = false;
       renderModels(savedModel, state.vertex);
       // 全新安装（从没保存过模型）时，尺寸模式也跟着推荐模型走。否则会出现
       // 「下拉选的是 Gemini、模式却是像素」这种界面上看不出问题的错配。
-      var sizeMode = openai.sizeMode === 'tier' ? 'tier' : 'pixels';
+      var sizeMode = gemini.sizeMode === 'tier' ? 'tier' : 'pixels';
       $('openai-size-mode').value = savedModel ? sizeMode : (state.vertex ? VERTEX_MODELS[0].sizeMode : MODELS[0].sizeMode);
       $('openai-key').value = '';
-      $('openai-key').placeholder = openai.hasKey ? '已保存，留空则沿用' : '输入后保存，不在面板回显';
+      $('openai-key').placeholder = gemini.hasKey ? '已保存，留空则沿用' : '输入后保存，不在面板回显';
 
       // BFL 那块永远是「回填已存的、没存过就摆默认值」。地址留空等于官方域名，
       // 所以输入框的 placeholder 直接写出来，用户不必去猜该不该填。
@@ -289,7 +288,6 @@
         var node = $(CONTROLS[i]);
         if (node) node.disabled = state.locked;
       }
-      $('channel-aliyun-tab').disabled = state.locked;
       $('channel-openai-tab').disabled = state.locked;
       if ($('channel-bfl-tab')) $('channel-bfl-tab').disabled = state.locked;
       return view;
@@ -307,36 +305,39 @@
       });
     }
 
+    function generateChoice() {
+      var node = $('generate-channel');
+      return node && node.value === 'bfl' ? 'bfl' : 'gemini';
+    }
+
     function payload() {
+      var generate = generateChoice();
       if (state.kind === 'bfl') {
         var pickedBfl = $('bfl-model').value;
         var bflModel = pickedBfl === CUSTOM ? $('bfl-model-custom').value.trim() : String(pickedBfl || '').trim();
         return {
-          kind: 'bfl',
-          // 留空就交给服务端回落官方域名；不在这里补默认值，
-          // 否则用户以后再改默认域名时，这里还留着一份写死的副本。
-          baseUrl: $('bfl-base-url').value.trim(),
-          apiKey: $('bfl-key').value.trim(),
-          model: bflModel,
-          name: $('bfl-name').value.trim()
+          generate: generate,
+          bfl: {
+            // 留空就交给服务端回落官方域名；不在这里补默认值，
+            // 否则用户以后再改默认域名时，这里还留着一份写死的副本。
+            baseUrl: $('bfl-base-url').value.trim(),
+            apiKey: $('bfl-key').value.trim(),
+            model: bflModel,
+            name: $('bfl-name').value.trim()
+          }
         };
       }
-      if (state.kind === 'openai') {
-        var picked = $('openai-model').value;
-        var model = picked === CUSTOM ? $('openai-model-custom').value.trim() : String(picked || '').trim();
-        return {
-          kind: 'openai',
+      var picked = $('openai-model').value;
+      var model = picked === CUSTOM ? $('openai-model-custom').value.trim() : String(picked || '').trim();
+      return {
+        generate: generate,
+        gemini: {
           baseUrl: $('base-url').value.trim(),
           apiKey: $('openai-key').value.trim(),
           model: model,
           name: $('channel-name').value.trim(),
           sizeMode: $('openai-size-mode').value
-        };
-      }
-      return {
-        kind: 'aliyun',
-        workspaceId: $('workspace-id').value.trim(),
-        apiKey: $('api-key').value.trim()
+        }
       };
     }
 
@@ -401,31 +402,32 @@
     // 「测试」只读不写：不保存、不动凭据库，所以渠道被配置文件锁定时也允许点
     // （锁定只是不让改，验证当前这套能不能用反而更需要它）。
     function test() {
-      if (state.kind === 'aliyun') {
-        setTestStatus('百炼的连通测试还没接（列表格式不同）。先保存，再看生成时的真实报错。', 'warn');
-        return Promise.resolve(null);
-      }
       if (!service.testChannel) {
         setTestStatus('当前客户端不支持连通测试。', 'error');
         return Promise.resolve(null);
       }
       var bfl = state.kind === 'bfl';
       var data = payload();
+      // 连通测试仍然用「扁平 + kind」的老形状：服务端的 resolveDraft 两种都认，
+      // 而扁平写法在旧面板副本上也能跑通，没必要为了这一个请求再造一套结构。
+      var draft = bfl
+        ? { kind: 'bfl', baseUrl: data.bfl.baseUrl, apiKey: data.bfl.apiKey, model: data.bfl.model }
+        : { kind: 'openai', baseUrl: data.gemini.baseUrl, apiKey: data.gemini.apiKey, model: data.gemini.model, sizeMode: data.gemini.sizeMode };
       // BFL 的地址和模型都能留空（官方域名 + 内置默认模型），没必要拿它们拦住测试：
       // 这两项在 BFL 上不存在「填错就静默失效」，先验 Key 才有意义。
-      if (!data.baseUrl && !bfl) {
+      if (!draft.baseUrl && !bfl) {
         setTestStatus('请先填写服务地址。', 'error');
         return Promise.resolve(null);
       }
       // Vertex 的探针用内置模型，跟下拉里选了什么无关，所以这里不拦「没选模型」。
-      if (!data.model && !bfl && !isVertexAddress(data.baseUrl)) {
+      if (!draft.model && !bfl && !isVertexAddress(draft.baseUrl)) {
         setTestStatus('请先选择模型。', 'error');
         return Promise.resolve(null);
       }
       setTestStatus('正在测试…');
       var button = $('test-channel');
       if (button) button.disabled = true;
-      return service.testChannel(data).then(function (result) {
+      return service.testChannel(draft).then(function (result) {
         var info = describeTest(result);
         setTestStatus(info.text, info.tone);
         return result;
@@ -446,7 +448,7 @@
       setStatus('正在保存…');
       return service.saveChannel(payload()).then(function (view) {
         apply(view);
-        setStatus('已保存，下一次生成就会使用「' + label(view) + '」。', 'ok');
+        setStatus('已保存，下一次生成就会按新路由使用：' + label(view) + '。', 'ok');
         return view;
       }, function (error) {
         setStatus(error.message || '保存失败。', 'error');
@@ -455,8 +457,7 @@
     }
 
     function bind() {
-      $('channel-aliyun-tab').onclick = function () { selectTab('aliyun'); };
-      $('channel-openai-tab').onclick = function () { selectTab('openai'); };
+      $('channel-openai-tab').onclick = function () { selectTab('gemini'); };
       if ($('channel-bfl-tab')) $('channel-bfl-tab').onclick = function () { selectTab('bfl'); };
       $('save-channel').onclick = save;
       if ($('openai-model')) $('openai-model').onchange = onModelChange;
@@ -472,17 +473,32 @@
   // （CEP 与 UXP 各一份 main.js），写在各自入口里必然会分叉——就像当年 panel.js
   // 合并之前那样，同一个状态在两端显示出不同结论。
   //
+  // 渠道已经改成按操作分配：同一个面板里选区编辑走 Gemini、扩图走 FLUX。
+  // 所以这里必须知道「当前是什么模式」，一行才够显示对的那条。
+  //
   // 返回 tone：ok=可用，warn=连上了但没配全，error=没连上。
-  // label 是固定类别（第三方 API / 百炼 / 本地服务），detail 是变化的那半截
+  // label 是固定类别（Gemini / FLUX / 本地服务），detail 是变化的那半截
   // （模型名、或下一步该干什么）。面板把 detail 画成胶囊、用 tone 上色，
   // 所以这一拆分必须和 CSS 的 `.provider-chip` 对齐。text 保留给 tooltip 与老调用方。
   function summary(label, detail, tone) {
     return { label: label, detail: detail, text: label + ' · ' + detail, tone: tone };
   }
-  function providerSummary(view) {
+
+  // 面板的三种模式 → 服务端路由表里的 operation。edit 一定走 editMasked：
+  // 勾了「整张画面重绘」时服务端也还是 Gemini，显示上不必区分。
+  function routeKeyForMode(mode) {
+    if (mode === 'expand') return 'expand';
+    if (mode === 'generate') return 'generate';
+    return 'editMasked';
+  }
+
+  function providerSummary(view, mode) {
     if (!view) return summary('本地服务未连接', '填写连接码', 'error');
-    var suffix = view.locked ? '（已锁定）' : '';
-    if (view.kind === 'bfl') {
+    var routes = view.routes || { editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl', generate: 'gemini' };
+    var route = routes[routeKeyForMode(mode)] === 'bfl' ? 'bfl' : 'gemini';
+    var suffix = view.locked && route === 'gemini' ? '（已锁定）' : '';
+
+    if (route === 'bfl') {
       var bfl = view.bfl || {};
       var bflLabel = channelName(bfl, DEFAULT_BFL_NAME);
       // 地址在 BFL 上没有必须填的说法，所以这里只卡 Key。
@@ -490,20 +506,15 @@
       // 模型留空 = 用内置默认。显示出来，别让顶部写着「未填模型」却已经在出图。
       return summary(bflLabel, (bfl.model || 'flux-pro-1.1') + suffix, 'ok');
     }
-    if (view.kind === 'openai') {
-      var openai = view.openai || {};
-      // 用户给渠道起的名字（设置页「显示名称」）。留空就回落默认称呼，
-      // 回落规则统一在 channelName() 里，设置页按钮和这里读的是同一个函数。
-      var label = channelName(openai);
-      if (!openai.baseUrl) return summary(label, '未填服务地址', 'warn');
-      if (!openai.hasKey) return summary(label, '未填 API Key', 'warn');
-      if (!openai.model) return summary(label, '未填模型', 'warn');
-      return summary(label, openai.model + suffix, 'ok');
-    }
-    var aliyun = view.aliyun || {};
-    if (!aliyun.hasKey) return summary('百炼', '未填 API Key', 'warn');
-    if (!aliyun.workspaceId) return summary('百炼', '未填业务空间', 'warn');
-    return summary('百炼', aliyun.workspaceId + suffix, 'ok');
+
+    var gemini = view.gemini || {};
+    // 用户给渠道起的名字（设置页「显示名称」）。留空就回落默认称呼，
+    // 回落规则统一在 channelName() 里，设置页按钮和这里读的是同一个函数。
+    var label = channelName(gemini);
+    if (!gemini.baseUrl) return summary(label, '未填服务地址', 'warn');
+    if (!gemini.hasKey) return summary(label, '未填 API Key', 'warn');
+    if (!gemini.model) return summary(label, '未填模型', 'warn');
+    return summary(label, gemini.model + suffix, 'ok');
   }
 
   return { createChannelView: createChannelView, providerSummary: providerSummary };

@@ -181,7 +181,7 @@ async function tryEdit(sample, model, size, mode) {
   const usable = summary.filter((s) => s.results.some((r) => r.ok));
   if (usable.length === 0) {
     line('  可用', '无 —— 该站可能不支持 images/edits');
-    process.stdout.write('  没有 edits 就只能整图重绘，和现在的百炼扩图相比没有优势。\n');
+    process.stdout.write('  没有 edits 就只能整图重绘，扩图的接缝会比带 mask 的渠道更差。\n');
   } else {
     for (const item of usable) {
       const working = item.results.filter((r) => r.ok);

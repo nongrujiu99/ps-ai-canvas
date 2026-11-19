@@ -409,7 +409,7 @@ function createBflProvider({
 
     // BFL 一次只出一张，没有 n 参数。别让人以为多花了钱、只是没显示出来。
     const notes = [];
-    if (Number(job.n) > 1) notes.push('这个通道一次只出一张，已按 1 张生成（候选数量 2~4 只有百炼/中转站支持）');
+    if (Number(job.n) > 1) notes.push('这个通道一次只出一张，已按 1 张生成（候选数量 2~4 只有 OpenAI 兼容的中转站支持）');
     if (hasChinese(prompt)) notes.push('FLUX 是英文模型，中文提示词通常效果打折');
     return { taskId, size: `${requested.width}*${requested.height}`, notice: notes.length ? notes.join('；') + '。' : '', seed,
       cost: { channel: 'bfl', endpoint, pixels: requested.width * requested.height, imageCount: 1 } };

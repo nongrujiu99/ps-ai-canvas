@@ -107,8 +107,13 @@
     </header>
 
     <button class="provider ok" type="button">
-      <span class="provider-label">百炼</span>
-      <span class="provider-chip">wanx2.1-imageedit</span>
+      <span class="provider-label">Gemini</span>
+      <span class="provider-chip">gemini-3.1-flash-image</span>
+      <span class="provider-go" aria-hidden="true">›</span>
+    </button>
+    <button class="provider ok" type="button">
+      <span class="provider-label">FLUX</span>
+      <span class="provider-chip">flux-pro-1.1</span>
       <span class="provider-go" aria-hidden="true">›</span>
     </button>
     <button class="provider warn" type="button">
@@ -117,7 +122,7 @@
       <span class="provider-go" aria-hidden="true">›</span>
     </button>
     <button class="provider error" type="button">
-      <span class="provider-label">第三方 API</span>
+      <span class="provider-label">FLUX</span>
       <span class="provider-chip">未填 API Key</span>
       <span class="provider-go" aria-hidden="true">›</span>
     </button>
@@ -248,13 +253,19 @@
           <h3>生成渠道</h3>
           <span class="lock">由配置文件锁定</span>
         </div>
-        <div class="segmented" role="group">
-          <button class="seg active">百炼</button>
-          <button class="seg">第三方 API</button>
+        <!-- 路由常显在最前：先决定「生成」用哪条，再填下面两块凭据。 -->
+        <div class="channel-body">
+          <label>文生图渠道<select><option>Gemini</option><option>FLUX</option></select></label>
+          <p class="hint">只决定「生成」用哪条；选区编辑与整图重绘固定 Gemini，扩图固定 FLUX。下面两块只填凭据。</p>
+        </div>
+        <div class="segmented" data-count="2" role="group" aria-label="渠道凭据">
+          <button class="seg active">Gemini</button>
+          <button class="seg">FLUX</button>
         </div>
         <div class="channel-body">
-          <label>业务空间 ID<input placeholder="workspace_xxx"></label>
+          <label>服务地址<input placeholder="https://xxx.com/v1"></label>
           <label>API Key<input type="password" placeholder="输入后保存，不在面板回显"></label>
+          <label>Gemini 模型<select><option>gemini-3.1-flash-image（推荐）</option></select></label>
         </div>
         <div class="channel-actions">
           <button class="primary">保存</button>

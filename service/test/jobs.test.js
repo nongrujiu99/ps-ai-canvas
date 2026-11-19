@@ -286,7 +286,7 @@ test('原有 notice 与成本提示 coexisting，且只追加一次', async () =
 test('只重下失败的任务在 recover 成功时也能补上成本提示', async () => {
   let downloads = 0;
   const provider = {
-    submit: async () => ({ taskId: 'cost-3', cost: { channel: 'aliyun', model: 'wan2.7-image', imageCount: 1 } }),
+    submit: async () => ({ taskId: 'cost-3', cost: { channel: 'openai', label: 'Gemini', model: 'gemini-3.1-flash-image', imageCount: 1 } }),
     poll: async () => ({ status: 'SUCCEEDED', resultUrls: ['u'] }),
     download: async () => {
       downloads++;

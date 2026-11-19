@@ -34,16 +34,21 @@ test('多张图时 credits 按张数累加', () => {
   assert.match(text, /消耗 16 credits/);
 });
 
-test('Gemini / 百炼 / 中转站都是估算，明确带「约」和「以账单为准」', () => {
+test('Gemini / 中转站都是估算，明确带「约」和「以账单为准」', () => {
   for (const cost of [
     { channel: 'openai', label: 'gemini', model: 'gemini-3.1-flash-image', imageCount: 1 },
-    { channel: 'aliyun', model: 'wan2.7-image', imageCount: 1 },
     { channel: 'openai', label: '中转站', model: 'gpt-image-1', imageCount: 1 }
   ]) {
     const text = describe(cost);
     assert.match(text, /约消耗/);
     assert.match(text, /以账单为准/);
   }
+});
+
+// 百炼渠道已经整体移除。留着它的兜底价，会让一条根本不会发生的成本路径继续被算出来。
+test('百炼已经移除：没有它的兜底价，也不会给出成本文案', () => {
+  assert.equal(perImageUsd('aliyun', 'wan2.7-image'), 0);
+  assert.equal(describe({ channel: 'aliyun', model: 'wan2.7-image', imageCount: 1 }), '');
 });
 
 test('显式 label 优先：中转站不会被误标成 Gemini', () => {

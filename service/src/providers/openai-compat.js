@@ -8,7 +8,7 @@
 // 返回可能是 {data:[{b64_json}]}、{data:[{url}]} 或 {images:[...]}，
 // 三种都接，统一收敛成 Buffer 交给外层「提交—轮询—下载」。
 //
-// 与 aliyun.js 最大的不同：这里**有 mask**。
+// 这套协议（以及 BFL 的 fill 端点）**有 mask**，而 Gemini 没有——这是选渠道时最实质的差别。
 // OpenAI 的语义是「mask 里透明的像素 = 需要重绘的区域」，正好对应扩图要补的边缘，
 // 所以扩图不再需要靠「预填充 + 期望模型别乱动」来间接约束，而是直接告诉它
 // 哪块能动、哪块不能动。这也是当初想换 GPT 系列的唯一实质理由。
@@ -114,7 +114,7 @@ function aspectBox(ratio, side = SAFE_FALLBACK_SIDE) {
   return { width: snap(width), height: snap(height) };
 }
 
-// 扩图的提示词搬到了 ../expand-prompt：它跟百炼共用同一套，
+// 扩图的提示词搬到了 ../expand-prompt：它跟 Gemini 共用同一套，
 // 而且「必须画出内容 / 不许涂成一片白」这类约束一旦写错，扩展区就会变成一块白雾。
 const DEFAULT_FILL_PROMPT = '按原图的材质、光线和景深补全被遮罩的区域，与周围自然衔接。';
 

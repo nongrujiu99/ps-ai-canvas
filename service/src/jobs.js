@@ -69,7 +69,7 @@ function createJobManager({ provider, providerFactory, now = Date.now, sleep = (
       .replace(/\bAQ\.[A-Za-z0-9_-]{8,}/g, 'AQ.***')
       // BFL：x-key 传的 bfl_ 前缀 Key。
       .replace(/\bbfl_[A-Za-z0-9_-]{8,}/g, 'bfl_***')
-      // 通用 Bearer 令牌（百炼 / 中转站的 Authorization: Bearer）。
+      // 通用 Bearer 令牌（OpenAI 兼容中转站的 Authorization: Bearer）。
       .replace(/(Bearer\s+)[A-Za-z0-9._-]{8,}/gi, '$1***');
   }
 

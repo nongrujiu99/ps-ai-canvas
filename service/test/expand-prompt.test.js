@@ -64,7 +64,7 @@ test('第二次尝试会点名上一版的失败方式', () => {
   assert.notEqual(first, second);
 });
 
-test('百炼那种「预填充底稿」模式用另一套说法', () => {
+test('没有遮罩时「预填充底稿」模式用另一套说法', () => {
   const masked = buildExpandPrompt('延伸', { bounds, canvas, masked: true });
   const prefill = buildExpandPrompt('延伸', { bounds, canvas, masked: false });
   assert.match(masked, /遮罩标出的透明区域/);

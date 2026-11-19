@@ -50,8 +50,7 @@ function bflCredits(endpoint, pixelCount) {
 // 按渠道给的默认价（模型名没匹配到时的兜底）。
 const CHANNEL_DEFAULT_USD = {
   bfl: 0.04,
-  openai: 0.039, // Vertex/Gemini
-  aliyun: 0.038
+  openai: 0.039 // Vertex/Gemini
 };
 
 function perImageUsd(channel, model) {
@@ -92,7 +91,7 @@ function describe(cost) {
   if (!(each > 0)) return '';
   const usd = each * imageCount;
   // 中转站价格由对方自定，公开价只能是个数量级参考，文案要说清。
-  const label = cost.label || (channel === 'openai' ? '公开价' : channel === 'aliyun' ? '百炼' : '公开价');
+  const label = cost.label || '公开价';
   return '本次约消耗 ¥' + yuan(usd) + '（' + label + '估算，实际以账单为准）';
 }
 

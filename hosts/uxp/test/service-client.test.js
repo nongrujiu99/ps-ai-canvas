@@ -27,9 +27,9 @@ test('UXP client includes the paired local code on later requests', async () => 
   const items = new Map();
   const store = { getItem: (key) => items.get(key), setItem: (key, value) => items.set(key, value) };
   let sent;
-  const fetchImpl = async (_url, init) => { sent = init.headers; return new Response(JSON.stringify({ configured: false }), { headers: { 'content-type': 'application/json' } }); };
+  const fetchImpl = async (_url, init) => { sent = init.headers; return new Response(JSON.stringify({ version: 2 }), { headers: { 'content-type': 'application/json' } }); };
   const client = createClient('http://127.0.0.1:32145', fetchImpl, store);
   client.setToken('a'.repeat(43));
-  await client.status();
+  await client.channel();
   assert.equal(sent['X-STUDIO-Token'], 'a'.repeat(43));
 });

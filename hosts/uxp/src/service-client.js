@@ -25,8 +25,9 @@ function createClient(base = 'http://127.0.0.1:32145', fetchImpl = fetch, tokenS
     cancel: async (id) => (await request('DELETE', '/v1/jobs/' + encodeURIComponent(id))).json(),
     // 只重新下载已经生成好的结果图。用于「图出来了但下载失败」——不重新生成、不计费。
     recover: async (id) => (await request('POST', '/v1/jobs/' + encodeURIComponent(id) + '/recover')).json(),
-    status: async () => (await request('GET', '/v1/settings/status')).json(),
-    saveKey: async (apiKey, workspaceId) => (await request('PUT', '/v1/settings/key', { apiKey, workspaceId })).json(),
+    // 探活和读配置是同一个请求：GET /v1/channel 既证明连接码对、又带回当前路由。
+    // 旧的 /v1/settings/status 与 /v1/settings/key 是「业务空间 + API Key」时代的接口，
+    // 已经删掉了，别再往这两个路径上发请求。
     channel: async () => (await request('GET', '/v1/channel')).json(),
     saveChannel: async (payload) => (await request('PUT', '/v1/channel', payload)).json(),
     // 只测不存：用面板里当前填的值敲一次渠道，确认地址、Key、模型名对得上。

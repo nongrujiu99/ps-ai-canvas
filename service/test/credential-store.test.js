@@ -39,15 +39,22 @@ test('saving and reading settings round-trips without changing the public status
     throw new Error('unexpected operation');
   };
   const store = createCredentialStore({ run });
-  await store.save({ apiKey: 'sk-test-only', workspaceId: 'workspace_1' });
-  assert.deepEqual(await store.read(), { apiKey: 'sk-test-only', workspaceId: 'workspace_1' });
+  await store.save({ apiKey: 'sk-test-only' });
+  assert.deepEqual(await store.read(), { apiKey: 'sk-test-only' });
   await store.clear();
   assert.equal(await store.read(), null);
+});
+
+test('旧版本存下的 workspaceId 不影响新代码读 Key', async () => {
+  // 百炼时代存进去的是 { apiKey, workspaceId }。多出来的字段必须直接忽略，
+  // 否则升级后所有老用户都会看到「无法读取凭据」，要重填一遍 Key 才能用。
+  const legacy = createCredentialStore({ run: async () => JSON.stringify({ apiKey: 'sk-legacy', workspaceId: 'llm-abc123' }) });
+  assert.deepEqual(await legacy.read(), { apiKey: 'sk-legacy' });
 });
 
 test('invalid stored content and runner errors never include the raw key in exceptions', async () => {
   const corrupt = createCredentialStore({ run: async () => '{invalid-json' });
   await assert.rejects(corrupt.read(), { code: 'CREDENTIAL_READ' });
   const failing = createCredentialStore({ run: async () => { throw new Error('sk-secret was rejected'); } });
-  await assert.rejects(failing.save({ apiKey: 'sk-secret', workspaceId: 'workspace' }), (error) => error.code === 'CREDENTIAL_WRITE' && !error.message.includes('sk-secret'));
+  await assert.rejects(failing.save({ apiKey: 'sk-secret' }), (error) => error.code === 'CREDENTIAL_WRITE' && !error.message.includes('sk-secret'));
 });

@@ -4,8 +4,8 @@ const sharp = require('sharp');
 const { problem } = require('./contract');
 
 // Photoshop 抓取的高分辨率照片 PNG 很容易超过 10 MB（2048×2560 写实照片常在
-// 12~25 MB）。本地上限只用于防止异常巨大数据撑爆内存，真正的上传体积由
-// providers/aliyun.js 里的压缩逻辑控制。
+// 12~25 MB）。本地上限只用于防止异常巨大数据撑爆内存，真正的上传体积由各渠道
+// 适配器自己控制（Gemini 按 1K/2K/4K 档位、BFL 有 20MB 硬限）。
 const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
 
 // 本地服务是单线程 HTTP：一张 8192² 的图逐像素扫一遍是 6700 万次迭代，
@@ -196,7 +196,7 @@ async function prepareExpansion(pngBytes, maskBytes, inspection) {
   return { originalPng, ...scales };
 }
 
-// 指令式图像编辑模型（wan2.7 / qwen-image-2.0 等）没有 scales 参数，只接受
+// 指令式图像编辑模型（Gemini 的 generateContent 等）没有 scales 参数，只接受
 // 「一张图 + 一句指令 + 指定输出尺寸」。所以扩图不能再说「往右扩 1.234 倍」，
 // 而要先把照片铺满目标画布：延伸区变成颜色和光影连续、但没有具体内容的色带，
 // 模型只需把色带重绘成真实细节。

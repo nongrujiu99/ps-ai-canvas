@@ -2,8 +2,8 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('read', 'write', 'delete')]
     [string]$Operation,
-    [ValidatePattern('^Studio\.AiImg\.(Bailian|ThirdParty|BFL|Test\.[0-9a-fA-F-]+)$')]
-    [string]$Target = 'Studio.AiImg.Bailian'
+    [ValidatePattern('^Studio\.AiImg\.(ThirdParty|BFL|Test\.[0-9a-fA-F-]+)$')]
+    [string]$Target = 'Studio.AiImg.ThirdParty'
 )
 
 $ErrorActionPreference = 'Stop'

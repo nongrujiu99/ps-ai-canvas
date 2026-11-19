@@ -149,30 +149,30 @@
           <h3>生成渠道</h3>
           <span id="channel-lock" class="lock hidden">由配置文件锁定</span>
         </div>
-        <div class="segmented" data-count="3" role="group" aria-label="生成渠道">
-          <button id="channel-aliyun-tab" class="seg active" data-channel="aliyun">百炼</button>
-          <button id="channel-openai-tab" class="seg" data-channel="openai">第三方 API</button>
+        <!-- 先选「生成」走哪条，再填两块凭据：路由常显、不在 tab 里，切 tab 不会改这里。 -->
+        <div class="channel-body">
+          <label for="generate-channel">文生图渠道<select id="generate-channel"><option value="gemini">Gemini</option><option value="bfl">FLUX</option></select></label>
+          <p class="hint">只决定「生成」用哪条；选区编辑与整图重绘固定 Gemini，扩图固定 FLUX。下面两块只填凭据。</p>
+        </div>
+        <div class="segmented" data-count="2" role="group" aria-label="渠道凭据">
+          <button id="channel-openai-tab" class="seg active" data-channel="gemini">Gemini</button>
           <button id="channel-bfl-tab" class="seg" data-channel="bfl">FLUX</button>
         </div>
-        <div id="channel-aliyun" class="channel-body">
-          <label for="workspace-id">业务空间 ID<input id="workspace-id" autocomplete="off" placeholder="workspace_xxx"></label>
-          <label for="api-key">API Key<input id="api-key" type="password" autocomplete="off" placeholder="输入后保存，不在面板回显"></label>
-        </div>
-        <div id="channel-openai" class="channel-body hidden">
+        <div id="channel-openai" class="channel-body">
           <label for="base-url">服务地址<input id="base-url" autocomplete="off" placeholder="https://xxx.com/v1"></label>
           <label for="openai-key">API Key<input id="openai-key" type="password" autocomplete="off" placeholder="输入后保存，不在面板回显"></label>
-          <label for="openai-model">模型<select id="openai-model"></select></label>
+          <label for="openai-model">Gemini 模型<select id="openai-model"></select></label>
           <label id="openai-model-custom-wrap" class="hidden" for="openai-model-custom">自定义模型名<input id="openai-model-custom" autocomplete="off" placeholder="渠道文档里的模型 ID"></label>
           <label for="openai-size-mode">尺寸模式<select id="openai-size-mode"><option value="pixels">像素尺寸（gpt-image 系）</option><option value="tier">档位 1K/2K/4K（Gemini 系）</option></select></label>
-          <label for="channel-name">显示名称 · 可留空<input id="channel-name" autocomplete="off" placeholder="默认显示「第三方 API」"></label>
+          <label for="channel-name">显示名称 · 可留空<input id="channel-name" autocomplete="off" placeholder="默认显示「Gemini」"></label>
         </div>
         <div id="channel-bfl" class="channel-body hidden">
           <label for="bfl-key">API Key<input id="bfl-key" type="password" autocomplete="off" placeholder="bfl_ 开头，输入后保存，不在面板回显"></label>
-          <label for="bfl-model">文生图模型<select id="bfl-model"></select></label>
+          <label for="bfl-model">FLUX 文生图模型<select id="bfl-model"></select></label>
           <label id="bfl-model-custom-wrap" class="hidden" for="bfl-model-custom">自定义模型名<input id="bfl-model-custom" autocomplete="off" placeholder="BFL 文档里的模型 ID"></label>
+          <p class="hint">这个模型只用于「生成」；扩图走 FLUX 的参数化端点，不读它。</p>
           <label for="bfl-name">显示名称 · 可留空<input id="bfl-name" autocomplete="off" placeholder="默认显示「FLUX」"></label>
           <label for="bfl-base-url">服务地址 · 留空用官方<input id="bfl-base-url" autocomplete="off" placeholder="https://api.bfl.ai"></label>
-          <p class="hint">扩图和选区编辑不需要选模型：BFL 各有一个专用端点，模型只管文生图。</p>
         </div>
         <div class="channel-actions">
           <button id="save-channel" class="primary">保存</button>
@@ -250,6 +250,7 @@
         result: q.result || 'ok',                                   // ok | timeout | size
         durationMs: q.speed === 'fast' ? 5000 : 20000,
         channelMode: q.channel || 'ready',                          // ready | nokey | locked
+        generateRoute: q.gen || 'gemini',                           // gemini | bfl
         serviceOnline: q.service !== 'offline'
       };
 
@@ -289,19 +290,26 @@
       }
 
       function channelView() {
-        var openai = {
+        var gemini = {
           baseUrl: 'https://ai.comfly.org/v1',
-          model: 'gpt-image-2.6-flare',
-          sizeMode: 'pixels',
+          model: 'gemini-3.1-flash-image',
+          sizeMode: 'tier',
           maxPixels: 16777216,
           hasKey: demo.channelMode !== 'nokey'
         };
         return {
-          kind: demo.channelKind || 'openai',
+          version: 2,
+          // 路由是固定的，演示里也得照实摆出来，否则顶部渠道行会显示错的那条。
+          routes: {
+            editMasked: 'gemini',
+            editWhole: 'gemini',
+            expand: 'bfl',
+            generate: demo.generateRoute === 'bfl' ? 'bfl' : 'gemini'
+          },
+          routeLabels: { gemini: 'Gemini', bfl: 'FLUX' },
           locked: demo.channelMode === 'locked',
           lockedNote: demo.channelMode === 'locked' ? '渠道已由 openai.env 的 STUDIO_PROVIDER 固定，改这里不会生效。' : '',
-          aliyun: { workspaceId: 'ws_demo_0001', hasKey: false },
-          openai: openai,
+          gemini: gemini,
           bfl: {
             baseUrl: 'https://api.bfl.ai',
             model: 'flux-pro-1.1',
@@ -368,10 +376,7 @@
               if (!next) throw new Error('连接码不能为空。');
               token = next;
             },
-            status: function () {
-              if (!demo.serviceOnline) return offline();
-              return Promise.resolve({ configured: demo.channelMode !== 'nokey', workspaceId: channelView().aliyun.workspaceId });
-            },
+            // 探活本身就是读渠道视图：真客户端也只有一个 GET /v1/channel。
             channel: function () {
               if (!demo.serviceOnline) return offline();
               return Promise.resolve(channelView());
@@ -380,26 +385,22 @@
               if (!demo.serviceOnline) return offline();
               var view = channelView();
               if (view.locked) return Promise.reject(new Error('渠道由配置文件锁定，无法在面板修改。'));
-              if (payload.kind === 'bfl') {
-                view.kind = 'bfl';
-                view.bfl.baseUrl = payload.baseUrl || 'https://api.bfl.ai';
-                view.bfl.model = payload.model || '';
-                view.bfl.name = payload.name || '';
-                if (payload.apiKey) view.bfl.hasKey = true;
-                return Promise.resolve(view);
+              // 新形状：{generate, gemini|bfl}。路由和凭据分开存，互不覆盖。
+              if (payload.generate) demo.generateRoute = payload.generate === 'bfl' ? 'bfl' : 'gemini';
+              if (payload.bfl) {
+                view.bfl.baseUrl = payload.bfl.baseUrl || 'https://api.bfl.ai';
+                view.bfl.model = payload.bfl.model || '';
+                view.bfl.name = payload.bfl.name || '';
+                if (payload.bfl.apiKey) view.bfl.hasKey = true;
               }
-              if (payload.kind === 'openai') {
-                view.kind = 'openai';
-                view.openai.baseUrl = payload.baseUrl || view.openai.baseUrl;
-                view.openai.model = payload.model || view.openai.model;
-                view.openai.sizeMode = payload.sizeMode === 'tier' ? 'tier' : 'pixels';
-                if (payload.apiKey) view.openai.hasKey = true;
-                if (!payload.baseUrl) view.openai.baseUrl = '';
-              } else {
-                view.kind = 'aliyun';
-                view.aliyun.workspaceId = payload.workspaceId || '';
-                if (payload.apiKey) view.aliyun.hasKey = true;
+              if (payload.gemini) {
+                view.gemini.baseUrl = payload.gemini.baseUrl || view.gemini.baseUrl;
+                view.gemini.model = payload.gemini.model || view.gemini.model;
+                view.gemini.name = payload.gemini.name || '';
+                view.gemini.sizeMode = payload.gemini.sizeMode === 'tier' ? 'tier' : 'pixels';
+                if (payload.gemini.apiKey) view.gemini.hasKey = true;
               }
+              view.routes.generate = demo.generateRoute;
               return Promise.resolve(view);
             },
             // 预览里的「测试连通」是假的：只按填的地址和模型名给一个确定的结论，
@@ -423,7 +424,7 @@
             },
             start: function (job) {
               if (!demo.serviceOnline) return offline();
-              if (demo.channelMode === 'nokey' && !channelView().openai.hasKey) {
+              if (demo.channelMode === 'nokey' && !channelView().gemini.hasKey && !channelView().bfl.hasKey) {
                 var missing = new Error('还没配置生成渠道，请打开设置页填写后再试。');
                 missing.code = 'CHANNEL_NOT_CONFIGURED';
                 return Promise.reject(missing);
@@ -550,10 +551,10 @@
         if (button) button.click();
       }
       if (/[?&]settings=1/.test(location.search)) document.getElementById('settings-toggle').click();
-      // ?tab=bfl|openai|aliyun：自动切到某个渠道页，方便截图核对三块表单各自的样子。
+      // ?tab=bfl|openai：自动切到某块凭据表单，方便截图核对两块表单各自的样子。
       // 要延时：设置页的 apply() 是异步回填的，它会按已保存的 kind 再选一次 tab，
       // 立刻点会被它覆盖回去，看起来像「点了没反应」。
-      var tabPick = /[?&]tab=(bfl|openai|aliyun)/.exec(location.search);
+      var tabPick = /[?&]tab=(bfl|openai)/.exec(location.search);
       if (tabPick) {
         setTimeout(function () {
           var tabNode = document.getElementById('channel-' + tabPick[1] + '-tab');

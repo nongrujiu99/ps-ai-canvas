@@ -37,11 +37,11 @@ flowchart TD
     subgraph 本地微服务层 service
         GATEWAY["本地网关 (Node.js >= 20.9)<br>端口 32145 · 凭据隔离存储 (WinCred)"]
         COMPOSE["图像合成引擎<br>Sharp · 接缝消除 · 景深对齐 · 几何重构"]
-        PROVIDERS["渠道适配器 (Providers)<br>阿里云百炼 / OpenAI 兼容 / BFL Flux / Google Vertex"]
+        PROVIDERS["渠道适配器 (Providers)<br>固定路由：选区编辑/整图 → Gemini，扩图 → BFL Flux<br>文生图可选 Gemini（OpenAI 兼容 / Vertex）或 BFL"]
     end
 
     subgraph 外部 AI 服务
-        AI_CLOUD["各大云端 AI 接口<br>DashScope / OpenAI / BFL / Vertex AI"]
+        AI_CLOUD["各大云端 AI 接口<br>OpenAI 兼容中转 / BFL / Vertex AI"]
     end
 
     CEP -->|HTTP / Loopback| GATEWAY

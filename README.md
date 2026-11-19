@@ -4,7 +4,7 @@ Windows Photoshop 的 AI 选区编辑、扩图与文生图面板。面板在 Pho
 
 - **PS 2018–2023**：CEP 面板，可一键安装。
 - **PS 2024 及更新**：UXP 面板，需要用 UXP Developer Tool 加载。
-- **生成渠道**：阿里云百炼、OpenAI 兼容中转 / Vertex AI Express、Black Forest Labs FLUX。
+- **生成渠道**：按操作分工——选区编辑与整图重绘走 Gemini（OpenAI 兼容中转 / Vertex AI Express），扩图走 Black Forest Labs FLUX；文生图二选一。
 - **API Key**：存在 Windows 凭据管理器，按当前 Windows 用户加密，不写进配置文件，也不随安装包拷贝。
 
 > 这是原型项目。CEP/UXP 在真实 Photoshop 中的加载、蒙版羽化与图层回填尚未逐版本实测；详见 [兼容性记录](docs/compatibility-matrix.md)。生成请求可能产生费用，请先配置渠道并确认单价。
@@ -41,7 +41,7 @@ Windows Photoshop 的 AI 选区编辑、扩图与文生图面板。面板在 Pho
 | Photoshop | CC 2018（19.x）或更新；2018–2023 用 CEP，2024+ 用 UXP |
 | 一键安装 | Node.js 20.9+、Git for Windows、PowerShell 5.1（系统自带） |
 | 已安装的绿色包 | 自带 Node 运行时与本地服务，目标机不需要另装 Node |
-| 账号 | 至少一个图像渠道的 API Key；百炼还需要北京地域业务空间 ID |
+| 账号 | Gemini 与 FLUX 各一个 API Key；只用一个操作的话配一条也能跑 |
 | 文档 | RGB、8 位；选区编辑与扩图需要有活动文档 |
 
 一键安装脚本会先构建绿色包，因此**构建时**需要 Node.js 和 Git；安装完成后的扩展目录里已经带上 `runtime/node.exe` 和 `service/`，之后可以删掉临时源码目录。
@@ -126,18 +126,19 @@ node src/main.js
 以 CEP 绿色包为例：
 
 1. **确认服务已启动。** 面板顶部状态条显示「本地服务未启动 · 点此启动」时点一下，绿色包会用自带 Node 直接拉起服务，连接码自动读取。直接点「生成预览」也会尝试拉起。
-2. **打开设置（右上角齿轮）> 生成渠道**，按你手上的 Key 选一个渠道：
+2. **打开设置（右上角齿轮）> 生成渠道**，两块凭据分别填：
 
-   | 渠道 | 需要填写 | 说明 |
+   | 通道 | 需要填写 | 服务哪条操作 |
    | --- | --- | --- |
-   | 百炼 | 业务空间 ID、API Key | 北京地域百炼；扩图默认 `qwen-image-3.0-pro`，文生图 `wan2.7-image`，选区编辑走 `wanx2.1-imageedit` |
-   | 第三方 API | 服务地址（以 `/v1` 结尾）、API Key、模型、尺寸模式 | OpenAI 兼容中转；填 Vertex AI 地址会自动切换 Vertex 预设模型。`AQ.` 开头的 Key 是 Express Mode，连通探针不会去调 `/models` |
-   | FLUX | API Key、文生图模型 | Black Forest Labs；扩图和选区编辑走各自的专用端点，模型只用于文生图 |
+   | Gemini | 服务地址（以 `/v1` 结尾）、API Key、模型、尺寸模式 | 选区编辑、整图重绘，以及「文生图渠道」选它时的文生图。填 Vertex AI 地址会自动切换 Vertex 预设模型；`AQ.` 开头的 Key 是 Express Mode，连通探针不会去调 `/models` |
+   | FLUX | API Key、文生图模型 | 扩图（走 `/flux-pro-1.0-expand`，按四边像素延展，不靠提示词）；「文生图渠道」选它时的文生图 |
+
+   分组开头的**文生图渠道**只影响「生成」这一种模式：选区编辑与扩图的路由是固定的，面板上不可改，因而两条通道的 Key 互不覆盖。
 
 3. 点 **测试连通** 先验 Key、地址和模型名，再点 **保存**。测试连通只回答「地址通不通、Key 有没有效、模型名在不在列表里」，不验证余额、出图权限和模型此刻是否可用；通过不等于一定能出图。
 4. 回主界面，打开一张 RGB 8 位文档，选一种模式开始生成。
 
-API Key 保存后不会在面板回显。它存在当前 Windows 用户的凭据管理器里（百炼 `Studio.AiImg.Bailian`、第三方 `Studio.AiImg.ThirdParty`、FLUX `Studio.AiImg.BFL`），换电脑或重装系统后要重新填一次。
+API Key 保存后不会在面板回显。它存在当前 Windows 用户的凭据管理器里（Gemini `Studio.AiImg.ThirdParty`、FLUX `Studio.AiImg.BFL`），换电脑或重装系统后要重新填一次。
 
 ## 使用教程
 
@@ -239,5 +240,5 @@ powershell -File .\release\verify-packages.ps1
 - 当前没有在真实 Photoshop 中逐版本跑通 CEP/UXP 全流程；[兼容性表](docs/compatibility-matrix.md)如实标记「未测试」。
 - 大图局部编辑会裁出最多 4096 像素的工作区域；整图重绘和扩图的输入画布上限是 8192 像素，超出模型输出能力的部分会自动降采样再还原。
 - 原生画布右键菜单没有接入；快捷入口位于脚本/插件命令菜单。
-- 生成接口：[阿里云图像编辑 API](https://help.aliyun.com/zh/model-studio/wanx-image-edit-api-reference)、[阿里云 Wan2.7 图像 API](https://help.aliyun.com/zh/model-studio/wan-image-generation-and-editing-api-reference)。
+- 生成接口：[OpenAI Images API](https://platform.openai.com/docs/api-reference/images)、[Gemini 图像生成](https://ai.google.dev/gemini-api/docs/image-generation)、[Black Forest Labs FLUX](https://docs.bfl.ai/)。
 - Photoshop 接口：[Adobe CEP](https://github.com/Adobe-CEP/CEP-Resources)、[Adobe UXP Imaging API](https://developer.adobe.com/photoshop/uxp/ps_reference/media/imaging/)。

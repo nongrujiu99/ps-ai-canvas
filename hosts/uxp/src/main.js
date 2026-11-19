@@ -230,6 +230,8 @@ function modeChanged(mode) {
       : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
   // 切换模式后按选区状态重新评估按钮——用户很可能在没有选区时切到「选区编辑」。
   updateRunButton();
+  // 渠道按操作分配：切到扩图，顶部要显示 FLUX 的状态，不能还留着 Gemini。
+  repaintProvider();
 }
 function values() {
   return { mode: controller.state().mode, prompt: $('prompt').value, whole: $('whole').checked, strength: $('strength').value, n: Number($('count').value), size: $('size').value, seed: $('seed').value,
@@ -274,11 +276,21 @@ function paintProvider(label, detail, tone, title) {
   button.title = title || (detail ? `${label} · ${detail}` : label) + '　点击查看或修改';
 }
 
+// 渠道视图缓存：渠道是按操作分配的，切模式时顶部这一行要跟着换内容，
+// 但没必要每切一次就重新请求一次 /v1/channel。
+let lastChannelView = null;
+
+function repaintProvider() {
+  if (!lastChannelView) return;
+  const info = providerSummary(lastChannelView, controller.state().mode);
+  paintProvider(info.label, info.detail, info.tone, info.text);
+}
+
 async function refreshProvider() {
   paintProvider('本地服务', '正在检查…', '');
   try {
-    const info = providerSummary(await service.channel());
-    paintProvider(info.label, info.detail, info.tone);
+    lastChannelView = await service.channel();
+    repaintProvider();
   } catch (error) {
     // 连不上和「连接码不对」要分开：前者要去开服务，后者只要重填码。
     const message = (error && error.message) || '';
@@ -377,10 +389,12 @@ $('save-token').addEventListener('click', () => {
   try {
     service.setToken($('client-token').value);
     $('client-token').value = '';
-    service.status().then(() => { $('settings-status').textContent = '本地服务已连接。'; channelView.load(); refreshProvider(); }, (error) => { $('settings-status').textContent = error.message; refreshProvider(); });
+    service.channel().then(() => { $('settings-status').textContent = '本地服务已连接。'; channelView.load(); refreshProvider(); }, (error) => { $('settings-status').textContent = error.message; refreshProvider(); });
   } catch (error) { $('settings-status').textContent = error.message; }
 });
-service.status().then((status) => { $('settings-status').textContent = status.configured ? '已连接本地服务。' : '已连接，但还没有配置 API Key。'; }, () => { $('settings-status').textContent = '请先输入连接码连接本地服务。'; });
+// 探活：能读到渠道视图就说明连接码是好的。缺哪条通道的 Key 由顶部渠道行说，
+// 这里不再复述一遍——「哪条路由没配好」只有 channel-view 一处判断。
+service.channel().then(() => { $('settings-status').textContent = '已连接本地服务。'; }, () => { $('settings-status').textContent = '请先输入连接码连接本地服务。'; });
 modeChanged('edit');
 refreshDocument();
 refreshProvider();

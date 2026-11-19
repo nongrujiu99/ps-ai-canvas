@@ -13,11 +13,41 @@ async function fixture() {
   return { image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') }, mask: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + mask.toString('base64') } };
 }
 
+// 服务端现在按操作去问「这个操作配好了没有」，所以测试用一个只有 readiness/describe
+// 的假仓库，而不是旧的全局 credentialStore。
+function fakeChannels(configured = true) {
+  const channel = { kind: 'openai', route: 'gemini', baseUrl: 'https://ai.example.com/v1', model: 'gemini-3.1-flash-image', apiKey: 'secret-test-key' };
+  return {
+    readiness: async (operation) => {
+      if (configured) return { ok: true, route: 'gemini', channel };
+      const route = operation === 'expand' ? 'bfl' : 'gemini';
+      return {
+        ok: false,
+        route,
+        reason: route === 'bfl'
+          ? '扩图走 FLUX 渠道，请先在设置页填写 BFL 的 API Key。'
+          : '这个操作走 Gemini 渠道，请先在设置页填写服务地址。'
+      };
+    },
+    describe: async () => ({
+      version: 2,
+      locked: false,
+      lockedNote: '',
+      routes: { editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl', generate: 'gemini' },
+      routeLabels: { gemini: 'Gemini', bfl: 'FLUX' },
+      gemini: { baseUrl: 'https://ai.example.com/v1', protocol: 'openai', model: 'gemini-3.1-flash-image', name: '', sizeMode: 'tier', maxPixels: 0, hasKey: configured },
+      bfl: { baseUrl: 'https://api.bfl.ai', model: '', name: '', hasKey: configured }
+    }),
+    resolve: async () => channel,
+    resolveDraft: async () => ({ kind: 'openai', baseUrl: 'https://ai.example.com/v1', model: 'm', apiKey: 'sk', sizeMode: 'tier' }),
+    save: async () => ({})
+  };
+}
+
 async function withServer(run, configured = true, options = {}) {
   const submitted = [];
-  const credentialStore = { read: async () => configured ? { apiKey: 'secret-test-key', workspaceId: 'workspace' } : null, save: async () => {} };
   const jobManager = { start: async (job) => { submitted.push(job); return { jobId: '11111111-1111-4111-8111-111111111111', status: 'pending' }; }, get: () => ({ jobId: '11111111-1111-4111-8111-111111111111', status: 'succeeded', resultCount: 1, errorCode: null }), getResult: () => Buffer.from('result-png'), cancelWait: () => ({ jobId: '11111111-1111-4111-8111-111111111111', status: 'cancelled' }), ...options.jobManager };
-  const server = createServer({ jobManager, credentialStore, allowedOrigins: ['plugin://studio', 'null'], clientToken, ...options.server });
+  const server = createServer({ jobManager, channelStore: fakeChannels(configured), allowedOrigins: ['plugin://studio', 'null'], clientToken, ...options.server });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try { await run({ base: `http://127.0.0.1:${server.address().port}`, submitted }); }
   finally { await new Promise((resolve) => server.close(resolve)); }
@@ -66,6 +96,9 @@ test('an opaque browser origin cannot use the fixed client label without the pri
     const overwrite = await fetch(base + '/v1/settings/key', { method: 'PUT', headers: { ...headers, Origin: 'null', 'X-STUDIO-Token': '' }, body: JSON.stringify({ apiKey: 'attacker', workspaceId: 'attacker' }) });
     assert.equal(billable.status, 403);
     assert.equal(overwrite.status, 403);
+    // 凭据写入通道已经关掉：即使带着合法连接码，这个路径也不存在了。
+    const gone = await fetch(base + '/v1/settings/key', { method: 'PUT', headers, body: JSON.stringify({ apiKey: 'attacker' }) });
+    assert.equal(gone.status, 404);
     assert.equal(submitted.length, 0);
   });
 });
@@ -98,10 +131,14 @@ test('whole repaint with an irregular transparent hole is rejected before billin
   });
 });
 
-test('errors and credential status never expose a stored API key', async () => {
+test('errors and the channel view never expose a stored API key', async () => {
   await withServer(async ({ base }) => {
-    const status = await fetch(base + '/v1/settings/status', { headers: { 'X-STUDIO-Client': 'studio-plugin', 'X-STUDIO-Token': clientToken, Origin: 'plugin://studio' } });
-    assert.deepEqual(await status.json(), { configured: true, workspaceId: 'workspace' });
+    const view = await fetch(base + '/v1/channel', { headers: { 'X-STUDIO-Client': 'studio-plugin', 'X-STUDIO-Token': clientToken, Origin: 'plugin://studio' } });
+    const body = await view.json();
+    assert.equal(body.version, 2);
+    assert.equal(body.gemini.hasKey, true);
+    assert.equal(typeof body.routes.expand, 'string');
+    assert.equal(JSON.stringify(body).includes('secret-test-key'), false, '渠道视图不该回显 Key');
     const failed = await fetch(base + '/v1/jobs', { method: 'POST', headers, body: JSON.stringify({ operation: 'editWhole', prompt: '' }) });
     assert.equal((await failed.text()).includes('secret-test-key'), false);
   });
@@ -323,7 +360,7 @@ test('真实面板 Origin（裸 file:// / plugin://）在 HTTP 层能连通服�
   // 用生产默认白名单，而非 withServer 测试专用的 ['plugin://studio','null']。
   await withServer(async ({ base }) => {
     for (const origin of ['file://', 'plugin://']) {
-      const response = await fetch(base + '/v1/settings/status', {
+      const response = await fetch(base + '/v1/channel', {
         headers: { ...headers, Origin: origin },
       });
       assert.equal(response.status, 200, '面板 Origin ' + origin + ' 不应被 403 拒绝');

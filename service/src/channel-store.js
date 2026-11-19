@@ -6,28 +6,37 @@ const path = require('node:path');
 const { createCredentialStore } = require('./credential-store');
 const { problem } = require('./contract');
 const { DEFAULT_ALLOWED_SIZES } = require('./providers/openai-compat');
-const { isVertexChannel, isVertexBaseUrl } = require('./providers/vertex');
+const { isVertexBaseUrl } = require('./providers/vertex');
 
-// 渠道配置：让用户自己在面板里切换「百炼 / 第三方 API」，不用改 env 文件、不用重开终端。
+// 渠道配置：按「操作」分配渠道，不是全局只选一个。
 //
-// 分成两半存，各自放在合适的地方：
-//   - 非敏感字段（渠道种类、地址、模型、尺寸模式）→ %APPDATA%\Studio AI Image\channel.json
-//   - API Key → Windows 凭据管理器（百炼用 Studio.AiImg.Bailian，第三方用 Studio.AiImg.ThirdParty）
-// Key 不落 json：这个文件用户随时会用记事本打开看，明文存 Key 等于把密钥摊在桌面上。
+//   editMasked / editWhole → Gemini   （openai 兼容协议 + Vertex 地址）
+//   expand                → BFL      （只有它提供参数化 expand 端点）
+//   generate              → 用户在面板里选 Gemini 或 BFL
 //
-// env 仍然有最高优先级：openai.env 里显式写了 STUDIO_PROVIDER，说明这是部署方锁定的渠道，
-// 面板改不动（只读回显），避免「面板里换了渠道，重启后又被 env 覆盖回去」的困惑。
+// 之所以固定前两条路由：选区编辑要的是「语义理解 + 只要那一块」，扩图要的是
+// 「按四边像素延展」的专用端点。换成通用指令式模型，这两件事都会退化成整幅重画。
+//
+// 存两半，各放各的地方：
+//   - 非敏感字段 → %APPDATA%\Studio AI Image\channel.json
+//   - API Key    → Windows 凭据管理器（Gemini 用 Studio.AiImg.ThirdParty，BFL 用 Studio.AiImg.BFL）
+// Key 不落 json：这个文件用户随时会用记事本打开看。
+//
+// env 仍然有最高优先级：openai.env 里显式写了 STUDIO_PROVIDER，说明部署方锁定了
+// Gemini 那条通道，面板改不动（只读回显）。
 
 const OPENAI_ALIASES = new Set(['openai', 'openai-compat', 'compat', 'thirdparty', 'third-party']);
+const CONFIG_VERSION = 2;
+
+// 固定路由：不给用户选，因为换渠道一定更差。写在一处，服务端和面板读同一份。
+const FIXED_ROUTES = { editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl' };
+// 允许用户选的只有文生图。
+const GATED_ROUTES = new Set(['generate']);
+const ROUTE_LABELS = { gemini: 'Gemini', bfl: 'FLUX' };
 
 function dataDir() {
   const base = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   return path.join(base, 'Studio AI Image');
-}
-
-// 同一个 base URL 在不同语境下都可能当作「业务空间标识」，尽量给出可读的名字。
-function hostOf(url) {
-  try { return new URL(url).host; } catch { return 'openai-compat'; }
 }
 
 function isOpenAiAlias(value) {
@@ -71,23 +80,56 @@ function isLockFlag(env = process.env) {
   return value === '1' || value === 'true' || value === 'yes';
 }
 
-function createChannelStore({ dir = dataDir(), aliyun = createCredentialStore(), openai = createCredentialStore({ target: 'Studio.AiImg.ThirdParty' }), bfl = createCredentialStore({ target: 'Studio.AiImg.BFL' }), env = process.env } = {}) {
+// 旧配置（v1）：{ kind: 'aliyun'|'openai'|'bfl', openai: {...}, aliyun: {...}, bfl: {...} }
+// 升到 v2：{ version: 2, generate: 'gemini'|'bfl', gemini: {...}, bfl: {...} }
+//
+// 旧 openai 块就是现在的 gemini 块（同一个凭据槽、同一套协议），直接搬。
+// 旧 aliyun 块整块丢弃：业务空间 ID 在新结构里没有对应物，也没有渠道再用它。
+// 旧 kind=aliyun 的用户升级后会看到「Gemini 未配置」，必须去设置页填一次——
+// 这是有意为之：百炼已经不在选项里，静默换成任何别的渠道都会在第一次出图时才暴露。
+function migrate(data) {
+  if (!data || typeof data !== 'object') return { version: CONFIG_VERSION };
+  if (Number(data.version) >= CONFIG_VERSION) return data;
+  const next = { version: CONFIG_VERSION };
+  const gemini = data.gemini && typeof data.gemini === 'object'
+    ? data.gemini
+    : (data.openai && typeof data.openai === 'object' ? data.openai : null);
+  if (gemini) next.gemini = gemini;
+  if (data.bfl && typeof data.bfl === 'object') next.bfl = data.bfl;
+  next.generate = data.generate === 'bfl' || data.kind === 'bfl' ? 'bfl' : 'gemini';
+  return next;
+}
+
+function createChannelStore({
+  dir = dataDir(),
+  gemini = createCredentialStore({ target: 'Studio.AiImg.ThirdParty' }),
+  bfl = createCredentialStore({ target: 'Studio.AiImg.BFL' }),
+  env = process.env
+} = {}) {
   const file = path.join(dir, 'channel.json');
   const envConfig = fromEnv(env);
   const locked = envConfig && isLockFlag(env) ? envConfig : null;
 
   function readSaved() {
+    let raw = null;
     try {
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return data && typeof data === 'object' ? data : {};
+      raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch (error) {
       // 文件不存在是最常见的情况（首次使用），不吵；解析失败要说一声，
       // 否则用户改了 json 却不生效，会以为面板坏了。
       if (!error || error.code !== 'ENOENT') {
         process.stderr.write('[channel] 配置文件无法读取，按默认渠道处理：' + (error && error.code) + '\n');
       }
-      return {};
+      return { version: CONFIG_VERSION };
     }
+    const next = migrate(raw);
+    // 迁移结果**落盘**：只在内存里换形状的话，磁盘上会一直留着 v1 的 aliyun 块，
+    // 每次启动都要重新迁移一遍，而且用户打开 channel.json 会看到两条互相矛盾的结构。
+    // 写失败不影响本次使用（目录只读、被占用都可能），静默跳过。
+    if (next !== raw) {
+      try { writeSaved(next); } catch { /* 只影响下次启动，不阻断 */ }
+    }
+    return next;
   }
 
   function writeSaved(data) {
@@ -108,98 +150,103 @@ function createChannelStore({ dir = dataDir(), aliyun = createCredentialStore(),
     }
   }
 
-  // 服务端真正拿去建 provider 的配置（含明文 Key，只在进程内流转，不返回给面板）。
-  async function resolve() {
-    if (locked) {
-      return { kind: 'openai', source: 'env', ...locked, allowedSizes: locked.allowedSizes.length ? locked.allowedSizes : DEFAULT_ALLOWED_SIZES };
-    }
-    const saved = readSaved();
+  // 某个操作该用哪个渠道。固定路由优先，其余按 saved.generate 走。
+  function routeFor(operation, saved) {
+    const key = String(operation || '');
+    if (Object.prototype.hasOwnProperty.call(FIXED_ROUTES, key)) return FIXED_ROUTES[key];
+    return saved && saved.generate === 'bfl' ? 'bfl' : 'gemini';
+  }
+
+  function geminiConfigOf(saved) {
+    if (locked) return { ...locked, allowedSizes: locked.allowedSizes.length ? locked.allowedSizes : DEFAULT_ALLOWED_SIZES };
+    const config = saved.gemini && typeof saved.gemini === 'object' ? saved.gemini : null;
     // 面板里还没存过渠道时，env 的配置当默认值用——但不锁定，用户随时能改。
-    if (!saved.kind && envConfig) {
-      return { kind: 'openai', source: 'env-default', ...envConfig, allowedSizes: envConfig.allowedSizes.length ? envConfig.allowedSizes : DEFAULT_ALLOWED_SIZES };
+    if (!config || (!config.baseUrl && !config.model)) {
+      if (envConfig) return { ...envConfig, allowedSizes: envConfig.allowedSizes.length ? envConfig.allowedSizes : DEFAULT_ALLOWED_SIZES };
     }
-    const openaiSaved = saved.openai && typeof saved.openai === 'object' ? saved.openai : {};
-    // BFL 走自己的凭据槽和配置块。这条必须在「aliyun 兜底」之前返回，
-    // 否则选了 BFL 会被当成没配业务空间的百炼，报一句看不懂的错。
-    if (saved.kind === 'bfl') {
-      const bflSaved = saved.bfl && typeof saved.bfl === 'object' ? saved.bfl : {};
+    const source = config || {};
+    return {
+      baseUrl: String(source.baseUrl || ''),
+      model: String(source.model || ''),
+      name: cleanName(source.name),
+      sizeMode: source.sizeMode === 'tier' ? 'tier' : 'pixels',
+      maxPixels: Number(source.maxPixels) > 0 ? Number(source.maxPixels) : undefined,
+      aspectRatio: String(source.aspectRatio || '').trim() || undefined,
+      allowedSizes: DEFAULT_ALLOWED_SIZES,
+      sizeParam: 'size',
+      tierParam: 'image_size'
+    };
+  }
+
+  function bflConfigOf(saved) {
+    const config = saved.bfl && typeof saved.bfl === 'object' ? saved.bfl : {};
+    return {
+      baseUrl: String(config.baseUrl || '') || 'https://api.bfl.ai',
+      model: String(config.model || ''),
+      name: cleanName(config.name)
+    };
+  }
+
+  // 服务端真正拿去建 provider 的配置（含明文 Key，只在进程内流转，不返回给面板）。
+  // 必须带 operation：同一个面板里三个操作可能走两个不同渠道。
+  async function resolve(operation) {
+    const saved = readSaved();
+    const route = routeFor(operation, saved);
+    if (route === 'bfl') {
       const credential = await readKey(bfl);
       return {
         kind: 'bfl',
-        source: 'panel',
-        baseUrl: String(bflSaved.baseUrl || '') || 'https://api.bfl.ai',
-        model: String(bflSaved.model || ''),
-        name: cleanName(bflSaved.name),
+        route: 'bfl',
+        source: locked ? 'env' : 'panel',
+        ...bflConfigOf(saved),
         apiKey: credential ? credential.apiKey : ''
       };
     }
-    if (saved.kind === 'openai') {
-      const credential = await readKey(openai);
-      return {
-        kind: 'openai',
-        source: 'panel',
-        baseUrl: String(openaiSaved.baseUrl || ''),
-        model: String(openaiSaved.model || ''),
-        name: cleanName(openaiSaved.name),
-        sizeMode: openaiSaved.sizeMode === 'tier' ? 'tier' : 'pixels',
-        maxPixels: Number(openaiSaved.maxPixels) > 0 ? Number(openaiSaved.maxPixels) : undefined,
-        aspectRatio: String(openaiSaved.aspectRatio || '').trim() || undefined,
-        allowedSizes: DEFAULT_ALLOWED_SIZES,
-        sizeParam: 'size',
-        tierParam: 'image_size',
-        apiKey: credential ? credential.apiKey : ''
-      };
-    }
-    const credential = await readKey(aliyun);
+    const credential = await readKey(gemini);
     return {
-      kind: 'aliyun',
-      source: 'panel',
-      apiKey: credential ? credential.apiKey : '',
-      workspaceId: credential ? credential.workspaceId : ''
+      kind: 'openai',
+      route: 'gemini',
+      source: locked ? 'env' : 'panel',
+      ...geminiConfigOf(saved),
+      apiKey: locked ? locked.apiKey : (credential ? credential.apiKey : '')
     };
   }
 
   // 给面板看的安全视图：只有「有没有 Key」，没有 Key 本身。
-  // 三个渠道块**一起返回**，面板切 tab 时才能立刻回填另一家已经存好的配置，
-  // 不用再点一次「保存」才看得到。
+  // 两个渠道块**一起返回**，面板切 tab 时才能立刻回填另一家已经存好的配置。
   async function describe() {
     const saved = readSaved();
-    const openaiSaved = saved.openai && typeof saved.openai === 'object' ? saved.openai : {};
-    const bflSaved = saved.bfl && typeof saved.bfl === 'object' ? saved.bfl : {};
-    const [aliyunCredential, openaiCredential, bflCredential] = await Promise.all([readKey(aliyun), readKey(openai), readKey(bfl)]);
-    // 回显优先级：锁定值 > 面板保存值 > env 默认值。
-    const fallback = !saved.kind && envConfig ? envConfig : null;
-    const effective = locked || fallback;
-    const kind = locked ? 'openai'
-      : saved.kind === 'openai' ? 'openai'
-        : saved.kind === 'bfl' ? 'bfl'
-          : saved.kind === 'aliyun' ? 'aliyun'
-            : (fallback ? 'openai' : 'aliyun');
+    const [geminiCredential, bflCredential] = await Promise.all([readKey(gemini), readKey(bfl)]);
+    const geminiConfig = geminiConfigOf(saved);
+    const bflConfig = bflConfigOf(saved);
     return {
-      kind,
+      version: CONFIG_VERSION,
       locked: Boolean(locked),
-      lockedNote: locked ? '渠道已由 openai.env 的 STUDIO_LOCK_PROVIDER 固定，改这里不会生效。' : '',
-      aliyun: {
-        workspaceId: aliyunCredential ? aliyunCredential.workspaceId : '',
-        hasKey: Boolean(aliyunCredential)
+      lockedNote: locked ? 'Gemini 渠道已由 openai.env 的 STUDIO_LOCK_PROVIDER 固定，改这里不会生效。' : '',
+      // 三条路由原样回给面板，界面照着它显示「哪个操作用哪个渠道」，
+      // 避免前端自己再写一份路由规则（两份规则一定会分叉）。
+      routes: {
+        editMasked: FIXED_ROUTES.editMasked,
+        editWhole: FIXED_ROUTES.editWhole,
+        expand: FIXED_ROUTES.expand,
+        generate: routeFor('generate', saved)
+      },
+      routeLabels: ROUTE_LABELS,
+      gemini: {
+        baseUrl: geminiConfig.baseUrl,
+        // 面板按协议换模型预设：Vertex 的模型名和中转站的清单不是一回事，
+        // 混在一起列会让人选到一个必然 404 的名字。
+        protocol: isVertexBaseUrl(geminiConfig.baseUrl) ? 'vertex' : 'openai',
+        model: geminiConfig.model,
+        // 显示名称只影响顶部那一行怎么称呼这个渠道，不参与任何请求。
+        name: geminiConfig.name,
+        sizeMode: geminiConfig.sizeMode,
+        maxPixels: geminiConfig.maxPixels || 0,
+        hasKey: Boolean(locked ? locked.apiKey : geminiCredential)
       },
       bfl: {
-        baseUrl: String(bflSaved.baseUrl || '') || 'https://api.bfl.ai',
-        model: String(bflSaved.model || ''),
-        name: cleanName(bflSaved.name),
+        ...bflConfig,
         hasKey: Boolean(bflCredential)
-      },
-      openai: {
-        baseUrl: effective ? effective.baseUrl : String(openaiSaved.baseUrl || ''),
-        // 面板按协议换模型预设：Vertex 的模型名（gemini-3.1-flash-image 等）
-        // 和中转站的清单不是一回事，混在一起列会让人选到一个必然 404 的名字。
-        protocol: isVertexBaseUrl(effective ? effective.baseUrl : openaiSaved.baseUrl) ? 'vertex' : 'openai',
-        model: effective ? effective.model : String(openaiSaved.model || ''),
-        // 显示名称只影响顶部那一行怎么称呼这个渠道，不参与任何请求。
-        name: cleanName(effective ? effective.name : openaiSaved.name),
-        sizeMode: effective ? effective.sizeMode : (openaiSaved.sizeMode === 'tier' ? 'tier' : 'pixels'),
-        maxPixels: effective ? (effective.maxPixels || 0) : (Number(openaiSaved.maxPixels) || 0),
-        hasKey: Boolean(effective ? effective.apiKey : openaiCredential)
       }
     };
   }
@@ -209,82 +256,125 @@ function createChannelStore({ dir = dataDir(), aliyun = createCredentialStore(),
   // Key 留空时沿用已保存的那把——这样用户只改模型也能直接测，不用重填 Key。
   async function resolveDraft(input) {
     const payload = input && typeof input === 'object' ? input : {};
-    const isBfl = payload.kind === 'bfl';
-    if (payload.kind && payload.kind !== 'openai' && !isBfl) {
-      throw problem('INVALID_CHANNEL', '只有第三方 API 和 BFL 渠道支持连通测试。');
+    // 兼容旧面板：kind 字段已不再参与路由，但老副本还会发它。
+    const block = payload.block && typeof payload.block === 'object' ? payload.block : payload;
+    const isBfl = payload.kind === 'bfl' || payload.channel === 'bfl';
+    if (payload.kind && payload.kind !== 'openai' && payload.kind !== 'bfl') {
+      throw problem('INVALID_CHANNEL', '这个渠道已经不再支持，请改用 Gemini 或 FLUX。');
     }
     // BFL 的地址可以不填（就一个官方域名），模型也可以不填（适配器有默认值）：
     // 这两个字段在 BFL 上不存在「选错就静默失效」的风险，没必要拿它们拦住测试。
-    const baseUrl = String(payload.baseUrl || '').trim() || (isBfl ? 'https://api.bfl.ai' : '');
+    const baseUrl = String(block.baseUrl || '').trim() || (isBfl ? 'https://api.bfl.ai' : '');
     if (!/^https?:\/\/\S+$/i.test(baseUrl)) throw problem('INVALID_CHANNEL', '服务地址需要以 http:// 或 https:// 开头。');
-    const model = String(payload.model || '').trim();
-    const typed = String(payload.apiKey || '').trim();
-    const credential = typed ? null : await readKey(isBfl ? bfl : openai);
+    const model = String(block.model || '').trim();
+    const typed = String(block.apiKey || '').trim();
+    const credential = typed ? null : await readKey(isBfl ? bfl : gemini);
     const apiKey = typed || (credential ? credential.apiKey : '');
     if (!apiKey) throw problem('INVALID_CHANNEL', '请先填写 API Key。');
     // Vertex Express Mode 的探针用的是内置的固定模型，跟用户选的生图模型无关，
     // 所以这种情况下不该拿「还没选模型」拦住连通测试——地址和 Key 先验了再说。
-    if (!model && !isBfl && !isVertexChannel({ baseUrl, apiKey })) throw problem('INVALID_CHANNEL', '请先选择模型。');
-    return { kind: isBfl ? 'bfl' : 'openai', baseUrl, model, apiKey, sizeMode: payload.sizeMode === 'tier' ? 'tier' : 'pixels' };
+    if (!model && !isBfl && !isVertexBaseUrl(baseUrl)) throw problem('INVALID_CHANNEL', '请先选择模型。');
+    return { kind: isBfl ? 'bfl' : 'openai', baseUrl, model, apiKey, sizeMode: block.sizeMode === 'tier' ? 'tier' : 'pixels' };
+  }
+
+  // 校验并保存 Gemini 那一块。允许只改地址/模型而不重填 Key。
+  async function saveGemini(block, previous) {
+    const before = previous && typeof previous === 'object' ? previous : {};
+    const baseUrl = String(block.baseUrl || '').trim();
+    if (!/^https?:\/\/\S+$/i.test(baseUrl)) throw problem('INVALID_CHANNEL', '服务地址需要以 http:// 或 https:// 开头。');
+    const model = String(block.model || '').trim();
+    if (!model) throw problem('INVALID_CHANNEL', '请填写模型名称。');
+    const apiKey = String(block.apiKey || '').trim();
+    if (!apiKey && !(await readKey(gemini))) throw problem('INVALID_CHANNEL', '请填写 API Key。');
+    if (apiKey) await gemini.save({ apiKey });
+    return {
+      baseUrl,
+      model,
+      // 留空就回落成默认的「Gemini」，所以空字符串照存，不写 undefined。
+      name: cleanName(block.name),
+      sizeMode: block.sizeMode === 'tier' ? 'tier' : 'pixels',
+      // 面板没有「送图像素上限」这个字段。没传就沿用已保存的值，
+      // 否则用户改一下模型就被悄悄重置成默认，大图被降采样还不报错。
+      maxPixels: Number(block.maxPixels) > 0
+        ? Math.round(Number(block.maxPixels))
+        : (Number(before.maxPixels) > 0 ? Number(before.maxPixels) : 0),
+      aspectRatio: String(block.aspectRatio || '').trim() || String(before.aspectRatio || '').trim()
+    };
+  }
+
+  async function saveBfl(block) {
+    // 地址可以留空：官方只有这一个域名，绝大多数人就是用它。
+    const baseUrl = String(block.baseUrl || '').trim() || 'https://api.bfl.ai';
+    if (!/^https?:\/\/\S+$/i.test(baseUrl)) throw problem('INVALID_CHANNEL', '服务地址需要以 http:// 或 https:// 开头。');
+    // 模型留空是允许的：适配器回落到内置默认（flux-pro-1.1）。
+    // 第三方那条不能这样放过——地址留着、模型空着，请求会打到根本不存在的模型上。
+    const model = String(block.model || '').trim();
+    const apiKey = String(block.apiKey || '').trim();
+    if (!apiKey && !(await readKey(bfl))) throw problem('INVALID_CHANNEL', '请填写 API Key。');
+    if (apiKey) await bfl.save({ apiKey });
+    return { baseUrl, model, name: cleanName(block.name) };
   }
 
   async function save(input) {
-    if (locked) throw problem('CHANNEL_LOCKED', '渠道由 openai.env 的 STUDIO_PROVIDER 固定，请改配置文件后重启服务。');
     const payload = input && typeof input === 'object' ? input : {};
-    const kind = payload.kind === 'bfl' ? 'bfl' : (payload.kind === 'openai' ? 'openai' : 'aliyun');
     const saved = readSaved();
-    const openaiSaved = saved.openai && typeof saved.openai === 'object' ? saved.openai : {};
-    const next = Object.assign({}, saved, { kind });
+    // 文生图渠道：显式传了就用传的，没传保持原样。
+    // 旧面板（只有 kind、没有 generate）保存 BFL 时视为「想全用 BFL」，把 generate 一起带过去。
+    const pickedGenerate = payload.generate === 'bfl' ? 'bfl'
+      : payload.generate === 'gemini' ? 'gemini'
+        : (payload.kind === 'bfl' ? 'bfl' : (saved.generate === 'bfl' ? 'bfl' : 'gemini'));
+    const next = {
+      version: CONFIG_VERSION,
+      // 只存「文生图用哪个」。其余两条是固定路由，写进配置只会让人以为能改。
+      generate: pickedGenerate,
+      gemini: saved.gemini || {},
+      bfl: saved.bfl || {}
+    };
 
-    if (kind === 'openai') {
-      const baseUrl = String(payload.baseUrl || '').trim();
-      if (!/^https?:\/\/\S+$/i.test(baseUrl)) throw problem('INVALID_CHANNEL', '服务地址需要以 http:// 或 https:// 开头。');
-      const model = String(payload.model || '').trim();
-      if (!model) throw problem('INVALID_CHANNEL', '请填写模型名称。');
-      const apiKey = String(payload.apiKey || '').trim();
-      // 允许只改地址/模型而不重填 Key：Key 已经在凭据库里就沿用。
-      if (!apiKey && !(await readKey(openai))) throw problem('INVALID_CHANNEL', '请填写 API Key。');
-      if (apiKey) await openai.save({ apiKey, workspaceId: hostOf(baseUrl) });
-      next.openai = {
-        baseUrl,
-        model,
-        // 留空就回落成默认的「第三方 API」，所以空字符串照存，不写 undefined。
-        name: cleanName(payload.name),
-        sizeMode: payload.sizeMode === 'tier' ? 'tier' : 'pixels',
-        // 面板没有「送图像素上限」这个字段。以前这里一律取 payload，等于用户改一下模型
-        // 就被悄悄重置成默认 4.19M，大图被降采样还不报错。没传就沿用已保存的值。
-        maxPixels: Number(payload.maxPixels) > 0
-          ? Math.round(Number(payload.maxPixels))
-          : (Number(openaiSaved.maxPixels) > 0 ? Number(openaiSaved.maxPixels) : 0),
-        aspectRatio: String(payload.aspectRatio || '').trim()
-      };
-    } else if (kind === 'bfl') {
-      // 地址可以留空：官方只有这一个域名，绝大多数人就是用它。
-      const baseUrl = String(payload.baseUrl || '').trim() || 'https://api.bfl.ai';
-      if (!/^https?:\/\/\S+$/i.test(baseUrl)) throw problem('INVALID_CHANNEL', '服务地址需要以 http:// 或 https:// 开头。');
-      // 模型留空是允许的：适配器回落到内置默认（flux-pro-1.1）。
-      // 第三方那条不能这样放过——地址留着、模型空着，请求会打到根本不存在的模型上。
-      const model = String(payload.model || '').trim();
-      const apiKey = String(payload.apiKey || '').trim();
-      if (!apiKey && !(await readKey(bfl))) throw problem('INVALID_CHANNEL', '请填写 API Key。');
-      if (apiKey) await bfl.save({ apiKey, workspaceId: hostOf(baseUrl) });
-      next.bfl = { baseUrl, model, name: cleanName(payload.name) };
-    } else {
-      const existing = await readKey(aliyun);
-      const workspaceId = String(payload.workspaceId || '').trim() || (existing ? existing.workspaceId : '');
-      const apiKey = String(payload.apiKey || '').trim() || (existing ? existing.apiKey : '');
-      if (!workspaceId) throw problem('INVALID_CHANNEL', '请填写业务空间 ID。');
-      if (!/^[A-Za-z0-9_-]{1,128}$/.test(workspaceId)) throw problem('INVALID_CHANNEL', '业务空间 ID 只能用字母、数字、下划线和短横线。');
-      if (!apiKey) throw problem('INVALID_CHANNEL', '请填写 API Key。');
-      await aliyun.save({ apiKey, workspaceId });
-      next.aliyun = { workspaceId };
+    // 新形态：{ gemini: {...}, bfl: {...}, generate }
+    const geminiBlock = payload.gemini && typeof payload.gemini === 'object' ? payload.gemini : null;
+    const bflBlock = payload.bfl && typeof payload.bfl === 'object' ? payload.bfl : null;
+    // 旧形态（尚未更新的面板副本）：{ kind, baseUrl, apiKey, model, ... }
+    const legacyBlock = !geminiBlock && !bflBlock && payload.kind
+      ? (payload.kind === 'bfl' ? { channel: 'bfl', block: payload } : { channel: 'gemini', block: payload })
+      : null;
+
+    if (payload.kind === 'aliyun' && !geminiBlock && !bflBlock) {
+      throw problem('INVALID_CHANNEL', '百炼渠道已经移除，请改配 Gemini 或 FLUX。');
     }
+    // env 锁定只针对 Gemini 那一块：只改 BFL 凭据或只切文生图路由时，
+    // 不该被一起拦下——这两件事跟 STUDIO_PROVIDER 没有任何关系。
+    if (locked && (geminiBlock || (legacyBlock && legacyBlock.channel === 'gemini'))) {
+      throw problem('CHANNEL_LOCKED', 'Gemini 渠道由 openai.env 的 STUDIO_PROVIDER 固定，请改配置文件后重启服务。');
+    }
+    if (geminiBlock) next.gemini = await saveGemini(geminiBlock, saved.gemini);
+    if (bflBlock) next.bfl = await saveBfl(bflBlock);
+    if (legacyBlock && legacyBlock.channel === 'bfl') next.bfl = await saveBfl(legacyBlock.block);
+    if (legacyBlock && legacyBlock.channel === 'gemini') next.gemini = await saveGemini(legacyBlock.block, saved.gemini);
 
+    // 什么都没带时只改「文生图渠道」，不碰已有两块。
     writeSaved(next);
     return describe();
   }
 
-  return { resolve, resolveDraft, describe, save, file, locked: Boolean(locked) };
+  // 某个操作现在能不能真的发出去。server 在收任务时用它给出可执行的提示，
+  // 而不是等到 providerFactory 里才抛一句「未配置」。
+  async function readiness(operation) {
+    const channel = await resolve(operation);
+    const route = channel.route || (channel.kind === 'bfl' ? 'bfl' : 'gemini');
+    if (route === 'bfl') {
+      return channel.apiKey ? { ok: true, route, channel } : { ok: false, route, reason: '扩图走 FLUX 渠道，请先在设置页填写 BFL 的 API Key。' };
+    }
+    if (!channel.baseUrl) return { ok: false, route, reason: '这个操作走 Gemini 渠道，请先在设置页填写服务地址。' };
+    if (!channel.apiKey) return { ok: false, route, reason: '这个操作走 Gemini 渠道，请先在设置页填写 API Key。' };
+    if (!channel.model) return { ok: false, route, reason: '这个操作走 Gemini 渠道，请先在设置页选择模型。' };
+    return { ok: true, route, channel };
+  }
+
+  return { resolve, readiness, resolveDraft, describe, save, routeFor, file, locked: Boolean(locked) };
 }
 
-module.exports = { createChannelStore, fromEnv, isOpenAiAlias, hostOf, dataDir, cleanName, OPENAI_ALIASES };
+module.exports = {
+  createChannelStore, fromEnv, isOpenAiAlias, dataDir, cleanName,
+  OPENAI_ALIASES, FIXED_ROUTES, GATED_ROUTES, ROUTE_LABELS, CONFIG_VERSION, migrate
+};
