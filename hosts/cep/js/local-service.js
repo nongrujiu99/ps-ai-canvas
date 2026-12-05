@@ -51,6 +51,10 @@
 
     var launcherCache = null;
     var launcherLooked = false;
+    // spawn 的失败不会同步抛出：node.exe 不存在是 error 事件（ENOENT），端口
+    // 被占 / 启动即崩是非零 exit。没人听这两个事件，35 秒内就只有一句「启动超时」，
+    // 而真正的原因（比如 IDE 升级把 node 目录挪走了）一个字都不会露出来。
+    var launchFailure = null;
 
     function readToken() {
       if (!fs || !tokenPath) return null;
@@ -122,6 +126,22 @@
           stdio: stdio,
           windowsHide: true
         });
+        if (child && typeof child.on === 'function') {
+          child.on('error', function (error) {
+            var code = error && error.code;
+            var detail = code === 'ENOENT'
+              ? '找不到 node.exe（' + config.node + '），请更新扩展或修正 service-path.json。'
+              : code === 'EACCES'
+                ? '没有权限执行 ' + config.node + '。'
+                : (error && error.message) || '未知错误';
+            launchFailure = failure('LAUNCH_FAILED', '无法启动本地服务：' + detail);
+          });
+          child.on('exit', function (code) {
+            if (code && !launchFailure) {
+              launchFailure = failure('LAUNCH_FAILED', '本地服务启动后立即退出（代码 ' + code + '），请查看 ' + (logPath || '服务日志') + '。');
+            }
+          });
+        }
         if (child && typeof child.unref === 'function') child.unref();
         return child;
       } catch (error) {
@@ -152,12 +172,15 @@
           throw failure('NO_NODE', '当前面板没有启动进程的权限，请手动运行本地服务。');
         }
         stage('starting');
+        launchFailure = null;
         var child = spawnService();
         if (!child) throw failure('LAUNCH_FAILED', '无法启动本地服务，请检查扩展目录是否完整。');
         var deadline = Date.now() + startTimeoutMs;
         return (function poll() {
           return probe().then(function (up) {
             if (up) return { started: true };
+            // 子进程已经死了就别再等满超时——ENOENT / 非零退出都是当场可知的结论。
+            if (launchFailure) throw launchFailure;
             if (Date.now() >= deadline) {
               throw failure('LAUNCH_TIMEOUT', '本地服务启动超时，请查看 ' + (logPath || '服务日志') + '。');
             }

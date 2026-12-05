@@ -8,6 +8,7 @@ const { createClient } = require('./service-client');
 const { createController } = require('./panel');
 const { createChannelView, providerSummary } = require('./channel-view');
 const { createCompareView } = require('./compare-view');
+const BlendPresets = require('./blend-presets');
 
 // UXP 的 CSS 是 Chromium 的一个子集，:focus-visible 不一定在。CEP 那边靠 main.js 探一次，
 // 这里做同样的事，避免「新宿主上键盘走一圈看不见焦点」。.pointer 的用法与 CEP 完全一致：
@@ -171,7 +172,8 @@ function updateRunButton(busyOverride) {
   const mode = controller.state().mode;
   const busy = busyOverride !== undefined ? busyOverride
     : ['preparing', 'submitting', 'running'].includes(controller.state().status);
-  const needsSelection = (mode === 'edit') && lastCtx && !lastCtx.selectionBounds && !busy;
+  // 选区编辑和溶图都要选区：前者是「改哪里」，后者是「哪个是产品」。
+  const needsSelection = (mode === 'edit' || mode === 'blend') && lastCtx && !lastCtx.selectionBounds && !busy;
   if (busy) {
     runBtn.disabled = true;
     // 文案在 render() 里管（重试 / 生成预览），这里不干扰
@@ -219,23 +221,173 @@ function modeChanged(mode) {
   $('expand-directions').classList.toggle('hidden', mode !== 'expand');
   $('whole-row').classList.toggle('hidden', mode !== 'edit');
   $('size-row').classList.toggle('hidden', mode !== 'generate');
+  // 放大只有两个参数：档位（常显在参数行）和一句「结果会新建文档」的说明。
+  // 说明必须常显——同一张图，「重绘放大」和「插值放大」的差别全在这句话里。
+  $('upscale-row').classList.toggle('hidden', mode !== 'upscale');
+  $('upscale-note').classList.toggle('hidden', mode !== 'upscale');
   $('strength-row').classList.toggle('hidden', mode !== 'edit' || !$('whole').checked);
+  // 提示词模板行（溶图 / 选区编辑共用）：标签按模式换，内容按模式换。
+  // 它是这两个模式唯一的「可选参数」，所以常显在描述框下方、不进「更多选项」——
+  // 折叠起来等于每次都要多点一下才能换个风格。
+  const kind = presetKind(mode);
+  $('blend-preset-row').classList.toggle('hidden', !kind);
+  if (kind) {
+    if ($('preset-label')) $('preset-label').textContent = kind === 'blend' ? '光影模板' : '编辑模板';
+    fillPresets(kind);
+    // 切到溶图时，如果上次选过自己存的模板，把它的文本填回描述框（只在框是空的时候）。
+    // 内置已经没有了，presetText() 常常是空串——空串就不动，别把「没内容」写进去。
+    if (kind === 'blend' && !$('prompt').value.trim() && presetText()) $('prompt').value = presetText();
+  }
   // 三个短参数已提到常显的参数行，这层只剩条件项，没有可见项时整块收起来。
   hideEmptyAdvanced();
   $('prompt-hint').textContent = mode === 'generate' || (mode === 'edit' && $('whole').checked) ? '必填' : '可留空';
   $('prompt').placeholder = mode === 'expand'
-    ? '扩图：只写延伸区域的材质与光线（如：海边日落余晖、深色木地板延续），避免列新物体'
+    ? '扩图：只写延伸区域的材质与光线（如：海边日落余晖、深色木地板延伸），避免列新物体'
     : mode === 'generate'
       ? '文生图：输入画面主体、构图与艺术风格（如：极简陶瓷花瓶，柔和摄影光）'
-      : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
+      : mode === 'blend'
+        // 溶图没有内置模板了，这一栏必须自己写：说清光从哪来、影子落在哪。
+        ? '溶图：写光从哪来、影子落在哪（如：午后左侧窗光，产品下方一层柔和接触阴影）'
+        : mode === 'upscale'
+          // 提示词在这里是「补一句愿望」，不是必填项：留空就用默认那段「保住构图、补细节」。
+          ? '放大：可留空。想强调什么就写一句（如：保留衣服上的字），模型只会尽力而为'
+          : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
   // 切换模式后按选区状态重新评估按钮——用户很可能在没有选区时切到「选区编辑」。
   updateRunButton();
   // 渠道按操作分配：切到扩图，顶部要显示 FLUX 的状态，不能还留着 Gemini。
   repaintProvider();
 }
 function values() {
-  return { mode: controller.state().mode, prompt: $('prompt').value, whole: $('whole').checked, strength: $('strength').value, n: Number($('count').value), size: $('size').value, seed: $('seed').value,
+  let prompt = $('prompt').value;
+  // 选中了自己存的模板、又把描述框清空时，按那条模板回填——选了模板就是要用它。
+  // 「不使用模板」不兜底：那是明确的手写意图。
+  // （2026-11-19 起溶图没有内置模板，所以默认状态下这里不产生任何文本。）
+  if (controller.state().mode === 'blend' && !presetPick.manual && !prompt.trim()) prompt = presetText();
+  return { mode: controller.state().mode, prompt: prompt, whole: $('whole').checked, strength: $('strength').value, n: Number($('count').value), size: $('size').value, seed: $('seed').value, tier: $('upscale-tier') ? $('upscale-tier').value : undefined,
     scales: { top: Number($('top').value), right: Number($('right').value), bottom: Number($('bottom').value), left: Number($('left').value) } };
+}
+// 提示词模板：内置在 hosts/shared/blend-presets.js（CommonJS 导出），
+// 用户自定义的存本机 localStorage（UXP 与 CEP 各存各的，不互通）。
+// 哪些模式带模板行。扩图 / 文生图不加：两者的提示词都很难复用，存成模板反而误导。
+function presetKind(mode) {
+  if (mode === 'blend') return 'blend';
+  if (mode === 'edit') return 'edit';
+  return '';
+}
+// 每个模式各自记住上次选的那条（本次会话内）；undefined = 没选过，空串 = 明确不用模板。
+const presetPicks = { blend: undefined, edit: undefined };
+// 当前实际生效的选择。manual 为真 = 用户要自己写，values() 不再兜底。
+const presetPick = { kind: '', id: '', manual: true };
+// 上一次真正选中的模板 id：change 时 select.value 已是操作项，「删除当前模板」要知道删哪条。
+let presetLastId = '';
+
+function presetText() {
+  if (!presetPick.kind) return '';
+  return BlendPresets.promptFor(presetPick.kind, presetPick.id);
+}
+function presetStatus(text) {
+  $('status').textContent = text;
+  $('status').className = 'status';
+}
+
+// 重建下拉。不用 optgroup 分组：UXP 的 DOM 支持是子集，分组标签不保证渲染；
+// 自定义项直接显示名字（v1.21 去掉了「（我的）」后缀）。
+function fillPresets(kind, keepId) {
+  const select = $('blend-preset');
+  if (!select) return;
+  const want = keepId !== undefined
+    ? keepId
+    : presetPicks[kind] === undefined ? BlendPresets.defaultId(kind) : presetPicks[kind];
+
+  select.innerHTML = '';
+  const manual = document.createElement('option');
+  manual.value = '';
+  manual.textContent = '（不使用模板，自己写）';
+  select.appendChild(manual);
+
+  BlendPresets.builtinFor(kind).forEach((item) => {
+    const option = document.createElement('option');
+    option.value = item.id;
+    option.textContent = item.label;
+    select.appendChild(option);
+  });
+  BlendPresets.customFor(kind).forEach((item) => {
+    const option = document.createElement('option');
+    option.value = item.id;
+    // 名字原样显示，不再加「（我的）」后缀（v1.21）。
+    option.textContent = item.name;
+    select.appendChild(option);
+  });
+  const save = document.createElement('option');
+  save.value = '__save__';
+  save.textContent = '＋ 存为当前模板';
+  select.appendChild(save);
+  const del = document.createElement('option');
+  del.value = '__delete__';
+  del.textContent = '－ 删除当前模板';
+  select.appendChild(del);
+
+  // 原来那条可能已经被删掉，落回「不使用模板」，别留一个选不中的空值。
+  let exists = false;
+  for (let i = 0; i < select.options.length; i++) if (select.options[i].value === want) exists = true;
+  select.value = exists ? want : '';
+
+  presetPicks[kind] = select.value;
+  presetPick.kind = kind;
+  presetPick.id = select.value;
+  presetPick.manual = !select.value;
+  presetLastId = select.value;
+}
+
+function onPresetChange() {
+  const select = $('blend-preset');
+  if (!select) return;
+  const kind = presetPick.kind || presetKind(controller.state().mode);
+  if (!kind) { select.value = presetLastId; return; }
+  const value = select.value;
+
+  if (value === '__save__') {
+    const text = $('prompt').value.trim();
+    if (!text) {
+      select.value = presetLastId;
+      presetStatus('先在描述框写一句，再「存为当前模板」。');
+      return;
+    }
+    const item = BlendPresets.save(kind, text);
+    if (!item) {
+      select.value = presetLastId;
+      presetStatus('模板没能保存：本机存储不可用。');
+      return;
+    }
+    fillPresets(kind, item.id);
+    presetStatus('已存为模板「' + item.name + '」。');
+    return;
+  }
+  if (value === '__delete__') {
+    if (!BlendPresets.isCustom(kind, presetLastId)) {
+      select.value = presetLastId;
+      presetStatus(presetLastId ? '内置模板不能删除。' : '先选中一条自定义模板再删除。');
+      return;
+    }
+    BlendPresets.remove(kind, presetLastId);
+    // 删掉之后描述框里的字留着：用户可能正想改它，清空等于连带删了输入。
+    fillPresets(kind, '');
+    presetStatus('模板已删除，描述框里的文字保留。');
+    return;
+  }
+
+  presetLastId = value;
+  presetPick.id = value;
+  presetPick.manual = !value;
+  // 选模板 = 覆盖描述框（模板是「可编辑的起点」，想留原字就先复制再切）；
+  // 选「不使用模板」= 清空，把输入权还给用户。
+  $('prompt').value = value ? BlendPresets.promptFor(kind, value) : '';
+}
+
+function initPresets() {
+  const select = $('blend-preset');
+  if (!select) return;
+  select.addEventListener('change', onPresetChange);
 }
 // 副标只留「多大、有没有选区」；位深这类只在排查时用的信息收进 tooltip。
 async function refreshDocument() {
@@ -395,6 +547,7 @@ $('save-token').addEventListener('click', () => {
 // 探活：能读到渠道视图就说明连接码是好的。缺哪条通道的 Key 由顶部渠道行说，
 // 这里不再复述一遍——「哪条路由没配好」只有 channel-view 一处判断。
 service.channel().then(() => { $('settings-status').textContent = '已连接本地服务。'; }, () => { $('settings-status').textContent = '请先输入连接码连接本地服务。'; });
+initPresets();
 modeChanged('edit');
 refreshDocument();
 refreshProvider();

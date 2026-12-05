@@ -159,7 +159,15 @@ h1{font-size:14px;line-height:1.25;margin:0;font-weight:600;letter-spacing:.01em
 
 /* ── 模式：分段控件，当前项底部一道琥珀 ───────────────────────
  * 用 inset 阴影画指示条，不额外加元素、不做定位运算，圆角内也不会露头。 */
-.modes{display:grid;grid-template-columns:repeat(3,1fr);grid-gap:2px;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:3px;margin-bottom:16px}
+/* 四段模式：选区编辑 / 溶图 / 扩图 / 生成。
+ * 列数写死成 4 而不是 data-count：模式个数是结构，不是运行时状态——
+ * 用属性切换会让「加到第五个模式却忘了改属性」变成静默的两行布局。
+ * 280px 宽下容器内可用 272px、扣掉 3 处 2px 缝，每格约 66px；
+ * 「选区编辑」四个汉字 50px + 左右内边距 4px，仍然放得下，所以不降字号。 */
+/* 五格：编辑 / 溶图 / 扩图 / 放大 / 生成。280px 视口下每格约 47px，
+   12.5px 的中文字只能放 3 个，所以按钮文案统一用两个字（不是「选区编辑」）。
+   想再加第六个模式之前先算这件事：四字文案在这里一定会换行、把导航顶成两行。 */
+.modes{display:grid;grid-template-columns:repeat(5,1fr);grid-gap:2px;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:3px;margin-bottom:16px}
 .mode{border:0;border-radius:7px;background:transparent;color:var(--text-dim);padding:8px 2px;cursor:pointer;font:inherit;font-size:12.5px;min-height:32px;transition:background .12s,color .12s}
 .mode:hover{color:var(--text-bright)}
 .mode.active{background:var(--surface-3);color:var(--text-bright);font-weight:600;box-shadow:inset 0 -2px 0 0 var(--accent)}

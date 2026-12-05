@@ -1223,3 +1223,19 @@ test('三种形态都被拦时给一条能照着改的报错，而不是空指�
   );
   assert.equal(calls, 3, '三种形态都该试过');
 });
+
+// 中转站没有「超分」这回事：/images/edits 是整张重画，且会缩回请求尺寸。
+// 明确拒绝而不是静默降级——用户点放大、等一分钟、拿到一张原尺寸的重绘图，
+// 界面还写着成功，是这个项目最忌讳的失败方式。
+test('upscale is refused on the relay channel instead of repainting the whole image', async () => {
+  const calls = [];
+  const provider = createOpenAiCompatProvider({
+    fetchImpl: async (u) => { calls.push(String(u)); return new Response('{}', { status: 200 }); },
+    baseUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'gpt-image-1'
+  });
+  await assert.rejects(
+    provider.submit({ operation: 'upscale', image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, tier: '4K', prompt: '', n: 1 }),
+    { code: 'INVALID_OPERATION' }
+  );
+  assert.equal(calls.length, 0, '拒绝必须发生在发请求之前');
+});

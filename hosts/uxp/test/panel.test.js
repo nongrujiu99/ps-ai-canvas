@@ -101,3 +101,31 @@ test('UXP releases the temporary capture when a run fails before submitting', as
   await assert.rejects(controller.run({ mode: 'expand', prompt: '', scales: { top: 1, right: 1.5, bottom: 1, left: 1 } }));
   assert.equal(disposed(), 1);
 });
+
+// 放大在 UXP 侧同样是「整画布 → 新文档」。UXP 的 host 没有 dispose（像素由 GC 处理），
+// 所以这里只钉两条：不带 mask、accept 走 openSeparate。
+test('upscale on UXP opens the result as a new document', async () => {
+  const calls = [];
+  const result = { preview: 'data:image/png;base64,AA==', loadRaw: async () => ({ width: 2, height: 2, data: new Uint8Array(16) }) };
+  const host = {
+    capture: async (operation) => { calls.push(['capture', operation]); return { image: { kind: 'rgba' }, mask: null, context: { documentId: 1 } }; },
+    apply: async () => { calls.push(['apply']); return { layerId: 3 }; },
+    openSeparate: async () => { calls.push(['openSeparate']); return { documentId: 4 }; }
+  };
+  const service = {
+    inspect: async () => { calls.push(['inspect']); return {}; },
+    start: async (job) => { calls.push(['start', job]); return { jobId: 'id' }; },
+    get: async () => ({ status: 'succeeded', resultCount: 1 }),
+    result: async () => result
+  };
+  const controller = createController({ host, service, wait: async () => {} });
+  controller.setMode('upscale');
+  await controller.run({ mode: 'upscale', tier: '2K' });
+  assert.deepEqual(calls[0], ['capture', 'upscale']);
+  assert.equal(calls.find((c) => c[0] === 'start')[1].tier, '2K');
+  assert.equal(calls.filter((c) => c[0] === 'inspect').length, 0);
+  assert.equal(controller.state().capture, null);
+  await controller.accept(0);
+  assert.ok(calls.some((c) => c[0] === 'openSeparate'));
+  assert.equal(calls.filter((c) => c[0] === 'apply').length, 0);
+});

@@ -179,6 +179,8 @@ function createServer({ jobManager, channelStore, channelTester, allowedOrigins 
           if (job.operation === 'editMasked' && inspected.selectionKind !== 'inside') {
             throw problem('INVALID_SELECTION', '请选择画布内的编辑区域。');
           }
+          // 溶图（v1.17）走的就是这一条：它的选区同样是「画布内的编辑区域」，
+          // 不再需要「产品框」那套更严的判定——回退后没有影响区要算，框大框小都不影响几何。
           if (job.operation === 'expand' && job.mask && inspected.selectionKind !== 'transparentBorder') {
             throw problem('INVALID_SELECTION', '请选择规则透明边缘。');
           }

@@ -33,6 +33,7 @@ function createHost({ app, imaging, core, action, constants }) {
   async function capture(operation, options = {}) {
     const doc = app.activeDocument;
     const snapshot = context(doc);
+    // 溶图（v1.17 起）与选区编辑走同一条链路，这里不再需要单独的 blend 分支。
     if (operation === 'editMasked' && !snapshot.selectionBounds) throw problem('NO_SELECTION', '请先框选需要编辑的区域。');
     const area = operation === 'editMasked' ? workArea(doc.width, doc.height, snapshot.selectionBounds) : { left: 0, top: 0, right: doc.width, bottom: doc.height };
     const pixels = await readBounds(imaging, 'getPixels', doc, 4, area);
@@ -59,6 +60,7 @@ function createHost({ app, imaging, core, action, constants }) {
       context: snapshot,
       image: { kind: 'rgba', width: area.right - area.left, height: area.bottom - area.top, dataBase64: toBase64(pixels) },
       mask: selected ? { kind: 'gray8', width: area.right - area.left, height: area.bottom - area.top, dataBase64: toBase64(workSelection) } : null,
+      // 溶图也走这条：结果按选区贴回，和选区编辑一像素不差。
       selectionRaw: selected,
     };
   }

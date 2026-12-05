@@ -37,6 +37,33 @@ test('missing or ambiguous selection refuses a billable request', async () => {
   assert.equal(calls.filter((x) => x[0] === 'start').length, 0);
 });
 
+// 溶图（2026-11-19 回退）与选区编辑走**同一条**链路：抓「选区 + 一圈上下文」、
+// 提交 editMasked、按选区贴回。区别只有提示词，所以这里必须抓到 editMasked——
+// 抓到别的就说明又悄悄长出了第二套几何。
+test('blend reuses the masked-edit path and sends editMasked, not a private operation', async () => {
+  const { calls, host, service } = fake();
+  const controller = createController({ host, service, wait: async () => {} });
+  controller.setMode('blend');
+  await controller.run({ prompt: '补接触阴影' });
+  assert.deepEqual(calls[0], ['capture', 'editMasked']);
+  const job = calls[1][1];
+  assert.equal(job.operation, 'editMasked');
+  assert.equal(job.prompt, '补接触阴影', '模板文本原样送出去');
+  assert.ok(job.mask, '溶图也要 mask：服务端靠它知道改哪块');
+  assert.equal(job.margin, undefined, '回退后没有影响范围这个参数了');
+  assert.equal(job.strength, undefined, 'strength 属于整图重绘');
+  assert.equal(job.scales, undefined, 'scales 属于扩图');
+  assert.equal(controller.state().status, 'preview');
+});
+
+test('blend without a product selection refuses before spending a request', async () => {
+  const { calls, host, service } = fake();
+  service.inspect = async () => ({ selectionKind: 'none' });
+  const controller = createController({ host, service, wait: async () => {} });
+  await assert.rejects(controller.run({ mode: 'blend', prompt: '' }), { code: 'NO_SELECTION' });
+  assert.equal(calls.filter((x) => x[0] === 'start').length, 0);
+});
+
 test('generation and whole repaint require a user description', async () => {
   const { calls, host, service } = fake();
   const controller = createController({ host, service, wait: async () => {} });
@@ -399,4 +426,40 @@ test('应用结果后会话历史清空，避免再应用到已释放的旧批�
   controller.navHistory(-1);
   assert.equal(controller.state().historyIndex, -1);
   assert.equal(controller.state().status, 'applied');
+});
+
+// 放大是唯一一个「结果不贴回」的模式：抓整画布、不 inspect、提交后立刻释放 capture，
+// 于是 accept() 走现成的 !capture → openSeparate。这里把这条链一次钉住，
+// 任何一步退回「贴回原文档」都会红。
+test('upscale captures the whole canvas, skips inspect and opens a new document', async () => {
+  const calls = [];
+  const host = {
+    capture: async (operation) => { calls.push(['capture', operation]); return { image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, mask: null, context: { documentId: 1, operation } }; },
+    apply: async () => { calls.push(['apply']); return { layerId: 2 }; },
+    openSeparate: async () => { calls.push(['openSeparate']); return { documentId: 3 }; },
+    dispose: () => calls.push(['dispose'])
+  };
+  const service = {
+    inspect: async () => { calls.push(['inspect']); return {}; },
+    start: async (job) => { calls.push(['start', job]); return { jobId: 'job-1' }; },
+    get: async () => ({ status: 'succeeded', resultCount: 1 }),
+    result: async () => 'data:image/png;base64,AA=='
+  };
+  const controller = createController({ host, service, wait: async () => {} });
+  controller.setMode('upscale');
+  await controller.run({ mode: 'upscale', prompt: '', tier: '4K' });
+
+  assert.deepEqual(calls[0], ['capture', 'upscale']);
+  assert.equal(calls.filter((c) => c[0] === 'inspect').length, 0, '放大不需要 inspect');
+  const job = calls.find((c) => c[0] === 'start')[1];
+  assert.equal(job.operation, 'upscale');
+  assert.equal(job.tier, '4K');
+  assert.equal(job.mask, undefined, '放大不能带遮罩');
+  assert.equal(job.scales, undefined, '放大不能带倍率');
+  assert.equal(controller.state().capture, null, '提交后必须清 capture，accept 才会走新建画布');
+  assert.ok(calls.some((c) => c[0] === 'dispose'));
+
+  await controller.accept(0);
+  assert.ok(calls.some((c) => c[0] === 'openSeparate'), '必须新建文档');
+  assert.equal(calls.filter((c) => c[0] === 'apply').length, 0, '绝不能走贴回');
 });

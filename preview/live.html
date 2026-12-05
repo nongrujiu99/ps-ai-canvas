@@ -59,8 +59,10 @@
     </button>
 
     <nav class="modes" aria-label="操作模式">
-      <button class="mode active" data-mode="edit">选区编辑</button>
+      <button class="mode active" data-mode="edit">编辑</button>
+      <button class="mode" data-mode="blend">溶图</button>
       <button class="mode" data-mode="expand">扩图</button>
+      <button class="mode" data-mode="upscale">放大</button>
       <button class="mode" data-mode="generate">生成</button>
     </nav>
 
@@ -70,6 +72,13 @@
         <span id="prompt-hint" class="hint-chip">可留空</span>
       </div>
       <textarea id="prompt" rows="3" placeholder="例如：把选区里的杯子换成白色陶瓷花瓶"></textarea>
+
+      <!-- 提示词模板（溶图 / 选区编辑共用），常显在提示词下方 -->
+      <div id="blend-preset-row" class="param-row hidden">
+        <label for="blend-preset"><span id="preset-label">光影模板</span><select id="blend-preset"></select></label>
+      </div>
+
+      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br>这是 AI 重绘放大：构图保持，纹理、小字与 LOGO 可能与原图不同。</div>
 
       <div id="expand-directions" class="directions hidden">
         <div class="note" id="scale-note">倍率按画布透明边自动推算（1 = 不扩）。<br>描述只写材质和光线，别列物体。</div>
@@ -85,6 +94,7 @@
         <label for="count"><span>候选数量</span><select id="count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
         <label for="seed"><span>随机种子</span><input id="seed" type="number" min="0" max="2147483647" placeholder="留空" title="留空为随机"></label>
         <label id="size-row" class="wide hidden" for="size"><span>输出尺寸</span><select id="size"><option value="1024*1024">1024 × 1024</option><option value="1280*720">1280 × 720</option><option value="720*1280">720 × 1280</option></select></label>
+        <label id="upscale-row" class="wide hidden" for="upscale-tier"><span>输出档位</span><select id="upscale-tier"><option value="4K">4K · 约4800</option><option value="2K">2K · 约2400</option></select></label>
       </div>
       <details id="advanced">
         <summary>更多选项</summary>
@@ -341,7 +351,8 @@
             capture: function (operation) {
               // 扩图：只交画面不带 mask，让控制器去问服务端「透明边能推出多大比例」，
               // 这正是真实链路里最容易出错、也最值得看的一段。
-              var hasMask = operation !== 'expand';
+              // 放大和扩图一样不带遮罩（真实 CEP host 在 operation === 'upscale' 时直接跳过）。
+              var hasMask = operation !== 'expand' && operation !== 'upscale';
               return Promise.resolve({
                 image: poster(0),
                 mask: hasMask ? poster(1) : null,
@@ -538,6 +549,7 @@
 
   <script src="../hosts/cep/js/theme.js"></script>
   <script src="../hosts/cep/js/panel.js"></script>
+  <script src="../hosts/cep/js/blend-presets.js"></script>
   <script src="../hosts/cep/js/channel-view.js"></script>
   <script src="../hosts/cep/js/compare-view.js"></script>
   <script src="../hosts/cep/js/main.js"></script>
@@ -545,7 +557,7 @@
   <script>
     /* 自动驱动：只为了让「状态链接」可复现，正常使用时不传参数即可。 */
     (function () {
-      var m = /[?&]mode=(edit|expand|generate)/.exec(location.search);
+      var m = /[?&]mode=(edit|blend|expand|upscale|generate)/.exec(location.search);
       if (m) {
         var button = document.querySelector('.mode[data-mode="' + m[1] + '"]');
         if (button) button.click();
@@ -575,7 +587,11 @@
       if (/[?&]auto=1/.test(location.search)) {
         var delay = Number((/[?&]delay=(\d+)/.exec(location.search) || [0, 600])[1]);
         setTimeout(function () {
-          document.getElementById('prompt').value = '向右延伸海边的日落天空';
+          // 放大不需要描述（留空就用默认那段「保住构图、补细节」），
+          // 别的模式给一句示例，免得演示里空白一片看不出在跑什么。
+          var nowMode = (document.querySelector('.mode.active') || {}).getAttribute
+            ? document.querySelector('.mode.active').getAttribute('data-mode') : '';
+          document.getElementById('prompt').value = nowMode === 'upscale' ? '' : '向右延伸海边的日落天空';
           document.getElementById('run').click();
         }, delay);
       }

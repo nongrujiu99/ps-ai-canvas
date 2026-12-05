@@ -178,6 +178,27 @@ test('锁定状态只标注在 Gemini 上，扩图那条不受影响', () => {
   assert.equal(providerSummary(locked, 'expand').detail.indexOf('已锁定'), -1);
 });
 
+// 溶图没有自己的路由键（2026-11-19 回退）：它就是选区编辑，顶部必须显示同一条渠道。
+// 如果哪天有人又给它单开一个键，这里会立刻挂——那正是要拦住的事。
+test('溶图与选区编辑显示同一个渠道，包括实验开关生效时', () => {
+  const view = channelView({
+    routes: { editMasked: 'bfl', editWhole: 'gemini', expand: 'bfl', generate: 'gemini' }
+  });
+  assert.equal(providerSummary(view, 'edit').label, 'FLUX', '实验开关下选区编辑显示 FLUX');
+  const blend = providerSummary(view, 'blend');
+  assert.equal(blend.label, 'FLUX', '溶图跟着选区编辑走同一条路由');
+  assert.equal(blend.tone, providerSummary(view, 'edit').tone);
+});
+
+test('服务端路由表里残留 blend 键也不会改变溶图的显示', () => {
+  // 旧服务端还没升级时 routes 里可能带 blend。面板只认 editMasked，
+  // 多出来的键一律忽略，不能因此显示成另一家渠道。
+  const view = channelView({
+    routes: { editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl', blend: 'bfl', generate: 'gemini' }
+  });
+  assert.equal(providerSummary(view, 'blend').label, 'Gemini');
+});
+
 test('未连接本地服务时顶部行说清下一步', () => {
   const offline = providerSummary(null);
   assert.equal(offline.tone, 'error');
@@ -323,4 +344,13 @@ test('显示名称回填到表单并出现在状态行', async () => {
   assert.equal(dom.nodes['channel-name'].value, '我的中转站');
   assert.match(dom.nodes['channel-status'].textContent, /我的中转站/);
   assert.equal(dom.nodes['channel-openai-tab'].textContent, '我的中转站');
+});
+
+// 放大固定走 Gemini，与「选区编辑现在用哪个渠道」无关。
+// 这里故意把 editMasked 也指向 BFL：只按「不是 expand/generate 就归 editMasked」的
+// 兜底写法会把放大显示成 FLUX，而它其实根本不能在 FLUX 上跑。
+test('放大模式顶部行固定显示 Gemini，不跟随选区编辑的渠道', () => {
+  const view = channelView({ routes: { editMasked: 'bfl', editWhole: 'gemini', expand: 'bfl', upscale: 'gemini', generate: 'bfl' } });
+  const info = providerSummary(view, 'upscale');
+  assert.equal(info.label, 'Gemini');
 });

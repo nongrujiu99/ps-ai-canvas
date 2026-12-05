@@ -484,10 +484,15 @@
     return { label: label, detail: detail, text: label + ' · ' + detail, tone: tone };
   }
 
-  // 面板的三种模式 → 服务端路由表里的 operation。edit 一定走 editMasked：
+  // 面板的模式 → 服务端路由表里的 operation。edit 一定走 editMasked：
   // 勾了「整张画面重绘」时服务端也还是 Gemini，显示上不必区分。
+  // 溶图没有自己的键（v1.17 起）：它就是 editMasked，跟着那条路由走，
+  // 包括 STUDIO_ROUTE_EDIT_MASKED 的实验开关——「和选区编辑一样」包含路由这一层。
   function routeKeyForMode(mode) {
     if (mode === 'expand') return 'expand';
+    // 放大有自己的路由键：它固定走 Gemini，与「选区编辑现在指向哪家」无关。
+    // 少这一行会落到下面的 editMasked 兜底，顶部就会写着 FLUX 而实际跑不通。
+    if (mode === 'upscale') return 'upscale';
     if (mode === 'generate') return 'generate';
     return 'editMasked';
   }

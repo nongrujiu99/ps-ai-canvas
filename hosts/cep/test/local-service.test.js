@@ -132,3 +132,72 @@ test('a running service with an unreadable token reports it rather than connecti
     return true;
   });
 });
+
+// 真实事故：IDE 升级把 node 目录挪走了，service-path.json 还指着旧版本，
+// spawn 只发 error 事件（ENOENT）不发异常，面板静默等满 30 秒才说「启动超时」。
+function childStub(fire) {
+  const handlers = {};
+  const child = {
+    on(name, fn) { handlers[name] = fn; return child; },
+    unref() {},
+    emit(name, arg) { if (handlers[name]) handlers[name](arg); },
+  };
+  if (fire) setTimeout(() => child.emit(fire.name, fire.arg), 0);
+  return child;
+}
+
+test('a vanished node.exe reports the bad path at once instead of waiting out the timeout', async () => {
+  const error = new Error('spawn ENOENT');
+  error.code = 'ENOENT';
+  const extRoot = 'C:\\ext';
+  const launcher = createLauncher({
+    fs: fakeFs({
+      [path.join(extRoot, 'service-path.json')]: JSON.stringify({ node: 'C:\\gone\\node.exe', entry: 'service\\src\\main.js' }),
+      ['C:\\data\\client-token']: TOKEN,
+    }),
+    path,
+    spawn: () => childStub({ name: 'error', arg: error }),
+    Xhr: xhrSequence(['down']),
+    env: {},
+    extRoot,
+    dataDir: 'C:\\data',
+    tokenPath: 'C:\\data\\client-token',
+    logPath: 'C:\\data\\service.log',
+    wait: () => Promise.resolve(),
+    pollIntervalMs: 1,
+    // 远超实际耗时：走超时分支就会拿到 LAUNCH_TIMEOUT，测试直接失败。
+    startTimeoutMs: 500,
+  });
+  await assert.rejects(() => launcher.ensure(), (rejected) => {
+    assert.equal(rejected.code, 'LAUNCH_FAILED');
+    assert.match(rejected.message, /node\.exe/);
+    assert.match(rejected.message, /C:\\gone\\node\.exe/);
+    return true;
+  });
+});
+
+test('a service that dies right after launch surfaces its exit code', async () => {
+  const extRoot = 'C:\\ext';
+  const launcher = createLauncher({
+    fs: fakeFs({
+      [path.join(extRoot, 'service-path.json')]: JSON.stringify({ node: 'runtime\\node.exe', entry: 'service\\src\\main.js' }),
+      ['C:\\data\\client-token']: TOKEN,
+    }),
+    path,
+    spawn: () => childStub({ name: 'exit', arg: 1 }),
+    Xhr: xhrSequence(['down']),
+    env: {},
+    extRoot,
+    dataDir: 'C:\\data',
+    tokenPath: 'C:\\data\\client-token',
+    logPath: 'C:\\data\\service.log',
+    wait: () => Promise.resolve(),
+    pollIntervalMs: 1,
+    startTimeoutMs: 500,
+  });
+  await assert.rejects(() => launcher.ensure(), (rejected) => {
+    assert.equal(rejected.code, 'LAUNCH_FAILED');
+    assert.match(rejected.message, /代码 1/);
+    return true;
+  });
+});

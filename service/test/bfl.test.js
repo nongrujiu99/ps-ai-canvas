@@ -129,6 +129,39 @@ test('chinese prompt gets a warning, because flux is an english model', async ()
   assert.match(submitted.notice, /英文模型/);
 });
 
+// 面板一放开 4K，这条通道就必须自己说清楚「我出不到」：FLUX 两个模型的直出上限
+// 都低于 4096。不拦的话要么收到英文报错，要么上游按 1440 出图再被 fitTo 拉到 4096——
+// 面板写着 4K，拿到的是一张放大的糊图。
+test('a 4K size is refused up front, with the cap and the way out', async () => {
+  const { calls, fetchImpl } = upstream({ image: await solid(64, 64, '#fff') });
+  const provider = createBflProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'flux-2-pro-preview' });
+  await assert.rejects(provider.submit({ operation: 'generate', prompt: 'x', size: '4096*2304' }), (error) => {
+    assert.equal(error.code, 'BFL_SIZE_RANGE');
+    assert.match(error.message, /4MP/);
+    assert.match(error.message, /Gemini/);
+    return true;
+  });
+  assert.equal(calls.length, 0, '超限要在付费请求之前拦下');
+});
+
+test('the older flux caps every side at 1440, the newer one still takes 2K', async () => {
+  const older = createBflProvider({
+    fetchImpl: upstream({ image: await solid(64, 64, '#fff') }).fetchImpl,
+    baseUrl: BASE, apiKey: KEY, model: 'flux-pro-1.1'
+  });
+  await assert.rejects(older.submit({ operation: 'generate', prompt: 'x', size: '2048*2048' }),
+    (error) => {
+      assert.equal(error.code, 'BFL_SIZE_RANGE');
+      assert.match(error.message, /256–1440/);
+      return true;
+    });
+  const newer = createBflProvider({
+    fetchImpl: upstream({ image: await solid(64, 64, '#fff') }).fetchImpl,
+    baseUrl: BASE, apiKey: KEY, model: 'flux-2-pro-preview'
+  });
+  assert.equal((await newer.submit({ operation: 'generate', prompt: 'x', size: '2048*2048' })).size, '2048*2048');
+});
+
 // ── 状态映射 ──────────────────────────────────────────────────────────────
 test('poll maps pending and moderation states instead of treating them as failures', async () => {
   const pending = createBflProvider({
@@ -171,6 +204,85 @@ test('credits and quota failures are told apart from auth failures', async () =>
     () => badBody.submit({ operation: 'generate', prompt: 'x', size: '1024*1024' }),
     (error) => error.code === 'BFL_INVALID_REQUEST' && /multiple of 32/.test(error.message)
   );
+});
+
+// 照片超过 20MB 时不再报错，而是沿扩展边「滑窗 + mask 局部重绘」：每一窗只重绘还没画的
+// 那一段，左边已经画好的内容留在输入里当上下文。所以是**串行**的——后一窗必须有前一窗的像素。
+// 注意提交阶段**一个上游请求都不发**——分块是 N 个任务，交给 poll 推进，
+// 面板才能看到「生成中」，/v1/jobs 也不会挂几分钟。
+test('a photo beyond the 20MB limit is expanded window by window, each continuing the last', async () => {
+  const W = 2800;
+  const H = 3000;
+  // 照片贴住上/左/右，只在底部留 200 的扩展区：分段只支持单方向。
+  const png = await canvasWithPhoto(W, H, { left: 0, top: 0, right: W, bottom: 2800 });
+  const reply = await solid(900, 400, '#ff8800');
+  const { calls, fetchImpl } = upstream({ image: reply });
+  const provider = createBflProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY });
+
+  const submitted = await provider.submit({
+    operation: 'expand',
+    image: rawCapture(png),
+    canvasBounds: { left: 0, top: 0, right: W, bottom: 2800 },
+    prompt: '',
+    n: 1
+  });
+  assert.match(submitted.notice, /段/, '要说清被拆成了几段');
+  assert.equal(calls.filter((call) => call.init && call.init.method === 'POST').length, 0,
+    '提交阶段不发上游请求，第一轮 poll 才排队');
+
+  // 一轮推进一窗：收上一窗 → 排下一窗。串行是硬要求，不能并发。
+  let state = await provider.poll(submitted.taskId);
+  let posts = calls.filter((call) => call.init && call.init.method === 'POST');
+  assert.equal(posts.length, 1, '一次只发一窗，别并发去抢上游额度');
+  assert.equal(state.status, 'RUNNING');
+
+  // 每一窗都得带上 mask，而且是「接着画」：mask 只盖住还没画的那几列。
+  const firstBody = JSON.parse(posts[0].init.body);
+  assert.ok(firstBody.image && firstBody.mask, 'fill 端点要图 + mask');
+  assert.equal(firstBody.left, undefined, '不要再用 expand 的四边 offset');
+  assert.match(firstBody.prompt, /Continue/i);
+
+  let guard = 0;
+  while (state.status === 'RUNNING' && guard++ < 10) {
+    state = await provider.poll(submitted.taskId);
+  }
+  assert.equal(state.status, 'SUCCEEDED', '收集齐了就该出结果');
+  posts = calls.filter((call) => call.init && call.init.method === 'POST');
+  assert.ok(posts.length > 1, '大照片必须分成多段送出');
+
+  const merged = await provider.download(state.resultUrls[0]);
+  const meta = await sharp(merged).metadata();
+  assert.equal(meta.width, W);
+  assert.equal(meta.height, H, '结果必须是画布尺寸');
+
+  const raw = await sharp(merged).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const at = (x, y) => {
+    const i = (y * raw.info.width + x) * raw.info.channels;
+    return [raw.data[i], raw.data[i + 1], raw.data[i + 2], raw.data[i + 3]];
+  };
+  assert.deepEqual(at(1400, 2790), [0x40, 0x80, 0xc0, 255], '照片区不能被改动');
+  assert.deepEqual(at(1400, 2950), [255, 0x88, 0, 255], '新增的底部条带要贴上模型画的内容');
+  assert.deepEqual(at(2700, 2950), [255, 0x88, 0, 255], '最右一段也要贴上，不能漏掉边角');
+});
+
+// 四个方向同时扩，块与块、角与角会互相抢内容，拼出来必然有断层。
+// 与其硬拼一张错的，不如说清「一次只扩一条边」。
+test('tiled expansion refuses more than one side instead of stitching garbage', async () => {
+  // 照片 2600×2800 = 21.8MB raw，四边各留 200 → 一定会走到分块，也一定四边都在扩。
+  const png = await canvasWithPhoto(3000, 3200, { left: 200, top: 200, right: 2800, bottom: 3000 });
+  const { fetchImpl } = upstream({ image: await solid(64, 64, '#fff') });
+  const provider = createBflProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY });
+  await assert.rejects(provider.submit({
+    operation: 'expand',
+    image: rawCapture(png),
+    canvasBounds: { left: 200, top: 200, right: 2800, bottom: 3000 },
+    prompt: '',
+    n: 1
+  }), (error) => {
+    assert.equal(error.code, 'BFL_EXPAND_ONE_SIDE');
+    assert.match(error.message, /一条边/);
+    return true;
+  });
 });
 
 // ── 扩图几何 ──────────────────────────────────────────────────────────────
@@ -576,4 +688,20 @@ test('拿到响应头但读不到 body 时按超时失败，不会无限挂住',
       return true;
     }
   );
+});
+
+// 放大只在 Vertex 协议上实现（BFL 没有图像超分端点，flux-tools 下那个 upscale 是视频）。
+// 必须显式拒绝：落进下面的 fill 兜底就是「整张重绘 + 还收费」。
+test('upscale is refused instead of falling into the repaint branch', async () => {
+  const calls = [];
+  const png = await solid(64, 64, '#808080');
+  const provider = createBflProvider({
+    fetchImpl: async (u) => { calls.push(String(u)); return { ok: true, status: 200, text: async () => '{}' }; },
+    baseUrl: BASE, apiKey: KEY
+  });
+  await assert.rejects(
+    provider.submit({ operation: 'upscale', image: rawCapture(png), tier: '4K', prompt: '', n: 1 }),
+    { code: 'INVALID_OPERATION' }
+  );
+  assert.equal(calls.length, 0, '拒绝必须发生在发请求之前');
 });

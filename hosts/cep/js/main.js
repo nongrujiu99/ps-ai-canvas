@@ -178,7 +178,9 @@
     var busy = busyOverride !== undefined ? busyOverride
       : (['preparing', 'submitting', 'running'].indexOf(controller.state().status) >= 0);
     // 选区编辑模式 + 无选区 → 按钮置灰并换文案；忙碌时按原逻辑 disabled，不改文案
-    var needsSelection = (mode === 'edit') && lastCtx && !lastCtx.selectionBounds && !busy;
+    // 选区编辑和溶图都要选区：前者是「改哪里」，后者是「哪个是产品」。
+    // 没有选区时按钮先置灰，比点完再弹一句「请先框选」少一次往返。
+    var needsSelection = (mode === 'edit' || mode === 'blend') && lastCtx && !lastCtx.selectionBounds && !busy;
     if (busy) {
       runBtn.disabled = true;
       // 文案在 render() 里管（重试 / 生成预览），这里不干扰
@@ -234,7 +236,23 @@
     $('expand-directions').classList.toggle('hidden', mode !== 'expand');
     $('whole-row').classList.toggle('hidden', mode !== 'edit');
     $('size-row').classList.toggle('hidden', mode !== 'generate');
+    // 放大只有两个参数：档位（常显在参数行）和一句「结果会新建文档」的说明。
+    // 说明必须常显——同一张图，「重绘放大」和「插值放大」的差别全在这句话里。
+    $('upscale-row').classList.toggle('hidden', mode !== 'upscale');
+    $('upscale-note').classList.toggle('hidden', mode !== 'upscale');
     $('strength-row').classList.toggle('hidden', mode !== 'edit' || !$('whole').checked);
+    // 提示词模板行（溶图 / 选区编辑共用）：标签按模式换，内容按模式换。
+    // 它是这两个模式唯一的「可选参数」，所以常显在描述框下方、不进「更多选项」——
+    // 折叠起来等于每次都要多点一下才能换个风格。
+    var kind = presetKind(mode);
+    $('blend-preset-row').classList.toggle('hidden', !kind);
+    if (kind) {
+      if ($('preset-label')) $('preset-label').textContent = kind === 'blend' ? '光影模板' : '编辑模板';
+      fillPresets(kind);
+      // 切到溶图时，如果上次选过自己存的模板，把它的文本填回描述框（只在框是空的时候）。
+      // 内置已经没有了，presetText() 常常是空串——空串就不动，别把「没内容」写进去。
+      if (kind === 'blend' && !$('prompt').value.trim() && presetText()) $('prompt').value = presetText();
+    }
     // 三个短参数已提到常显的参数行，这层只剩条件项。CEP 的「生成」模式一个条件项都不出现，
     // 留一个点开是空的 ＋，比直接不显示更容易让人以为面板坏了。
     hideEmptyAdvanced();
@@ -246,18 +264,176 @@
       ? '扩图：只写延伸区域的材质与光线（如：海边日落余晖、深色木地板延续），避免列新物体'
       : mode === 'generate'
         ? '文生图：输入画面主体、构图与艺术风格（如：极简陶瓷花瓶，柔和摄影光）'
-        : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
+        : mode === 'blend'
+          // 溶图没有内置模板了，这一栏必须自己写：说清光从哪来、影子落在哪。
+          ? '溶图：写光从哪来、影子落在哪（如：午后左侧窗光，产品下方一层柔和接触阴影）'
+          : mode === 'upscale'
+            // 提示词在这里是「补一句愿望」，不是必填项：留空就用默认那段「保住构图、补细节」。
+            ? '放大：可留空。想强调什么就写一句（如：保留衣服上的字），模型只会尽力而为'
+            : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
     // 切换模式后按选区状态重新评估按钮——用户很可能在没有选区时切到「选区编辑」。
     updateRunButton();
     // 渠道按操作分配：切到扩图，顶部要显示 FLUX 的状态，不能还留着 Gemini。
     paintProvider();
   }
   function values() {
+    var mode = controller.state().mode;
+    var prompt = $('prompt').value;
+    // 选中了自己存的模板、又把描述框清空时，按那条模板回填——选了模板就是要用它。
+    // 「不使用模板」不兜底：那是明确的手写意图，替他把文字塞回去等于改了他的输入。
+    // （2026-11-19 起溶图没有内置模板，所以默认状态下这里不产生任何文本。）
+    if (mode === 'blend' && !presetPick.manual && !prompt.trim()) prompt = presetText();
     return {
-      mode: controller.state().mode, prompt: $('prompt').value, whole: $('whole').checked,
+      mode: mode, prompt: prompt, whole: $('whole').checked,
       strength: $('strength').value, n: Number($('count').value), size: $('size').value, seed: $('seed').value,
+      tier: $('upscale-tier') ? $('upscale-tier').value : undefined,
       scales: { top: Number($('top').value), right: Number($('right').value), bottom: Number($('bottom').value), left: Number($('left').value) }
     };
+  }
+  // 提示词模板：内置在 hosts/shared/blend-presets.js（两份副本，字节一致），
+  // 用户自定义的存本机 localStorage。取不到模块就返回 null，界面照常可用——
+  // 宁可没有模板，也不能因为缺一个可选文件白屏。
+  function blendPresets() {
+    return typeof StudioBlendPresets !== 'undefined' ? StudioBlendPresets : null;
+  }
+  // 哪些模式带模板行。扩图 / 文生图不加：扩图的提示词只说材质与光线、生成是一次性的
+  // 完整描述，两者都很难复用，存成模板反而误导。
+  function presetKind(mode) {
+    if (mode === 'blend') return 'blend';
+    if (mode === 'edit') return 'edit';
+    return '';
+  }
+  // 每个模式各自记住上次选的那条（本次会话内），切走再切回来不会被悄悄换成默认。
+  // 用 undefined 区分「没选过」和「选了不使用模板」（后者是空串）。
+  var presetPicks = { blend: undefined, edit: undefined };
+  // 当前实际生效的选择。manual 为真 = 用户要自己写，values() 不再兜底。
+  var presetPick = { kind: '', id: '', manual: true };
+  // 上一次真正选中的模板 id：change 事件里 select.value 已经是操作项，
+  // 「删除当前模板」要知道删的是哪一条。
+  var presetLastId = '';
+
+  function presetText() {
+    var table = blendPresets();
+    if (!table || !presetPick.kind) return '';
+    return table.promptFor(presetPick.kind, presetPick.id);
+  }
+  function presetStatus(text) {
+    $('status').textContent = text;
+    $('status').className = 'status';
+  }
+
+  // 重建下拉。不用 optgroup 分组：UXP 的 DOM 支持是子集，分组标签不保证渲染；
+  // 自定义项直接显示名字（v1.21 去掉了「（我的）」后缀）。
+  function fillPresets(kind, keepId) {
+    var table = blendPresets();
+    var select = $('blend-preset');
+    if (!table || !select) return;
+    var want = keepId !== undefined
+      ? keepId
+      : presetPicks[kind] === undefined ? table.defaultId(kind) : presetPicks[kind];
+
+    select.innerHTML = '';
+    var i;
+    var manual = document.createElement('option');
+    manual.value = '';
+    manual.textContent = '（不使用模板，自己写）';
+    select.appendChild(manual);
+
+    var builtinList = table.builtinFor(kind);
+    for (i = 0; i < builtinList.length; i++) {
+      var option = document.createElement('option');
+      option.value = builtinList[i].id;
+      option.textContent = builtinList[i].label;
+      select.appendChild(option);
+    }
+    var customList = table.customFor(kind);
+    for (i = 0; i < customList.length; i++) {
+      var mine = document.createElement('option');
+      mine.value = customList[i].id;
+      // 名字原样显示，不再加「（我的）」后缀：280px 面板里后缀占了 4 个字位，
+      // 存的名字本来就是用户自己取的，加个标记只是噪音。
+      mine.textContent = customList[i].name;
+      select.appendChild(mine);
+    }
+    var save = document.createElement('option');
+    save.value = '__save__';
+    save.textContent = '＋ 存为当前模板';
+    select.appendChild(save);
+    var del = document.createElement('option');
+    del.value = '__delete__';
+    del.textContent = '－ 删除当前模板';
+    select.appendChild(del);
+
+    // 原来那条可能已经被删掉，落回「不使用模板」，别留一个选不中的空值。
+    var exists = false;
+    for (i = 0; i < select.options.length; i++) if (select.options[i].value === want) exists = true;
+    select.value = exists ? want : '';
+
+    presetPicks[kind] = select.value;
+    presetPick.kind = kind;
+    presetPick.id = select.value;
+    presetPick.manual = !select.value;
+    presetLastId = select.value;
+  }
+
+  function onPresetChange() {
+    var table = blendPresets();
+    var select = $('blend-preset');
+    if (!table || !select) return;
+    var kind = presetPick.kind || presetKind(controller.state().mode);
+    if (!kind) { select.value = presetLastId; return; }
+    var value = select.value;
+
+    if (value === '__save__') {
+      var text = $('prompt').value.trim();
+      if (!text) {
+        select.value = presetLastId;
+        presetStatus('先在描述框写一句，再「存为当前模板」。');
+        return;
+      }
+      var item = table.save(kind, text);
+      if (!item) {
+        select.value = presetLastId;
+        presetStatus('模板没能保存：本机存储不可用。');
+        return;
+      }
+      fillPresets(kind, item.id);
+      presetStatus('已存为模板「' + item.name + '」。');
+      return;
+    }
+    if (value === '__delete__') {
+      if (!table.isCustom(kind, presetLastId)) {
+        select.value = presetLastId;
+        presetStatus(presetLastId ? '内置模板不能删除。' : '先选中一条自定义模板再删除。');
+        return;
+      }
+      table.remove(kind, presetLastId);
+      // 删掉之后描述框里的字留着：用户可能正想改它，清空等于连带删了输入。
+      fillPresets(kind, '');
+      presetStatus('模板已删除，描述框里的文字保留。');
+      return;
+    }
+
+    presetLastId = value;
+    presetPick.id = value;
+    presetPick.manual = !value;
+    // 选模板 = 覆盖描述框（模板是「可编辑的起点」，想留原字就先复制再切）；
+    // 选「不使用模板」= 清空，把输入权还给用户。
+    $('prompt').value = value ? table.promptFor(kind, value) : '';
+  }
+
+  function initPresets() {
+    var select = $('blend-preset');
+    if (!select) return;
+    select.addEventListener('change', onPresetChange);
+    // 模块没加载上时给一条明确的占位，别留空框：空框会让人以为「模板没做」，
+    // 2026-11-19 就因为这个空框排查了一圈。
+    if (!blendPresets()) {
+      var option = document.createElement('option');
+      option.value = '';
+      option.textContent = '模板模块未加载';
+      select.appendChild(option);
+    }
   }
   // 文档信息是副标：只留「多大、有没有选区」这两个直接影响下一步操作的量。
   // RGB 位深和脚本版本号只在排查时有用，收进 tooltip——它们每帧都在那儿、却从不改变操作。
@@ -511,6 +687,7 @@
   refreshProvider();
   cs.addEventListener('org.studio.aiimg.quick', quickRoute);
   window.addEventListener('unload', function () { controller.dispose(); });
+  initPresets();
   modeChanged('edit');
   refreshDocument();
 }());

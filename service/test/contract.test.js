@@ -41,7 +41,12 @@ test('generation requires a description and candidate count stays between one an
 });
 
 test('generation rejects unsupported dimensions before a paid request', () => {
-  assert.throws(() => validateJob({ operation: 'generate', prompt: '花瓶', size: '4096*4096' }), { code: 'INVALID_SIZE' });
+  // 4K 是上限：Gemini 的 imageSize 有这一档，面板也在给，所以契约必须放行。
+  assert.equal(validateJob({ operation: 'generate', prompt: '花瓶', size: '4096*4096' }).size, '4096*4096');
+  assert.equal(validateJob({ operation: 'generate', prompt: '花瓶', size: '4096*2304' }).size, '4096*2304');
+  // 越过 4K 仍然要在付费请求前拦下，别把尺寸问题留给上游报错。
+  assert.throws(() => validateJob({ operation: 'generate', prompt: '花瓶', size: '6144*6144' }), { code: 'INVALID_SIZE' });
+  assert.throws(() => validateJob({ operation: 'generate', prompt: '花瓶', size: '1024*64' }), { code: 'INVALID_SIZE' });
   assert.throws(() => validateJob({ operation: 'generate', prompt: '花瓶', size: 'abc' }), { code: 'INVALID_SIZE' });
   assert.equal(validateJob({ operation: 'generate', prompt: '花瓶', size: '1280*720' }).size, '1280*720');
 });
@@ -50,4 +55,26 @@ test('invalid operation and missing source fail before a provider can be called'
   assert.throws(() => validateJob({ operation: 'erase', image }), { code: 'INVALID_OPERATION' });
   assert.throws(() => validateJob({ operation: 'editWhole', prompt: '修改颜色' }), { code: 'IMAGE_REQUIRED' });
   assert.throws(() => validateJob({ operation: 'editMasked', image, prompt: '换成花' }), { code: 'MASK_REQUIRED' });
+});
+
+// 溶图在 2026-11-19 回退成「选区编辑 + 提示词模板」，服务端不再认识 blend。
+// 旧面板发过来时必须明确拒绝——静默改操作会让用户以为点了溶图、其实做了别的事。
+test('blend is no longer an operation and must be rejected explicitly', () => {
+  assert.throws(() => validateJob({ operation: 'blend', image, mask, prompt: 'x' }), { code: 'INVALID_OPERATION' });
+});
+
+// 放大走的是「整画布 + 更高分辨率」，既没有选区也没有倍率。
+// 因此它在契约层就必须拒绝几何参数：收下它们只会让人以为那些参数起了作用。
+test('upscale accepts a canvas, defaults to 4K and rejects geometry options', () => {
+  const job = validateJob({ operation: 'upscale', image, prompt: '' });
+  assert.equal(job.operation, 'upscale');
+  assert.equal(job.tier, '4K');
+  assert.match(job.prompt, /放大|分辨率/);
+  assert.equal(job.image, image);
+  assert.equal(validateJob({ operation: 'upscale', image, tier: '2K' }).tier, '2K');
+  assert.throws(() => validateJob({ operation: 'upscale', image, tier: '1K' }), { code: 'INVALID_TIER' });
+  assert.throws(() => validateJob({ operation: 'upscale', image, mask }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'upscale', image, scales: { top: 1.2, right: 1, bottom: 1, left: 1 } }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'upscale', image, strength: 0.6 }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'upscale', prompt: '放大' }), { code: 'IMAGE_REQUIRED' });
 });

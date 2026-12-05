@@ -22,15 +22,21 @@ function tempDir() {
 const GEMINI_BLOCK = { baseUrl: 'https://aiplatform.googleapis.com/v1', model: 'gemini-3.1-flash-image', apiKey: 'sk-gemini', sizeMode: 'tier' };
 
 // ── 路由：按操作分配渠道，不再全局选一个 ─────────────────────────────────
-test('nothing has been saved: 两条固定路由已经定好，两个渠道都还没配', async () => {
+test('nothing has been saved: 固定路由已经定好，两个渠道都还没配', async () => {
   const store = createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore() });
   const view = await store.describe();
   assert.equal(view.gemini.hasKey, false);
   assert.equal(view.bfl.hasKey, false);
-  assert.deepEqual(view.routes, { editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl', generate: 'gemini' });
+  assert.deepEqual(view.routes, { editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl', upscale: 'gemini', generate: 'gemini' });
   assert.equal((await store.resolve('editMasked')).route, 'gemini');
   assert.equal((await store.resolve('editWhole')).route, 'gemini');
   assert.equal((await store.resolve('expand')).route, 'bfl');
+  // 放大固定走 Gemini：中转站与 FLUX 都没有「把图变细」的能力，
+  // 让它跟随 generate 的渠道就会变成送去 FLUX 的 fill——整张重绘、还收费。
+  assert.equal((await store.resolve('upscale')).route, 'gemini');
+  // 溶图（2026-11-19 回退）没有自己的路由键：它就是 editMasked，
+  // 跟着那条走，包括 STUDIO_ROUTE_EDIT_MASKED 的实验开关。
+  assert.equal(view.routes.blend, undefined, 'blend 不应再出现在路由表里');
 });
 
 test('选区编辑和扩图各走各的渠道，互不干扰', async () => {
@@ -52,6 +58,24 @@ test('选区编辑和扩图各走各的渠道，互不干扰', async () => {
   assert.equal(expand.route, 'bfl');
   assert.equal(expand.apiKey, 'bfl-key');
   assert.equal(expand.baseUrl, 'https://api.bfl.ai');
+});
+
+test('resolveChannel 能拿到「不在这条路由上」的渠道，供大照片扩图借用 Gemini', async () => {
+  const store = createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore() });
+  await store.save({ gemini: GEMINI_BLOCK });
+  await store.save({ bfl: { apiKey: 'bfl-key' } });
+
+  // 路由表仍然写「扩图走 FLUX」——这条兜底不改路由，只借用另一个渠道的配置。
+  assert.equal((await store.resolve('expand')).route, 'bfl');
+  const gemini = await store.resolveChannel('gemini');
+  assert.equal(gemini.kind, 'openai');
+  assert.equal(gemini.route, 'gemini');
+  assert.equal(gemini.apiKey, 'sk-gemini');
+  assert.equal(gemini.model, 'gemini-3.1-flash-image');
+
+  const bfl = await store.resolveChannel('bfl');
+  assert.equal(bfl.kind, 'bfl');
+  assert.equal(bfl.apiKey, 'bfl-key');
 });
 
 test('文生图渠道可以单独切换，不影响另外两条路由', async () => {

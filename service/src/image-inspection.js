@@ -4,9 +4,13 @@ const sharp = require('sharp');
 const { problem } = require('./contract');
 
 // Photoshop 抓取的高分辨率照片 PNG 很容易超过 10 MB（2048×2560 写实照片常在
-// 12~25 MB）。本地上限只用于防止异常巨大数据撑爆内存，真正的上传体积由各渠道
-// 适配器自己控制（Gemini 按 1K/2K/4K 档位、BFL 有 20MB 硬限）。
-const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
+// 12~25 MB）。真正的防护要按像素算（见 inspectImage 里的 budget），这里的
+// MAX_IMAGE_BYTES 只是「无论多大的图都不接受超过这个数」的兜底，防止异常数据
+// 把单线程服务的内存撑爆。
+const MAX_IMAGE_BYTES = 128 * 1024 * 1024;
+// 合法的 PNG 不会比解码后的 16 位 RGBA 原始数据更大（8 字节/像素），再留一点元数据余量。
+const BYTES_PER_PIXEL_CEILING = 8;
+const SLACK_BYTES = 4 * 1024 * 1024;
 
 // 本地服务是单线程 HTTP：一张 8192² 的图逐像素扫一遍是 6700 万次迭代，
 // 整段同步跑完期间连 /health 都不响应，面板的轮询请求会全排在后面，
@@ -98,9 +102,10 @@ async function decodeCapture(image, mask) {
 }
 
 async function inspectImage(pngBytes, maskBytes) {
-  if (!Buffer.isBuffer(pngBytes) || pngBytes.length > MAX_IMAGE_BYTES) {
-    throw problem('IMAGE_TOO_LARGE', '图像文件超过 40 MB。');
+  if (!Buffer.isBuffer(pngBytes)) {
+    throw problem('IMAGE_TOO_LARGE', '图像数据不是有效的 PNG。');
   }
+  // 先读文件头拿真实尺寸，再判断体积。只读头部，几 MB 和几百 MB 的代价一样。
   const meta = await sharp(pngBytes).metadata();
   const { width, height } = meta;
   // 上限从 4096 提到 8192：扩图时「先把画布拉大」是标准用法，照片本身 4000 多像素
@@ -108,7 +113,18 @@ async function inspectImage(pngBytes, maskBytes) {
   // 用户完全看不懂）。后续无论送模型还是合成都会缩放到模型能吃的尺寸，
   // 这里只需要挡住真正会撑爆内存的巨图。
   if (width < 512 || width > 8192 || height < 512 || height > 8192) {
-    throw problem('IMAGE_DIMENSIONS', '图像宽高需在 512 到 8192 像素之间。');
+    throw problem('IMAGE_DIMENSIONS', `图像宽高需在 512 到 8192 像素之间（这张是 ${width}×${height}）。`);
+  }
+  // 体积上限必须跟着像素走，不能是个固定数字：Photoshop 存出来的是近似无压缩的
+  // PNG，一张 8MP 的写实照片就有 30MB 上下，而 8192² 的合法画布本来能到上百 MB。
+  // 之前那个固定 40MB 比 8192 的尺寸上限还严，结果 3364×2416 的正常扩图直接被
+  // 「图像文件超过 40 MB」挡在门口——尺寸放行了、体积又把它拦回去，用户完全没法理解。
+  // PNG 再怎么存也不会比它解码后的 16 位原始数据还大，超出去只能是异常数据。
+  const budget = Math.min(MAX_IMAGE_BYTES, width * height * BYTES_PER_PIXEL_CEILING + SLACK_BYTES);
+  if (pngBytes.length > budget) {
+    throw problem('IMAGE_TOO_LARGE',
+      `图像文件 ${(pngBytes.length / 1048576).toFixed(1)} MB（${width}×${height}），`
+      + `超过本地上限 ${(budget / 1048576).toFixed(0)} MB。请把画布缩小一档后重试。`);
   }
   if (meta.depth && meta.depth !== 'uchar') {
     throw problem('IMAGE_DEPTH', '仅支持 8 位图像。');

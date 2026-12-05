@@ -415,6 +415,69 @@ test('窄条带的羽化带不能吃掉条带的一大截', async () => {
   assert.ok(flattened <= 8, '被抹平的只有贴边几像素，实际 ' + flattened + 'px（条带总高 60px）');
 });
 
+// 羽化带除了「别太宽」，还不能把条带的**颗粒**按比例摊薄。
+//
+// 老写法是 v = 原图边缘色 + (生成色 − 原图边缘色) × t，等于在羽化带里把条带纹理
+// 按 (1−t) 削掉：d=0 处完全平掉，d=8 处只剩一半。平均色对得上，纹理却没了。
+// 实测手部那一单（画布 2263×2048、羽化 16px），接缝两侧颗粒 1.5~2.0，羽化带里
+// 掉到 0.8——皮肤、手这类自身只有细微起伏的主体，那一小条就是一道浅浅的明暗分界
+// （用户说的「手还是有点明暗区分」）。
+// 现在只补低频：v = 生成色 + (原图边缘色 − 条带该行平均色) × (1−t)。
+//
+// 量法用「沿 x 的二阶差分」而不是「与邻域均值的差」：旧的线性斜坡在后者眼里也
+// 不是零，只有曲率能区分「渐变」和「颗粒」。画布取 2048 高，是为了让羽化带
+// 落到实拍的 16px（feather = min(24, 短边×0.008, 厚度×0.12)）。
+test('羽化带保留条带自身的颗粒，不只是把纹理按 (1−t) 摊薄', async () => {
+  const W = 1200;
+  const H = 2048;
+  const photoW = 1000;
+  const frame = { width: W, height: H };
+  const bounds = { left: 0, top: 0, right: photoW, bottom: H };
+  // 照片与条带各用一套高频颗粒：相位不同，避免「本来就对齐」把结论糊过去。
+  const dots = (w, h, phase) => {
+    const d = Buffer.alloc(w * h * 3);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 3;
+        const v = 110 + ((x * 29 + y * 17 + phase) % 60);
+        d[i] = v; d[i + 1] = v; d[i + 2] = v;
+      }
+    }
+    return sharp(d, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
+  };
+  const base = await sharp({ create: { width: W, height: H, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+    .composite([{ input: await dots(photoW, H, 0), left: 0, top: 0 }]).png().toBuffer();
+  const model = await dots(W, H, 7);
+
+  const out = await raw(await composeExpand(model, {
+    window: { left: 0, top: 0, right: W, bottom: H },
+    strips: expandStrips(W, H, bounds), frame, bounds, base
+  }));
+
+  const curv = (x0, x1) => {
+    let s = 0;
+    let n = 0;
+    for (let x = x0; x < x1; x++) {
+      for (let y = 6; y < H - 6; y += 2) {
+        s += Math.abs(at(out, x - 1, y, 0) - 2 * at(out, x, y, 0) + at(out, x + 1, y, 0));
+        n++;
+      }
+    }
+    return s / n;
+  };
+  const near = curv(photoW + 2, photoW + 14);   // 羽化带内
+  const far = curv(photoW + 40, photoW + 180);  // 羽化带外
+  assert.ok(far > 20, '基准：条带本身该是颗粒状，实际 ' + far.toFixed(2));
+  assert.ok(near >= far * 0.85, '羽化带里的颗粒不应被摊薄：带内 ' + near.toFixed(2)
+    + ' / 带外 ' + far.toFixed(2));
+
+  // 同时 C0 连续仍然成立：接缝那一列的平均色还要贴着原图边缘色（约 139）。
+  let sum = 0;
+  for (let y = 20; y < H - 20; y++) sum += at(out, photoW, y, 0);
+  const seam = sum / (H - 40);
+  assert.ok(Math.abs(seam - 139) <= 8, '接缝平均色应贴着原图边缘色 139，实际 ' + seam.toFixed(1));
+});
+
 // ── 条带比原图虚时要往回补 ────────────────────────────────────────────────
 // 模型经常把延伸区按低一档分辨率生成再放大回来：颜色对、细节没了。
 // 以前 matchDepth 只会「太清楚就压虚」，不虚不锐；结果接缝下面一块糊。
@@ -445,6 +508,50 @@ test('条带比原图虚时会补锐度，而且不会补过头', async () => {
   // 而且没有锐化成描边。
   assert.ok(ratio >= beforeRatio * 1.2, '虚条带应当被补回一些细节：' + beforeRatio.toFixed(2) + ' → ' + ratio.toFixed(2));
   assert.ok(ratio <= 1.25, '不能补过头（锐化边缘会比原图更假），实际比值 ' + ratio.toFixed(2));
+});
+
+// ── 景深基准的取样位置 ────────────────────────────────────────────────────
+//
+// 这一条守的是 2026-11-27 那张毯子照：条带本身纹理是对的（模型返回的颗粒
+// 7.5–11，照片 6.8），合成后却只剩 1.6 —— 新增区被压成一片糊。
+// 根因是「照片基准」量错了地方：
+//   ① 取样边取反了：扩右边，却去量画布最左边；
+//   ② 纵向只量了接缝最上面 12% 的高度。
+// 基准被低估三成以上，后面按比值一路压锐度，好条带也被压糊。
+// 所以这里造一张「左半平、右半（贴接缝那侧）有纹理」的照片，条带也是同等纹理：
+// 取对边 → 比值≈1，一根手指都不该动；取反 → 比值被算成好几倍，条带必然被压。
+test('景深基准量的是贴接缝那一侧的照片，不是画布对侧', async () => {
+  const W = 400;
+  const H = 300;
+  const frame = { width: W, height: H };
+  const bounds = { left: 0, top: 0, right: 300, bottom: 300 };
+
+  // 左半：低幅度起伏（还够得着 0.35 的门槛，但不是纹理）
+  // 右半：和条带同一种纹理
+  const photo = Buffer.alloc(300 * H * 3);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < 300; x++) {
+      const i = (y * 300 + x) * 3;
+      const v = x < 200 ? 100 + ((x * 7 + y * 3) % 24) : 60 + ((x * 7 + y * 3) % 120);
+      photo[i] = v; photo[i + 1] = 120; photo[i + 2] = 140;
+    }
+  }
+  const base = await sharp({ create: { width: W, height: H, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+    .composite([{ input: await sharp(photo, { raw: { width: 300, height: H, channels: 3 } }).png().toBuffer(), left: 0, top: 0 }])
+    .png().toBuffer();
+  const model = await textured(W, H);
+
+  const modelRaw = await raw(model);
+  const before = detailEnergy(modelRaw, 320, 396, 4, H - 4);
+
+  const out = await raw(await composeExpand(model, {
+    window: { left: 0, top: 0, right: W, bottom: H },
+    strips: expandStrips(W, H, bounds), frame, bounds, base
+  }));
+  const after = detailEnergy(out, 320, 396, 4, H - 4);
+
+  assert.ok(after >= before * 0.85,
+    '条带纹理本来就对，不该被压糊：' + before.toFixed(2) + ' → ' + after.toFixed(2));
 });
 
 // ── 色偏补偿的统计口径与形状 ─────────────────────────────────────────────

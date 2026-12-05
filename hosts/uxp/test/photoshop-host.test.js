@@ -65,6 +65,21 @@ test('changed active document rejects application before creating a layer', asyn
   assert.equal(s.calls.filter((call) => Array.isArray(call) && ['create', 'pixels', 'mask'].includes(call[0])).length, 0);
 });
 
+// 溶图的结果在影响区外已经逐像素等于原图，再套一个矩形选区蒙版只会把刚画出来的
+// 投影裁掉。所以 mask 要回给服务端（它靠选区算影响区），但不能进 apply。
+test('blend is just a masked edit: mask goes to the server and the layer is masked the same way', async () => {
+  // 2026-11-19 回退：溶图不再有独立链路，面板对它发的就是 editMasked。
+  // 这条守的是「溶图必须和选区编辑一像素不差」——mask 回给服务端，selectionRaw 进 apply 建蒙版。
+  const s = scene();
+  const host = createHost(s);
+  const capture = await host.capture('editMasked');
+  assert.ok(capture.mask, '服务端要用 mask 才知道改哪块');
+  assert.ok(capture.selectionRaw, 'selectionRaw 进 apply 才会按选区贴回');
+  const raw = { data: Uint8Array.from(Array(16).fill(255)), width: 2, height: 2 };
+  const result = await host.apply(raw, capture);
+  assert.equal(result.layerName, 'AI 图像工坊 选区编辑');
+});
+
 test('text generation opens a new document and removes it if pixel placement fails', async () => {
   const s = scene();
   s.app.createDocument = async (options) => {

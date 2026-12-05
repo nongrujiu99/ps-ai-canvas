@@ -151,7 +151,11 @@
           var captured = false;
           try {
             var image = readPng(value.imagePath);
-            var mask = maskFromContext(value.context);
+            // 放大永远不带遮罩：桥接层给的是整画布，这里再造一张同尺寸灰度图纯属浪费
+            // （4K 画布上就是 23MB base64），而且它连提交都不会被用上。
+            // 用入参 operation 判断，而不是 value.context.operation——后者是桥接层回填的，
+            // 多绕一层就多一个「桥接层哪天不回填了就静默出错」的可能。
+            var mask = operation === 'upscale' ? null : maskFromContext(value.context);
             captured = true;
             return { image: image, mask: mask, maskPath: null, context: value.context };
           } finally {

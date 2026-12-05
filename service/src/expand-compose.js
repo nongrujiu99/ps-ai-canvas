@@ -158,6 +158,13 @@ async function softenSeam(region, rect, edge, comp) {
   // 而归零点被推到条带最外侧，那里本来就是模型自由发挥的区域，没有可对齐的结构。
   const colorBand = Math.max(feather * 4, depth);
 
+  // 色调差摊开的距离可以比羽化带宽：羽化带一旦变宽，纹理就被按 (1−t) 摊薄
+  // （上面那条注释），但「只补低频」的写法不摊薄纹理。所以同一个几灰阶的色差
+  // 摊到 2.5 倍距离上，每像素只变零点几灰阶——既没有磨皮带，也没有一条明暗分界。
+  // 实测手部那一单：16px 时接缝处最大斜率 1.37 灰阶/px（看得见一道边），
+  // 摊到 40px 后降到 0.4 以下，纹理仍是满的。
+  const toneRamp = Math.max(feather, Math.min(colorBand, Math.round(feather * 2.5)));
+
   const baseRaw = await decodeBase(comp);
   const b = comp.bounds;
   const edgeColorAt = (index) => seamPhotoColor(baseRaw, b, edge, rect, index);
@@ -317,16 +324,19 @@ async function softenSeam(region, rect, edge, comp) {
           }
         }
       }
-      const probe = (gs) => {
-        const o = (gs * colorBand + Math.max(0, Math.round(colorBand * 0.9))) * 3;
+      const probe = (gs, at) => {
+        const o = (gs * colorBand + Math.max(0, Math.round(colorBand * at))) * 3;
         return [field[o], field[o + 1], field[o + 2]]
           .map((v) => (v > 0 ? '+' : '') + v.toFixed(0)).join('/');
       };
       // 补偿量必须留痕：接缝仍是一条淡带时，靠这行能分清是「量错了」还是「补了但不够」。
+      // 近接缝和深处都记：只记深处的话，「接缝处被上限压住」这件事在日志里看不见。
       process.stderr.write('[expand] 接缝(' + edge + ') 二维补偿场 '
         + GRID_D + '×' + GRID_S + ' 格（' + Math.round(cellD) + 'px × ' + Math.round(cellS) + 'px）'
-        + ' 深度90%处 上段 ' + probe(1) + '、中段 ' + probe(Math.floor(GRID_S / 2))
-        + '、下段 ' + probe(GRID_S - 2) + '\n');
+        + ' 深度4%处 上段 ' + probe(1, 0.04) + '、中段 ' + probe(Math.floor(GRID_S / 2), 0.04)
+        + '、下段 ' + probe(GRID_S - 2, 0.04)
+        + ' ｜ 深度90%处 上段 ' + probe(1, 0.9) + '、中段 ' + probe(Math.floor(GRID_S / 2), 0.9)
+        + '、下段 ' + probe(GRID_S - 2, 0.9) + '\n');
     }
   }
 
@@ -360,6 +370,62 @@ async function softenSeam(region, rect, edge, comp) {
     return scratch;
   };
 
+  // 羽化带内的低频基准：每一行（竖直接缝）先算出「条带自己在接缝这一小段的平均色」。
+  //
+  // 为什么需要它：老写法是 `原图边缘色 → (生成色+补偿)` 做线性插值，等价于把羽化带里的
+  // 像素**整条换成原图那一列的平色**——平均色对上了，纹理却被抹平。实测手部那一单：
+  // 接缝两侧颗粒 1.5~2.0，羽化带里掉到 0.8，成为一条十几像素宽的「磨皮带」；手、皮肤
+  // 这种自身有细微明暗起伏的主体，这条带子看上去就是一道浅浅的明暗分界。
+  //
+  // 现在只补低频：v = 生成色 + (原图边缘色 − 条带低频色) × (1−t)。
+  // t=0 时平均色正好等于原图边缘色（C0 连续照旧），而条带自己的颗粒被保留下来。
+  //
+  // 注意「低频色」必须在**两个方向**上都是低频：只沿深度取平均是不够的。条带里
+  // 与接缝平行的高频（比如竖向条纹、袖口的针织竖纹）在同一列上处处相同，沿深度
+  // 平均出来的就是条纹本身，减掉它等于把条纹抹平——方向和当年那条「贴边发虚的
+  // 横带」一样。所以再沿接缝方向做一次滑动平均（半径约半个羽化带）。
+  let stripRow = null;
+  if (applied) {
+    const band = Math.max(1, Math.min(feather, colorBand));
+    stripRow = new Float32Array(along * 3);
+    for (let k = 0; k < along; k++) {
+      let s0 = 0; let s1 = 0; let s2 = 0; let n = 0;
+      for (let d = 0; d < band; d++) {
+        const x = horizontal ? (edge === 'left' ? d : W - 1 - d) : k;
+        const y = horizontal ? k : (edge === 'top' ? d : H - 1 - d);
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const i = (y * W + x) * C;
+        const cp = fieldAt(d, k);
+        s0 += data[i] + cp[0];
+        s1 += data[i + 1] + cp[1];
+        s2 += data[i + 2] + cp[2];
+        n++;
+      }
+      if (n) {
+        stripRow[k * 3] = s0 / n;
+        stripRow[k * 3 + 1] = s1 / n;
+        stripRow[k * 3 + 2] = s2 / n;
+      }
+    }
+    const radius = Math.max(3, Math.round(feather / 2));
+    const smooth = new Float32Array(along * 3);
+    for (let k = 0; k < along; k++) {
+      let s0 = 0; let s1 = 0; let s2 = 0; let n = 0;
+      const from = Math.max(0, k - radius);
+      const to = Math.min(along - 1, k + radius);
+      for (let j = from; j <= to; j++) {
+        s0 += stripRow[j * 3];
+        s1 += stripRow[j * 3 + 1];
+        s2 += stripRow[j * 3 + 2];
+        n++;
+      }
+      smooth[k * 3] = s0 / n;
+      smooth[k * 3 + 1] = s1 / n;
+      smooth[k * 3 + 2] = s2 / n;
+    }
+    stripRow = smooth;
+  }
+
   for (let y = ys[0]; y < ys[1]; y++) {
     for (let x = xs[0]; x < xs[1]; x++) {
       const d = edge === 'left' ? x : edge === 'right' ? W - 1 - x : edge === 'top' ? y : H - 1 - y;
@@ -368,13 +434,18 @@ async function softenSeam(region, rect, edge, comp) {
       const k = horizontal ? y : x;
       const comp = field ? fieldAt(d, k) : null;
       const c0 = edgeColors[k];
-      if (d < feather) {
-        // 接缝处完全用原图那一列的颜色，往里过渡到「生成色 + 补偿」。
-        const t = d / feather;
+      if (d < toneRamp) {
+        // 接缝处让「平均色」等于原图那一列的颜色，但保留条带自身的颗粒（见上面的 stripRow），
+        // 并把这点色差摊在 toneRamp 上慢慢收掉。
+        // 取不到边缘色时退回旧行为：直接吃生成色，交给下面的自检兜底。
+        const t = d / toneRamp;
+        const r3 = k * 3;
         for (let c = 0; c < 3; c++) {
           const gen = data[i + c] + (comp ? comp[c] : 0);
-          const from = c0 ? c0[c] : gen;
-          const v = from + (gen - from) * t;
+          let v;
+          if (!c0) v = gen;
+          else if (stripRow) v = gen + (c0[c] - stripRow[r3 + c]) * (1 - t);
+          else v = c0[c] + (gen - c0[c]) * t;
           data[i + c] = v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
         }
       } else if (comp) {
@@ -552,13 +623,27 @@ async function matchDepth(region, rect, edge, comp) {
   const photoW = Math.max(1, b.right - b.left);
   const photoH = Math.max(1, b.bottom - b.top);
   const horizontal = edge === 'left' || edge === 'right';
-  const bandW = Math.max(48, Math.round((horizontal ? photoW : rect.right - rect.left) * 0.12));
-  const bandH = Math.max(48, Math.round((horizontal ? rect.bottom - rect.top : photoH) * 0.12));
+  // 往照片里量多远：照片这一边的 12%。不能太宽，否则会混进照片深处的清晰主体，
+  // 基准被抬上去，压不住。
+  const depthW = Math.max(48, Math.round((horizontal ? photoW : photoH) * 0.12));
+  // 沿着接缝量多长：必须是**整条接缝**。
+  // 旧版这里对横向扩图取的是「条带高度的 12%」——基准只量到接缝最上面那一小段。
+  // 2026-11-27 那张毯子照因此量到 2.22（顶部是一片虚化的暗毯），而整条接缝是 3.09；
+  // 基准被低估三成，条带被一路压到 sigma 7，新增区颗粒只剩照片的 1/4 ——
+  // 用户看到的就是「接缝明显 + 材质糊」，而日志里一切正常。
+  const bandW = horizontal ? depthW : Math.max(48, rect.right - rect.left);
+  const bandH = horizontal ? Math.max(48, rect.bottom - rect.top) : depthW;
   let bx0;
   let by0;
-  if (edge === 'right') { bx0 = b.right - bandW; by0 = rect.top; }
-  else if (edge === 'left') { bx0 = b.left; by0 = rect.top; }
-  else if (edge === 'bottom') { bx0 = rect.left; by0 = b.bottom - bandH; }
+  // 取样的那条边和 edge 的语义是**反的**：edge 说的是「接缝落在条带的哪一边」，
+  // 不是「照片在哪一边」。条带贴在照片右边（edge='left'）时要量照片的右缘；
+  // 条带贴在照片左边（edge='right'）时才量照片的左缘。
+  // 旧版这里取反了——扩的是右边，却去量画布最左边那一条。基准本身就量错，
+  // 后面的「补锐度 / 压锐度」全部建立在一个错的数上（2026-11-27 那张毯子照
+  // 基准被低估三成，条带被压到 sigma 1.8，新增区纹理只剩照片的一半）。
+  if (edge === 'left') { bx0 = b.right - bandW; by0 = rect.top; }
+  else if (edge === 'right') { bx0 = b.left; by0 = rect.top; }
+  else if (edge === 'top') { bx0 = rect.left; by0 = b.bottom - bandH; }
   else { bx0 = rect.left; by0 = b.top; }
   const photoDetail = detailMedian(baseRaw, bx0, bx0 + bandW, by0, by0 + bandH, 4);
   // 基准太低（原图那一带几乎没变化，比如一堵平墙）时不做对齐：
@@ -570,9 +655,17 @@ async function matchDepth(region, rect, edge, comp) {
   catch (_) { return { region, ratio: null }; }
   const extDetail = detailMedian(raw, 0, raw.info.width, 0, raw.info.height, 4);
   const ratio = extDetail / photoDetail;
+  // 这一行的数字是「接缝为什么看起来不对」的第一现场：基准取错一次，
+  // 条带就会被压或补得面目全非，而此前日志里什么都看不到。
+  const trace = (tail) => process.stderr.write('[expand] 景深 照片基准 ' + photoDetail.toFixed(2)
+    + '（x' + Math.round(bx0) + '..' + Math.round(bx0 + bandW) + ' y' + Math.round(by0) + '..' + Math.round(by0 + bandH) + '）'
+    + ' / 条带 ' + extDetail.toFixed(2) + ' = ' + ratio.toFixed(2) + ' → ' + tail + '\n');
   // 1.35 倍以内算正常抖动：不同模型对「虚」的把握本来就有偏差，追太紧会把
   // 本来就对的图反复重采样，白损失锐度。
-  if (ratio <= 1.35 && ratio >= 1 / 1.35) return { region, ratio };
+  if (ratio <= 1.35 && ratio >= 1 / 1.35) {
+    trace('在容差内，不动');
+    return { region, ratio };
+  }
 
   // 反方向：条带比原图更虚。
   //
@@ -584,6 +677,7 @@ async function matchDepth(region, rect, edge, comp) {
   if (ratio < 1 / 1.35) {
     let current = region;
     let currentDetail = extDetail;
+    let used = 0;
     const target = photoDetail * 0.9;
     for (const sigma of [0.6, 0.9, 1.3, 1.8, 2.4, 3]) {
       let sharpened;
@@ -595,24 +689,35 @@ async function matchDepth(region, rect, edge, comp) {
       catch { break; }
       currentDetail = detailMedian(sharpenedRaw, 0, sharpenedRaw.info.width, 0, sharpenedRaw.info.height, 4);
       current = sharpened;
+      used = sigma;
       if (currentDetail >= target) break;
     }
-    if (currentDetail > photoDetail * 1.1) return { region, ratio };
+    if (currentDetail > photoDetail * 1.1) {
+      trace('补过头了，放弃');
+      return { region, ratio };
+    }
+    trace('补锐度 sigma ' + used);
     return { region: current, ratio: currentDetail / photoDetail };
   }
 
-  let current = region;
-  let currentDetail = extDetail;
+  // 压锐度：取「最接近目标」的那一档，而不是「第一档压到目标以下」的。
+  // 第一档常常已经压过头——实测目标 3.56，sigma 1.2 直接落到 2.87，比照片还虚两成，
+  // 于是接缝那边整片糊掉。宁可留一点锐，也别过虚。
+  const target = photoDetail * 1.15;
+  let best = { region, detail: extDetail, sigma: 0 };
   for (const sigma of [0.8, 1.2, 1.8, 2.6, 3.6, 5, 7]) {
     const blurred = await sharp(region).blur(sigma).png().toBuffer();
     let blurredRaw;
     try { blurredRaw = await sharp(blurred).removeAlpha().raw().toBuffer({ resolveWithObject: true }); }
     catch (_) { break; }
-    currentDetail = detailMedian(blurredRaw, 0, blurredRaw.info.width, 0, blurredRaw.info.height, 4);
-    current = blurred;
-    if (currentDetail <= photoDetail * 1.15) break;
+    const detail = detailMedian(blurredRaw, 0, blurredRaw.info.width, 0, blurredRaw.info.height, 4);
+    if (Math.abs(detail - target) < Math.abs(best.detail - target)) {
+      best = { region: blurred, detail, sigma };
+    }
+    if (detail < target * 0.8) break;
   }
-  return { region: current, ratio: currentDetail / photoDetail };
+  trace('压锐度 sigma ' + best.sigma);
+  return { region: best.region, ratio: best.detail / photoDetail };
 }
 
 // 「接缝到底差在哪一步」用日志量不出来：差的是色、是清晰度、还是羽化带太宽，
@@ -630,6 +735,34 @@ function dumpStrip(stage, index, bytes) {
   }
 }
 
+// 扩图排查一直是「靠用户截图猜」：条带亮了多少、模型到底交回了什么，日志量不出来，
+// 而任务只存在内存里（服务一重启就没了）。这里把「原照片」和「模型整图返回」
+// 按单落盘，保留最近 8 单，出问题时能直接拿像素算。
+//
+// 默认开着是有意的：出问题才去找人开开关，健康的那一单早就跑完了。
+// 体积按 4K 估约 8MB 一单，24 个文件封顶，不会无限涨。
+const DUMP_KEEP = 24;
+function dumpImage(stage, bytes) {
+  if (!bytes) return;
+  // 测试不写诊断转储。转储是「保留最近 24 个文件」的环形目录，`npm test` 会跑上百次
+  // composeExpand——真跑过一单之后跑测试，用户那一单的原图与模型返回就被挤掉了，
+  // 下次排查只剩截图。2026-11-27 就是这么丢掉手部那一单的。
+  if (process.env.NODE_TEST_CONTEXT) return;
+  const base = process.env.LOCALAPPDATA || process.env.APPDATA || os.tmpdir();
+  const dir = path.join(base, 'Studio AI Image', 'expand-dump');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, stage + '-' + Date.now() + '.png'), bytes);
+    const files = fs.readdirSync(dir)
+      .filter((f) => f.endsWith('.png'))
+      .map((f) => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.t - a.t);
+    for (const old of files.slice(DUMP_KEEP)) fs.unlinkSync(path.join(dir, old.f));
+  } catch (_) {
+    // 落盘失败绝不影响出图
+  }
+}
+
 // 模型只回了一块窗口（或一张被缩放过的整图），这里把它按窗口尺寸对齐，
 // 再把条带逐条抠出来贴到画布大小的透明底上：只有新增区有像素，原照片区 alpha=0。
 // CEP 侧只认「画布尺寸 + 只有新增区有像素」这一种结果，别的形态都会被当成未裁切。
@@ -637,6 +770,8 @@ async function composeExpand(bytes, comp) {
   const winW = comp.window.right - comp.window.left;
   const winH = comp.window.bottom - comp.window.top;
   const shot = await sharp(bytes).resize(winW, winH, { fit: 'fill' }).png().toBuffer();
+  dumpImage('origin', comp.base);
+  dumpImage('model', bytes);
   const layers = [];
   for (const s of comp.strips) {
     let region = await sharp(shot)
@@ -649,6 +784,21 @@ async function composeExpand(bytes, comp) {
       .png().toBuffer();
     dumpStrip('1-model', layers.length, region);
     const edge = seamEdge(s, comp.bounds);
+    // 几何必须和补偿量一起留痕。之前日志只有「条带(left)」和「照片 2034x2048」，
+    // 没有画布尺寸就没有倍率，判断不了「这条带是正常扩 10% 还是硬扩 30%」——
+    // 排查时只能去猜用户截的是哪一版。
+    if (comp.bounds) {
+      const pw = comp.bounds.right - comp.bounds.left;
+      const ph = comp.bounds.bottom - comp.bounds.top;
+      const horizontal = edge === 'left' || edge === 'right';
+      const scale = edge ? (horizontal ? comp.frame.width / pw : comp.frame.height / ph) : null;
+      const sideName = { left: '左', right: '右', top: '上', bottom: '下' }[edge] || '（判定失败）';
+      process.stderr.write('[expand] 条带 ' + (s.right - s.left) + '×' + (s.bottom - s.top)
+        + ' 贴' + sideName + '边，照片 ' + pw + '×' + ph
+        + '，画布 ' + comp.frame.width + '×' + comp.frame.height
+        + (scale ? '，单边倍率 ' + scale.toFixed(3) + '（扩 ' + ((scale - 1) * 100).toFixed(1) + '%）' : '')
+        + '\n');
+    }
     // 顺序固定：先整块对齐模型的系统性色偏，再压景深，最后接缝色延展。
     // 景深对齐只看细节能量、不受色偏影响；色延展量到的「生成区色偏」在对齐后
     // 只剩局部残差，不会再把同一笔偏差补两遍。

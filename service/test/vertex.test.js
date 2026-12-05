@@ -199,6 +199,59 @@ test('expand sends a ratio-matched canvas and keeps only the new strips', async 
   assert.equal(alphaAt(100, H - 20), 255, '新增条带必须有像素');
 });
 
+// 新增区被画成一整块平滑色块时，必须换「上一版糊成一片」的口吻重画一次。
+// 这是 2026-11-27 用户报「材质模糊对不上」的直接对策：接缝颜色对得上，
+// 但新增长带里没有任何结构，和原图的绒面完全不是一回事。
+test('expand retries once when the new strip comes back with no texture at all', async () => {
+  const W = 512;
+  const H = 704;
+  const photoH = 640;
+  // 照片区要有真实的细节，否则「比照片虚」这个判据本身就没有基准。
+  let seed = 987654321;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const pixels = Buffer.alloc(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      const n = y < photoH ? Math.round((rnd() - 0.5) * 80) : 0;
+      pixels[i] = 120 + n;
+      pixels[i + 1] = 100 + n;
+      pixels[i + 2] = 80 + n;
+      pixels[i + 3] = y < photoH ? 255 : 0;
+    }
+  }
+  const png = await sharp(pixels, { raw: { width: W, height: H, channels: 4 } }).png().toBuffer();
+
+  const flat = await sharp({ create: { width: 528, height: 704, channels: 3, background: '#8a6a4a' } }).png().toBuffer();
+  const noisyPixels = Buffer.alloc(528 * 704 * 3);
+  for (let i = 0; i < noisyPixels.length; i += 3) {
+    const n = Math.round((rnd() - 0.5) * 80);
+    noisyPixels[i] = 138 + n;
+    noisyPixels[i + 1] = 106 + n;
+    noisyPixels[i + 2] = 74 + n;
+  }
+  const textured = await sharp(noisyPixels, { raw: { width: 528, height: 704, channels: 3 } }).png().toBuffer();
+
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return vertexReply((calls.length === 1 ? flat : textured).toString('base64'));
+  };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
+
+  await provider.submit({
+    operation: 'expand',
+    prompt: '自然延伸绒面毯子',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') },
+    canvasBounds: { left: 0, top: 0, right: W, bottom: photoH },
+    n: 1
+  });
+
+  assert.equal(calls.length, 2, '第一版没有结构时必须重画一次');
+  const retry = JSON.parse(calls[1].init.body);
+  assert.match(retry.contents[0].parts[1].text, /上一版/, '重画要说清上一版错在哪');
+});
+
 test('text-to-image sends the documented generation config', async () => {
   const calls = [];
   const replyPng = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#ffffff' } }).png().toBuffer();
@@ -391,6 +444,25 @@ test('generate returns exactly the size the panel asked for', async () => {
   assert.equal(body.generationConfig.imageConfig.imageSize, '2K');
 });
 
+// 4K 档：面板上能选 4096×… 了，档位要真的发成 4K，回来还要按面板写的尺寸落地——
+// 否则「选 4K」只是让模型多跑一会儿，拿到的仍是一张型号对不上面板的图。
+test('generate asks for the 4K tier and still lands on the exact requested size', async () => {
+  const tierPng = await sharp({ create: { width: 4800, height: 2700, channels: 3, background: '#3a5f8a' } }).png().toBuffer();
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(tierPng.toString('base64')); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY });
+
+  const job = await provider.submit({ operation: 'generate', prompt: '一只白猫', size: '4096*2304', n: 1 });
+  const state = await provider.poll(job.taskId);
+  const meta = await sharp(await provider.download(state.resultUrls[0])).metadata();
+
+  assert.equal(meta.width, 4096, '宽度要被缩回面板写的尺寸');
+  assert.equal(meta.height, 2304);
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(body.generationConfig.imageConfig.aspectRatio, '16:9');
+  assert.equal(body.generationConfig.imageConfig.imageSize, '4K');
+});
+
 // 候选数量与种子：Vertex 一次只回一个候选（传 candidateCount 会 400），但 seed 是
 // 合法字段。面板上两个输入框都在，行为必须一致——能发的发出去，做不到的说清楚。
 test('generate forwards the seed and admits when only one candidate is possible', async () => {
@@ -477,4 +549,64 @@ test('a real wait timeout reports the seconds it actually waited', async () => {
     return true;
   });
   assert.equal(attempts, 1, '等待超时不重试：可能还在计费');
+});
+
+// ── 放大：唯一一处「不缩回画布」─────────────────────────────────────────────
+// 其余分支结尾都要 resize 回画布尺寸（为了贴得回去），而放大要的正是那个更大的
+// 尺寸。这里守住三条：档位真的发到请求里、比例先补到标准档、结果原样保留。
+test('upscale keeps the model resolution instead of shrinking back to the canvas', async () => {
+  const src = await sharp({ create: { width: 300, height: 200, channels: 3, background: '#888888' } }).png().toBuffer();
+  const reply = await sharp({ create: { width: 1200, height: 800, channels: 3, background: '#999999' } }).png().toBuffer();
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(reply.toString('base64')); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
+
+  const submitted = await provider.submit({
+    operation: 'upscale',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + src.toString('base64') },
+    tier: '4K', prompt: '', n: 1
+  });
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(body.generationConfig.imageConfig.imageSize, '4K');
+  assert.equal(body.generationConfig.imageConfig.aspectRatio, '3:2');
+  // 空提示词必须换成默认那段（provider 自己兜一层，防止绕过契约调用时发空串）。
+  assert.match(body.contents[0].parts[1].text, /分辨率|纹理/);
+
+  const out = await provider.download((await provider.poll(submitted.taskId)).resultUrls[0]);
+  const meta = await sharp(out).metadata();
+  // 关键断言：结果保持模型给的 1200×800，没有被 resize 回 300×200。
+  assert.equal(meta.width, 1200);
+  assert.equal(meta.height, 800);
+  assert.equal(submitted.size, '300*200');
+  assert.match(submitted.notice, /重绘|放大/);
+});
+
+// 不规则的画布比例先补边再裁回：模型只认 1:1 / 5:4 这类标准档，
+// 直接送 900×800 会被它拉成标准比例，回来再缩放就是二次变形。
+test('upscale pads an off-ratio canvas and crops the padding back without scaling', async () => {
+  const src = await sharp({ create: { width: 900, height: 800, channels: 3, background: '#333333' } }).png().toBuffer();
+  // 900×800（1.125）最近档是 5:4 → 补成 1000×800，左右各 50px。
+  // 模型回 2K 的 2000×1600，scale = 2。
+  const reply = await sharp({ create: { width: 2000, height: 1600, channels: 3, background: '#444444' } }).png().toBuffer();
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(reply.toString('base64')); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
+
+  const submitted = await provider.submit({
+    operation: 'upscale',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + src.toString('base64') },
+    tier: '2K', prompt: '补得精细些', n: 1
+  });
+  const body = JSON.parse(calls[0].init.body);
+  const sent = await sharp(Buffer.from(body.contents[0].parts[0].inlineData.data, 'base64')).metadata();
+  assert.equal(sent.width, 1000, '先补到标准比例再送');
+  assert.equal(sent.height, 800);
+  assert.equal(body.contents[0].parts[1].text, '补得精细些', '用户写了就用用户的，不叠加默认句');
+
+  const out = await provider.download((await provider.poll(submitted.taskId)).resultUrls[0]);
+  const meta = await sharp(out).metadata();
+  // 反解 scale = 2000 / 1000 = 2 → 原画布 900×800 对应 1800×1600，
+  // 从 x = 50×2 = 100 处裁回来，比例与原画布一致。
+  assert.equal(meta.width, 1800);
+  assert.equal(meta.height, 1600);
 });

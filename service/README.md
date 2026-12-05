@@ -20,11 +20,12 @@ npm start
 所有 `/v1` 请求须带 `X-STUDIO-Client: studio-plugin` 和 `X-STUDIO-Token: <本机连接码>`。JSON 请求须带 `Content-Type: application/json`。存在 `Origin` 的请求只接受插件允许的来源。`GET /health` 不需要标识。
 
 - `POST /v1/inspect`：非付费选区检查。
-- `POST /v1/jobs`：提交 `editMasked`、`editWhole`、`expand`、`generate` 任务；默认仅生成 1 张。前两种与 `generate` 默认走 Gemini，`expand` 固定走 FLUX；此调用可能产生渠道费用。
+- `POST /v1/jobs`：提交 `editMasked`、`editWhole`、`expand`、`upscale`、`generate` 任务；默认仅生成 1 张。前两种、`upscale` 与 `generate` 默认走 Gemini，`expand` 固定走 FLUX；此调用可能产生渠道费用。
+  - `upscale` 是「重绘放大」：要 `image` + 可选 `tier`（`2K`/`4K`，缺省 `4K`），拒绝 `mask`/`scales`/`strength`。**结果不缩回画布尺寸**——整个链路只有这一处不做 resize；面板拿到后开新文档，原文档不动。目前仅 Vertex 渠道支持，中转站与 FLUX 会明确拒绝。
 - `GET /v1/jobs/{jobId}`：查询任务，不会重复提交付费任务。
 - `GET /v1/results/{jobId}/{index}`：读取本地结果 PNG；附加 `/raw` 返回 RGBA 字节。
 - `DELETE /v1/jobs/{jobId}`：停止本地等待；不能撤销已提交的云端任务。
-- `GET /v1/channel`：查看两块渠道凭据的「有 / 无 Key」状态和四条操作路由（不含 Key 明文），面板探活也用它。
+- `GET /v1/channel`：查看两块渠道凭据的「有 / 无 Key」状态和五条操作路由（不含 Key 明文），面板探活也用它。
 - `PUT /v1/channel`：保存 Gemini 或 FLUX 一块凭据，以及 `generate` 走哪条；另外两条路由固定，不在此设置。
 - `POST /v1/channel/test`：用草稿参数做只读连通测试，不写配置、不出图。
 

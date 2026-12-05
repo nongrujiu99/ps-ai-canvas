@@ -14,3 +14,5 @@ openai.env
 # 临时截图
 service/_[0-9a-z]*.png
 service/_[0-9a-z]*.jpg
+# 一次性验证脚本（硬编码本机路径）
+.tmp-*.js

@@ -394,6 +394,8 @@ Studio.capture = function (operation, options) {
             // 现在只抓图；遮罩由 JS 侧用 context.selectionBounds 生成（与 UXP 一致）。
             duplicate = original.duplicate('AI IMAGE STUDIO capture', false);
             app.activeDocument = duplicate;
+            // 只有 editMasked（含溶图，v1.17 起两者同一条链路）裁成「选区 + 一圈上下文」
+            // 那一块；editWhole / expand 要整画布。
             var area = operation === 'editMasked' ? Studio.workArea(context) : { left: 0, top: 0, right: context.width, bottom: context.height };
             context.workArea = area;
             var cropped = area.left || area.top || area.right !== context.width || area.bottom !== context.height;
@@ -558,6 +560,8 @@ Studio.apply = function (resultPath, snapshot, maskPath) {
                     if (Math.abs(normX - snapshot.workArea.left) > 2 || Math.abs(normY - snapshot.workArea.top) > 2)
                         Studio.fail('RESULT_SIZE', '结果无法对齐到原选区位置（期望 ' + snapshot.workArea.left + ',' + snapshot.workArea.top + '，实际 ' + normX + ',' + normY + '），结果将单独打开。');
                 }
+                // 溶图在 v1.17 起与选区编辑同一条链路（快照里也是 editMasked），
+                // 图层名不再单独区分——多一个分支只会让「这两个到底差在哪」更难解释。
                 layer.name = snapshot.operation === 'editWhole' ? 'AI 图像工坊 整图重绘'
                     : snapshot.operation === 'generate' ? 'AI 图像工坊 生成' : 'AI 图像工坊 选区编辑';
                 if (snapshot.operation === 'editMasked') {

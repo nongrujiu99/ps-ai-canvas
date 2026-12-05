@@ -30,8 +30,10 @@
     </button>
 
     <nav class="modes" aria-label="操作模式">
-      <button class="mode active" data-mode="edit">选区编辑</button>
+      <button class="mode active" data-mode="edit">编辑</button>
+      <button class="mode" data-mode="blend">溶图</button>
       <button class="mode" data-mode="expand">扩图</button>
+      <button class="mode" data-mode="upscale">放大</button>
       <button class="mode" data-mode="generate">生成</button>
     </nav>
 
@@ -41,6 +43,18 @@
         <span id="prompt-hint" class="hint-chip">可留空</span>
       </div>
       <textarea id="prompt" rows="3" placeholder="例如：把选区里的杯子换成白色陶瓷花瓶"></textarea>
+
+      <!-- 提示词模板（溶图 / 选区编辑共用，v1.19）。两个模式的链路唯一的区别就是
+           送出去的提示词，所以这里是唯一一个「可选的一次性提示词」。常显，不进折叠区；
+           标签文字由 JS 按模式改成「光影模板」/「编辑模板」。 -->
+      <div id="blend-preset-row" class="param-row hidden">
+        <label for="blend-preset"><span id="preset-label">光影模板</span><select id="blend-preset"></select></label>
+      </div>
+
+      <!-- 放大：结果单独开一个新文档，当前文档一个像素都不动。
+           这句提示必须常显在模式里——同一张图，「重绘放大」和「插值放大」的差别
+           全在这里，不写清楚就会被当成「把图变大一点」。 -->
+      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br>这是 AI 重绘放大：构图保持，纹理、小字与 LOGO 可能与原图不同。</div>
 
       <div id="expand-directions" class="directions hidden">
         <div class="note" id="scale-note">倍率按画布透明边自动推算（1 = 不扩）。<br>描述只写材质和光线，别列物体。</div>
@@ -55,7 +69,9 @@
       <div class="param-row">
         <label for="count"><span>候选数量</span><select id="count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
         <label for="seed"><span>随机种子</span><input id="seed" type="number" min="0" max="2147483647" placeholder="留空" title="留空为随机"></label>
-        <label id="size-row" class="wide hidden" for="size"><span>输出尺寸</span><select id="size"><optgroup label="方形 1:1"><option value="1024*1024">1024 × 1024</option><option value="2048*2048">2048 × 2048</option></optgroup><optgroup label="横 4:3"><option value="1024*768">1024 × 768</option><option value="2048*1536">2048 × 1536</option></optgroup><optgroup label="竖 3:4"><option value="768*1024">768 × 1024</option><option value="1536*2048">1536 × 2048</option></optgroup><optgroup label="宽银幕 16:9"><option value="1024*576">1024 × 576</option><option value="2048*1152">2048 × 1152</option></optgroup><optgroup label="竖屏 9:16"><option value="576*1024">576 × 1024</option><option value="1152*2048">1152 × 2048</option></optgroup><optgroup label="照片 3:2"><option value="1024*683">1024 × 683</option><option value="2048*1365">2048 × 1365</option></optgroup></select></label>
+        <label id="size-row" class="wide hidden" for="size"><span>输出尺寸</span><select id="size"><optgroup label="方形 1:1"><option value="1024*1024">1024 × 1024</option><option value="2048*2048">2048 × 2048</option><option value="4096*4096">4096 × 4096</option></optgroup><optgroup label="横 4:3"><option value="1024*768">1024 × 768</option><option value="2048*1536">2048 × 1536</option><option value="4096*3072">4096 × 3072</option></optgroup><optgroup label="竖 3:4"><option value="768*1024">768 × 1024</option><option value="1536*2048">1536 × 2048</option><option value="3072*4096">3072 × 4096</option></optgroup><optgroup label="宽银幕 16:9"><option value="1024*576">1024 × 576</option><option value="2048*1152">2048 × 1152</option><option value="4096*2304">4096 × 2304</option></optgroup><optgroup label="竖屏 9:16"><option value="576*1024">576 × 1024</option><option value="1152*2048">1152 × 2048</option><option value="2304*4096">2304 × 4096</option></optgroup><optgroup label="照片 3:2"><option value="1024*683">1024 × 683</option><option value="2048*1365">2048 × 1365</option><option value="4096*2731">4096 × 2731</option></optgroup></select></label>
+        <!-- 档位不叫「2 倍 / 4 倍」：模型对倍数只是「约」，实测 4:3 的 4K 回来是 3.32×。 -->
+        <label id="upscale-row" class="wide hidden" for="upscale-tier"><span>输出档位</span><select id="upscale-tier"><option value="4K">4K · 约4800</option><option value="2K">2K · 约2400</option></select></label>
       </div>
       <details id="advanced">
         <summary>更多选项</summary>
@@ -186,6 +202,7 @@
   <script src="js/host.js"></script>
   <script src="js/service-client.js"></script>
   <script src="js/panel.js"></script>
+  <script src="js/blend-presets.js"></script>
   <script src="js/channel-view.js"></script>
   <script src="js/compare-view.js"></script>
   <script src="js/local-service.js"></script>

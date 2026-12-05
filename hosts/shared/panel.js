@@ -190,9 +190,19 @@
       if (state.capture && host.dispose) host.dispose(state.capture);
       change({ mode: mode, status: 'preparing', message: '正在检查 Photoshop 画面…', previews: [], origin: null, capture: null, jobId: null });
       var activeCapture = null;
-      var capturePromise = mode === 'generate' ? Promise.resolve(null) : host.capture(whole ? 'editWhole' : mode === 'expand' ? 'expand' : 'editMasked', { scales: input.scales || { top: 1, right: 1, bottom: 1, left: 1 } });
+      // 溶图不再有自己的 operation（v1.17）：它和选区编辑走**完全相同**的链路，
+      // 抓「选区 + 一圈上下文」、提交 editMasked、按选区贴回。区别只有提示词，
+      // 而提示词是纯文本，不需要新通道。这样几何、贴回、失败回退全部复用同一份代码，
+      // 也就不用再解释「为什么溶图的边界和选区编辑长得不一样」。
+      var capturePromise = mode === 'generate' ? Promise.resolve(null) : host.capture(
+        whole ? 'editWhole' : mode === 'expand' ? 'expand' : mode === 'upscale' ? 'upscale' : 'editMasked',
+        { scales: input.scales || { top: 1, right: 1, bottom: 1, left: 1 } }
+      );
       return capturePromise.then(function (capture) {
         activeCapture = capture;
+        // 放大最先分流：它既不看选区也不看透明边，走的是「整画布 + 更高分辨率」。
+        // 必须写在 !capture.mask 之前——那次判断会把「没有遮罩」一律当成扩图。
+        if (mode === 'upscale') return { capture: capture, operation: 'upscale', tier: input.tier };
         if (mode === 'generate' || whole) return { capture: capture, operation: mode === 'generate' ? 'generate' : 'editWhole' };
         if (!capture.mask) {
           if (mode === 'edit') throw issue('NO_SELECTION', '请先框选需要编辑的区域。');
@@ -205,13 +215,17 @@
         }
         return service.inspect({ image: capture.image, mask: capture.mask, context: capture.context }).then(function (inspection) {
           if (inspection.selectionKind === 'transparentBorder') return { capture: capture, operation: 'expand', useMask: true };
-          if (inspection.selectionKind === 'inside' && mode === 'edit') return { capture: capture, operation: 'editMasked', useMask: true };
-          if (inspection.selectionKind === 'none' && mode !== 'expand') throw issue('NO_SELECTION', '请先框选需要编辑的区域。');
+          if (inspection.selectionKind === 'inside' && (mode === 'edit' || mode === 'blend')) return { capture: capture, operation: 'editMasked', useMask: true };
+          // 溶图与选区编辑共用同一条链路（v1.17）：这里不再有独立的 blend 分支。
+          // 之前为溶图单独抓整画布 + 服务端高低频合成，几何与贴回都是第二套代码，
+          // 用户实测「不自然、有点脏」「跑了没效果」——那套合成的调参空间远大于收益。
+          // 现在只保留提示词的差别，出图与贴回和选区编辑一像素不差。
+          if (inspection.selectionKind === 'none' && mode !== 'expand') throw issue('NO_SELECTION', mode === 'blend' ? '请先框选要溶图的产品。' : '请先框选需要编辑的区域。');
           // 扩宽模式：只要画布存在干净的透明边，就按透明边推导比例，不依赖选区是否框准。
           if (mode === 'expand' && inspection.expandScales) {
             return { capture: capture, operation: 'expand', useMask: false, scales: inspection.expandScales, scalesDerived: true, expandBounds: inspection.expandBounds };
           }
-          if (inspection.selectionKind === 'ambiguous' && mode === 'edit') throw issue('AMBIGUOUS_SELECTION', '选区同时压住了照片和透明区，请只框照片内部。');
+          if (inspection.selectionKind === 'ambiguous' && (mode === 'edit' || mode === 'blend')) throw issue('AMBIGUOUS_SELECTION', '选区同时压住了照片和透明区，请只框照片内部。');
           if (mode === 'expand') throw issue('INVALID_SELECTION', '当前是「扩宽」模式，但选区没有覆盖透明区。' + expansionHint(inspection));
           throw issue('INVALID_SELECTION', '当前选区落在照片内部，适合「选区编辑」。请切到「选区编辑」后再生成。');
         });
@@ -258,6 +272,9 @@
         }
         if (prepared.operation === 'editWhole') job.strength = input.strength === undefined ? 0.5 : Number(input.strength);
         if (prepared.operation === 'generate') job.size = input.size || '1024*1024';
+        // 档位是用户显式选的（2K/4K），不从画布尺寸推：推出来的档永远等于原图那档，
+        // 等于没放大。服务端也会再兜一次默认值。
+        if (prepared.operation === 'upscale') job.tier = prepared.tier === '2K' ? '2K' : '4K';
         if (input.seed !== undefined && input.seed !== '') job.seed = Number(input.seed);
         capture && (capture.context.operation = prepared.operation);
         if (capture && prepared.operation === 'expand' && !prepared.useMask) {
@@ -271,6 +288,15 @@
         change({ capture: capture, status: 'submitting', message: '正在提交生成任务…', appliedScales: job.scales || null, scalesDerived: !!prepared.scalesDerived });
         return service.start(job);
       }).then(function (started) {
+        // 放大走「新建画布」：结果不贴回当前文档，capture 提交完就没用了。
+        // 这里释放并置空，accept() 就会走现成的 !capture → host.openSeparate 分支——
+        // 那条分支本来服务纯生成，语义正好是「把结果单独打开」。
+        // activeCapture 一起置空，否则后面 poll 失败时 catch 会对它再 dispose 一次。
+        if (mode === 'upscale') {
+          if (activeCapture && host.dispose) host.dispose(activeCapture);
+          activeCapture = null;
+          change({ capture: null });
+        }
         change({ jobId: started.jobId, status: 'running', message: '正在生成预览…' });
         return poll(started.jobId);
       }).catch(function (error) {
@@ -302,8 +328,10 @@
         var why = '';
         if (result && !result.merged) {
           if (result.operation && result.operation !== 'expand') {
+            // 溶图与选区编辑落到同一个 operation，靠当前模式区分文案——
+            // 用户点了「溶图」，就不能在回执里告诉他刚做的是「选区编辑」。
             why = '（本次操作：' + (result.operation === 'editWhole' ? '整张画面重绘'
-              : result.operation === 'editMasked' ? '选区编辑'
+              : result.operation === 'editMasked' ? (state.mode === 'blend' ? '溶图' : '选区编辑')
                 : result.operation === 'generate' ? '生成' : result.operation) + '）';
           } else if (result.trimmed === false) {
             why = '（未能裁出新增区域' + (result.trimReason ? '：' + explainTrimReason(result.trimReason) : '') + '）';

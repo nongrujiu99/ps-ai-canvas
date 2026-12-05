@@ -385,3 +385,33 @@ test('畸形 null.* Origin 在 HTTP 层被拒绝，无法提交计费任务', as
     assert.equal(submitted.length, 0);
   });
 });
+
+// 放大是「整画布 + 更高档位」，与扩图/编辑的几何门槛无关：没有选区也能过，
+// 不规则透明区也不该拦（它只是要这张图，不打算贴回去）。
+// 这条同时证明 server.js 一行都不用改——门槛全是按 operation 命中的。
+test('upscale skips the selection and expansion gates but still keeps an origin preview', async () => {
+  const pixels = Buffer.alloc(512 * 512 * 4, 255);
+  // 规则画面里戳一个透明洞：editWhole 会 IRREGULAR_TRANSPARENCY，upscale 必须放行。
+  pixels[(256 * 512 + 256) * 4 + 3] = 0;
+  const image = { kind: 'encoded', dataUrl: 'data:image/png;base64,' + (await sharp(pixels, { raw: { width: 512, height: 512, channels: 4 } }).png().toBuffer()).toString('base64') };
+  let seen = null;
+  const jobManager = {
+    start: async (job, extra) => { seen = { job, extra }; return { jobId: '11111111-1111-4111-8111-111111111111', status: 'pending' }; },
+    get: () => ({ jobId: '11111111-1111-4111-8111-111111111111', status: 'succeeded', resultCount: 1, errorCode: null }),
+    getResult: () => Buffer.from('result-png'),
+    cancelWait: () => ({})
+  };
+  await withServer(async ({ base }) => {
+    const response = await fetch(base + '/v1/jobs', {
+      method: 'POST', headers,
+      body: JSON.stringify({ operation: 'upscale', image, tier: '4K', prompt: '' })
+    });
+    assert.equal(response.status, 202);
+    assert.equal(seen.job.operation, 'upscale');
+    assert.equal(seen.job.tier, '4K');
+    assert.equal(seen.job.mask, undefined);
+    assert.match(seen.job.prompt, /分辨率/);
+    // 面板要靠这张缩小版画对比滑块；没有它，结果卡就只剩一张图。
+    assert.ok(Buffer.isBuffer(seen.extra.origin) && seen.extra.origin.length > 0, '必须留下原图预览');
+  }, true, { jobManager });
+});

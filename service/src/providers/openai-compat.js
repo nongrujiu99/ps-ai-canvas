@@ -728,6 +728,11 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
   }
 
   async function submit(job) {
+    // 放在最前面：连底图都不必解码。中转站的 /images/edits 是整张重画，而且会缩回
+    // 请求尺寸，做不出「放大」——静默降级会让用户拿到一张原尺寸的图，界面还写着成功。
+    if (job && job.operation === 'upscale') {
+      throw problem('INVALID_OPERATION', '放大目前只支持 Vertex AI 渠道（服务地址以 aiplatform.googleapis.com 开头）。');
+    }
     const count = job.n || 1;
     const isGenerate = job.operation === 'generate' && !job.image;
     const { pngBytes, maskBytes } = job.image ? await decodeCapture(job.image, job.mask) : { pngBytes: null, maskBytes: undefined };

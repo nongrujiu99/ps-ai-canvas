@@ -70,6 +70,19 @@ test('model size and byte limits reject images before provider use', async () =>
   await assert.rejects(inspectImage(Buffer.concat([valid, Buffer.alloc(41 * 1024 * 1024)])), { code: 'IMAGE_TOO_LARGE' });
 });
 
+// 体积上限要跟着像素走。Photoshop 存的是近似无压缩的 PNG：3364×2416（8.1MP）
+// 的写实照片存出来 30MB 上下，而旧的固定 40MB 闸门比 8192 的尺寸上限还严，
+// 于是「尺寸放行、体积拦回」——用户看到一句「图像文件超过 40 MB」，
+// 但面板显示的分辨率明明在允许范围内。
+test('a large canvas is judged by its pixels, not by a fixed 40MB gate', async () => {
+  const big = await image(3364, 2416, { left: 0, top: 100, right: 3364, bottom: 2316 });
+  assert.ok(big.length < 5 * 1024 * 1024, '纯色图压得很小，下面靠填充模拟真实照片的体积');
+  const heavy = Buffer.concat([big, Buffer.alloc(30 * 1024 * 1024)]);
+  assert.ok(heavy.length > 30 * 1024 * 1024);
+  const inspected = await inspectImage(heavy);
+  assert.equal(inspected.opaqueBounds.top, 100);
+});
+
 test('an anti-aliased photo edge still counts as regular transparency', async () => {
   // 照片边缘的抗锯齿/描边会留下 alpha=1..254 的过渡像素。严格判定（必须恰好 255 或 0）
   // 会把它判成「不规则透明」，扩图直接被拦成「请先整理画布」——用户什么都没做错。

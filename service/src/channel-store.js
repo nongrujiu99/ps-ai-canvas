@@ -29,7 +29,23 @@ const OPENAI_ALIASES = new Set(['openai', 'openai-compat', 'compat', 'thirdparty
 const CONFIG_VERSION = 2;
 
 // 固定路由：不给用户选，因为换渠道一定更差。写在一处，服务端和面板读同一份。
-const FIXED_ROUTES = { editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl' };
+//
+// 溶图（2026-11-19 回退）不再是独立操作，它就是 editMasked，所以跟着这条路由走，
+// 也跟随 STUDIO_ROUTE_EDIT_MASKED 的实验开关——「和选区编辑一样」包含路由这一层。
+// 新增操作必须在这里登记：不登记的话 routeFor 会按 saved.generate 兜底，
+// 静默走错渠道是这个项目最忌讳的失败方式。
+const FIXED_ROUTES = { editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl', upscale: 'gemini' };
+
+// 溶图实验开关（临时）：STUDIO_ROUTE_EDIT_MASKED=bfl 让「选区编辑」改走 FLUX fill。
+//
+// 为什么不直接改上面那行常量：路由表被 8 个测试和面板视图同时断言，改常量会
+// 把「试验状态」写进测试基线，忘了回退就会静默走错渠道——这个项目最怕的失败方式。
+// 这里只在一处读 env，不设或写错值时行为与原来完全一致（非法值直接忽略，
+// 拼错一个字母不该把选区编辑送去另一家）。
+const ROUTE_OVERRIDES = (function readRouteOverrides() {
+  const raw = String(process.env.STUDIO_ROUTE_EDIT_MASKED || '').trim().toLowerCase();
+  return raw === 'bfl' || raw === 'gemini' ? { editMasked: raw } : {};
+})();
 // 允许用户选的只有文生图。
 const GATED_ROUTES = new Set(['generate']);
 const ROUTE_LABELS = { gemini: 'Gemini', bfl: 'FLUX' };
@@ -153,6 +169,7 @@ function createChannelStore({
   // 某个操作该用哪个渠道。固定路由优先，其余按 saved.generate 走。
   function routeFor(operation, saved) {
     const key = String(operation || '');
+    if (Object.prototype.hasOwnProperty.call(ROUTE_OVERRIDES, key)) return ROUTE_OVERRIDES[key];
     if (Object.prototype.hasOwnProperty.call(FIXED_ROUTES, key)) return FIXED_ROUTES[key];
     return saved && saved.generate === 'bfl' ? 'bfl' : 'gemini';
   }
@@ -187,11 +204,13 @@ function createChannelStore({
     };
   }
 
-  // 服务端真正拿去建 provider 的配置（含明文 Key，只在进程内流转，不返回给面板）。
-  // 必须带 operation：同一个面板里三个操作可能走两个不同渠道。
-  async function resolve(operation) {
+  // 取指定渠道的配置，**不看路由**。
+  // 只有一种场景用它：扩图默认走 FLUX，但照片大到 FLUX 单次吃不下时要临时改走
+  // Gemini（见 main.js 的 largeExpendFallback）——那不是改路由表，是这一次任务的
+  // 兜底，所以不能按 routeFor 去问「expand 该用谁」，那只会拿回 FLUX。
+  async function resolveChannel(name) {
     const saved = readSaved();
-    const route = routeFor(operation, saved);
+    const route = name === 'bfl' ? 'bfl' : 'gemini';
     if (route === 'bfl') {
       const credential = await readKey(bfl);
       return {
@@ -212,6 +231,12 @@ function createChannelStore({
     };
   }
 
+  // 服务端真正拿去建 provider 的配置（含明文 Key，只在进程内流转，不返回给面板）。
+  // 必须带 operation：同一个面板里三个操作可能走两个不同渠道。
+  async function resolve(operation) {
+    return resolveChannel(routeFor(operation, readSaved()));
+  }
+
   // 给面板看的安全视图：只有「有没有 Key」，没有 Key 本身。
   // 两个渠道块**一起返回**，面板切 tab 时才能立刻回填另一家已经存好的配置。
   async function describe() {
@@ -223,12 +248,13 @@ function createChannelStore({
       version: CONFIG_VERSION,
       locked: Boolean(locked),
       lockedNote: locked ? 'Gemini 渠道已由 openai.env 的 STUDIO_LOCK_PROVIDER 固定，改这里不会生效。' : '',
-      // 三条路由原样回给面板，界面照着它显示「哪个操作用哪个渠道」，
+      // 路由表原样回给面板，界面照着它显示「哪个操作用哪个渠道」，
       // 避免前端自己再写一份路由规则（两份规则一定会分叉）。
       routes: {
-        editMasked: FIXED_ROUTES.editMasked,
-        editWhole: FIXED_ROUTES.editWhole,
-        expand: FIXED_ROUTES.expand,
+        editMasked: routeFor('editMasked', saved),
+        editWhole: routeFor('editWhole', saved),
+        expand: routeFor('expand', saved),
+        upscale: routeFor('upscale', saved),
         generate: routeFor('generate', saved)
       },
       routeLabels: ROUTE_LABELS,
@@ -371,7 +397,7 @@ function createChannelStore({
     return { ok: true, route, channel };
   }
 
-  return { resolve, readiness, resolveDraft, describe, save, routeFor, file, locked: Boolean(locked) };
+  return { resolve, resolveChannel, readiness, resolveDraft, describe, save, routeFor, file, locked: Boolean(locked) };
 }
 
 module.exports = {

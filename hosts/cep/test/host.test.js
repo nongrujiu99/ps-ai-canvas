@@ -101,3 +101,20 @@ test('cropped capture shifts the mask to the cropped work area', async () => {
   assert.equal(at(50, 200), 0, '裁剪图内选区外为黑');
   assert.equal(capture.maskPath, null);
 });
+
+// 放大永远不带遮罩：桥接层给的是整画布，这里再造一张同尺寸灰度图纯属浪费
+// （4K 画布上就是 23MB base64），而且它连提交都不会被用上。
+test('upscale capture skips the mask even when a selection exists', async () => {
+  const context = {
+    documentId: 10, historyId: 20, width: 500, height: 500,
+    selectionBounds: { left: 100, top: 100, right: 200, bottom: 300 }
+  };
+  const cs = { evalScript: (script, done) => done(JSON.stringify({ ok: true, value: { context, imagePath: 'C://Temp//source.png' } })) };
+  const files = { 'C://Temp//source.png': 'aW1hZ2U=' };
+  const fs = { readFile: (path, encoding) => ({ err: 0, data: files[path], encoding }), deleteFile: () => ({ err: 0 }) };
+  const host = createHost({ cs, fs, encoding: { Base64: 1 } });
+  const capture = await host.capture('upscale', {});
+  assert.equal(capture.mask, null, '放大不需要遮罩');
+  // 图本身不能丢：放大要的就是整张画面。
+  assert.equal(capture.image.dataUrl, 'data:image/png;base64,aW1hZ2U=');
+});

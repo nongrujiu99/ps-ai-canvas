@@ -28,10 +28,12 @@
 // mask 复合回原图——比 vertex 的矩形贴回更精确，也保证 mask 外一个像素都不动。
 
 const sharp = require('sharp');
+const { randomUUID } = require('node:crypto');
 const { problem, DEFAULT_EXPAND_PROMPT } = require('../contract');
 const { createTtlMap } = require('../ttl-map');
 const { decodeCapture, inspectImage } = require('../image-inspection');
 const { composeExpand, expandStrips, saneBounds } = require('../expand-compose');
+const { planExpandWindows, windowUpload, applyWindowFill, expandDirections } = require('../expand-tiles');
 const { classifyNetError } = require('./vertex');
 const { createNodeFetch } = require('./node-fetch');
 
@@ -57,6 +59,13 @@ const DOWNLOAD_TIMEOUT_MS = 60000;
 // 模型是英文模型。中文提示词能发出去，但效果通常很差；而扩图/补洞这类任务
 // 不写提示词反而更稳（模型按边缘自然延伸）。
 const DEFAULT_FILL_PROMPT = 'Fill the masked area naturally, matching the surrounding lighting, texture and style. Keep everything outside the mask unchanged.';
+
+// 分块扩图每一窗用的提示词。expand 端点根本不收提示词，fill 收——这里刻意写成
+// 「接着画」而不是「补一块」：滑窗时左边已经画好了，模型要做的是延续它，
+// 不是重新构思这一段该有什么。最后半句是唯一有效的「别加东西」手段。
+const TILE_FILL_PROMPT = 'Continue this photo seamlessly downward: extend the existing surface, '
+  + 'keeping the same materials, perspective, lighting direction and color. '
+  + 'Copy nothing and add no new objects.';
 
 // 安全档位：BFL 的 0~6，0 最严、6 最松，同时作用于**输入和出图**两侧。
 // 2026-11-14 排查「无害产品照被判 Content Moderated」时一度以为档位太紧，实测否掉：
@@ -104,6 +113,18 @@ function fmtRect(rect) {
 // 贴回原图用原始 pngBytes/baseBytes，选区外像素零影响。
 const BFL_RAW_LIMIT = 20 * 1024 * 1024;   // BFL 按解码后 raw 判定的上限
 const FILL_SEND_LIMIT = 12 * 1024 * 1024; // 上传文件字节的安全线，留足 base64 膨胀余量
+
+// 这张照片能不能一次送进 expand 端点。
+//
+// 超过就只能分块，而分块在这条链路上是**有损的兜底**（每窗只看得到自己那一条，
+// 窗与窗之间没有共同的画面参照）。main.js 用它决定「要不要改走 Gemini 整图扩」，
+// 所以阈值必须和 submitExpand 里那次判断完全同源，不然会出现「路由以为不用分块、
+// 结果还是分了」这种两边都说自己对的静默错位。
+function photoOverRawLimit(bounds) {
+  const width = Math.round(Number(bounds && bounds.right) - Number(bounds && bounds.left));
+  const height = Math.round(Number(bounds && bounds.bottom) - Number(bounds && bounds.top));
+  return width > 0 && height > 0 && width * height * 3 > BFL_RAW_LIMIT;
+}
 async function fitFillUpload(pngBytes) {
   const meta = await sharp(pngBytes).metadata();
   const width = meta.width || 0;
@@ -236,6 +257,31 @@ function parseRequestedSize(size) {
   if (/^1K$/i.test(text)) return { width: 1024, height: 1024 };
   if (/^2K$/i.test(text)) return { width: 2048, height: 2048 };
   return null;
+}
+
+// 文生图的尺寸能力按模型算，而且两个模型都到不了 4K：
+//   flux-pro-1.1        每边 256–1440（官方文档；32 的倍数由它自己取整）
+//   flux-2-pro-preview  总像素 ≤ 4MP，最大方图 2048×2048
+// 面板现在给了 4096 档，这条通道兑现不了。不提前拦会有两种下场，且都不会自己暴露：
+// 上游回一句英文 "Invalid width or height"（用户以为是自己填错了）；或者上游按自己的
+// 上限出图，再被 fitTo 硬拉到请求尺寸——面板写着 4096，拿到的是放大的糊图。
+const TEXT_SIZE_LIMITS = {
+  'flux-pro-1.1': { minSide: 256, maxSide: 1440, maxPixels: Infinity },
+  'flux-2-pro-preview': { minSide: 64, maxSide: 2048, maxPixels: 4194304 }
+};
+
+function assertTextSize(model, size) {
+  const limit = TEXT_SIZE_LIMITS[model];
+  if (!limit) return; // 清单外的模型不拦：新模型的能力不该由这张表决定
+  const long = Math.max(size.width, size.height);
+  const short = Math.min(size.width, size.height);
+  if (long <= limit.maxSide && short >= limit.minSide && size.width * size.height <= limit.maxPixels) return;
+  const cap = limit.maxPixels === Infinity
+    ? `每边 ${limit.minSide}–${limit.maxSide} 像素`
+    : `总像素 ${limit.maxPixels / 1048576}MP（最大方图 ${limit.maxSide}×${limit.maxSide}）`;
+  throw problem('BFL_SIZE_RANGE',
+    `这条通道的 ${model} 出图上限是「${cap}」，选中的 ${size.width}×${size.height} 超出了。`
+    + '要 4K 请把「生成」渠道切到 Gemini；也可以先用这条通道出一张，再用「放大」提上去。');
 }
 
 // FLUX 不认中文。用户写中文不是错，但得告诉他为什么效果差——
@@ -388,6 +434,8 @@ function createBflProvider({
 
   async function submitGenerate(job) {
     const requested = parseRequestedSize(job.size) || { width: 1024, height: 1024 };
+    // 尺寸越界要在这里拦，不能留给上游：FLUX 直出到不了 4K，而面板给了 4K 档。
+    assertTextSize(textModel, requested);
     const prompt = String(job.prompt || '').trim();
     if (!prompt) throw problem('PROMPT_REQUIRED', '请先输入画面描述。');
     // 和 vertex 一样：留空时自己摇一个并回传。用户拿到满意的一张，
@@ -447,6 +495,15 @@ function createBflProvider({
     // 送出去的是「照片本身」，不是整张画布：画布里的透明区对模型没有意义，
     // 还会让它以为那些地方本来就有内容。
     // flatten 兜住照片内部的透明洞（描边、抠图残留）——带透明必被审核拦，实测过。
+    // 上传的是照片**原尺寸**，不降采样——而 expand 端点卡 20MB 的解码后体积
+    // （实测：4096×2304 的照片 raw 27MB，直接被 422 "Image file size exceeds 20MB
+    // limit" 拒掉）。超过就走分块：把照片按扩展方向切成若干窄条，每条只带一小段
+    // 原图上下文。这样既过得了体积关，又把模型那 1.5MP 的输出预算全花在真正要
+    // 生成的那条带上——整张送出去再拉伸回画布，新增区必然是放大的。
+    if (photoOverRawLimit(bounds)) {
+      return submitTiledExpand(pngBytes, canvas, bounds, offsets);
+    }
+
     const photo = await sharp(pngBytes)
       .extract({ left: bounds.left, top: bounds.top, width: bounds.right - bounds.left, height: bounds.bottom - bounds.top })
       .flatten({ background: '#ffffff' })
@@ -500,6 +557,142 @@ function createBflProvider({
       cost: { channel: 'bfl', endpoint, pixels: canvas.width * canvas.height, imageCount: 1 } };
   }
 
+  // ── 分块扩图：没配 Gemini 时的兜底路径 ──────────────────────────────────
+  //
+  // 注意：这条路只在「照片超过 20MB 且 main.js 没能借到 Gemini」时才会走到。
+  // 它出来的图内容经常对不上（段数一多，每段各画各的），不要再把它当成大照片的
+  // 主路径来修参数。
+  //
+  // 形态是「滑窗 + mask 局部重绘」（详见 ../expand-tiles.js 顶部）：沿扩展边一段一段
+  // 往右（下）推，每一窗的 mask 只盖住还没画的列，左边已经画好的那截留在输入里当上下文。
+  // 所以必须串行——后一窗依赖前一窗的像素。
+  //
+  // 一次 submit 会派生 N 个上游任务，这里**不直接发请求**：先把计划和画布存进 pending，
+  // 由 poll 一窗一窗推进。面板能看到「生成中」，/v1/jobs 也不必挂住连接几分钟。
+  async function submitTiledExpand(pngBytes, canvas, bounds, offsets) {
+    const sides = expandDirections(offsets);
+    if (sides.length === 0) throw problem('NO_EXPANSION', '画布里没有需要扩展的区域。');
+    if (sides.length > 1) {
+      // 四个方向同时扩时，窗与窗、角与角会互相抢内容，拼出来必然有断层。
+      // 与其硬拼一张错的，不如说清楚怎么分两次做。
+      throw problem('BFL_EXPAND_ONE_SIDE',
+        '这张照片超过了扩图端点的 20MB 上限，整张送不出去，只能按边分段扩——而分段一次只能扩一条边。'
+        + '当前在扩 ' + sides.map((side) => ({ top: '上', right: '右', bottom: '下', left: '左' }[side])).join('、')
+        + ' 共 ' + sides.length + ' 条边，请先把其余方向的倍率填回 1，扩完一条再扩下一条。');
+    }
+    const direction = sides[0];
+    const plan = planExpandWindows({ photo: bounds, canvas, direction, expand: offsets[direction] });
+    const taskId = 'tiles-' + randomUUID();
+    pending.set(taskId, {
+      tiled: {
+        plan,
+        canvas,
+        // work 是「正在长出来」的画布：每画好一段就合成回去，下一窗从它裁输入。
+        work: pngBytes,
+        // 透明区要填成不透明色才能送上游；用原图平均色，至少不给出一个突兀的底。
+        background: await averageColor(sharp, pngBytes, bounds),
+        index: 0,
+        running: null,
+        result: null
+      }
+    });
+    process.stderr.write('[bfl] 分块扩图 方向 ' + direction + ' ' + offsets[direction] + 'px → '
+      + plan.count + ' 窗（每窗 ≈' + (plan.pixelsPerWindow / 1048576).toFixed(2) + 'MP，上下文 '
+      + plan.ctx + 'px，重叠 ' + plan.overlap + 'px）\n');
+    return {
+      taskId,
+      size: canvas.width + '*' + canvas.height,
+      notice: '这张照片超过了扩图端点的 20MB 上限，已改成分 ' + plan.count + ' 段接着画：'
+        + '每段约 30 秒，面板会一直显示生成中；后一段接着前一段的结果画，接缝才不会断开。',
+      cost: { channel: 'bfl', endpoint: root + FILL_PATH, pixels: canvas.width * canvas.height, imageCount: 1 }
+    };
+  }
+
+  // 分块的推进器。jobManager 每 3 秒调一次：先收上一窗，再排下一窗；
+  // 串行是硬要求——后一窗的输入里必须有前一窗已经画好的像素。
+  async function pollTiled(taskId, meta) {
+    const t = meta.tiled;
+    const plan = t.plan;
+
+    // 1) 收进行中的那一窗
+    if (t.running) {
+      let payload;
+      try {
+        payload = await request(t.running.pollingUrl, { timeoutMs: pollTimeoutMs, expect: 'poll' });
+      } catch (error) {
+        if (error && (error.code === 'BFL_UNREACHABLE' || error.code === 'BFL_TIMEOUT')) {
+          // 和整图一样：轮询失败不判死，下一轮继续问，总超时由 jobManager 兜住。
+          process.stderr.write('[bfl] 分块 ' + (t.running.index + 1) + ' 轮询失败，继续等\n');
+          return { status: 'RUNNING', resultUrls: [], errorCode: null };
+        }
+        throw error;
+      }
+      const status = String(payload.status || '');
+      if (status === 'Ready') {
+        const sample = String((payload.result && payload.result.sample) || '');
+        if (!sample) throw problem('EMPTY_RESULT', '第 ' + (t.running.index + 1) + ' 段完成了，但没有给出图片地址。');
+        const response = await doFetch(sample, { headers: { accept: 'image/*' }, timeoutMs: DOWNLOAD_TIMEOUT_MS });
+        if (!response.ok) {
+          throw problem('RESULT_DOWNLOAD', '第 ' + (t.running.index + 1) + ' 段结果下载失败（HTTP '
+            + response.status + '）：签名链接只有 10 分钟有效期。');
+        }
+        const drawn = Buffer.from(await response.arrayBuffer());
+        t.work = await applyWindowFill(sharp, t.work, plan.windows[t.running.index], drawn);
+        process.stderr.write('[bfl] 分块扩图 ' + (t.running.index + 1) + '/' + plan.count + ' 段完成\n');
+        t.index = t.running.index + 1;
+        t.running = null;
+      } else if (MODERATED.has(status) || TERMINAL_FAILURES.has(status)) {
+        throw problem('BFL_TILE_FAILED',
+          '第 ' + (t.running.index + 1) + '/' + plan.count + ' 段失败了（' + status + '）。'
+          + '分块扩图按段计费，这里先停下不重跑整个任务——可以再点一次生成重试，或者先把照片缩小再扩。');
+      } else {
+        return { status: 'RUNNING', resultUrls: [], errorCode: null };
+      }
+    }
+
+    // 2) 排下一窗
+    if (t.index < plan.count) {
+      const win = plan.windows[t.index];
+      const { image, mask } = await windowUpload(sharp, t.work, win, t.background);
+      const body = {
+        image: image.toString('base64'),
+        mask: mask.toString('base64'),
+        prompt: TILE_FILL_PROMPT,
+        output_format: 'png',
+        safety_tolerance: safetyTolerance()
+      };
+      const payload = await request(root + FILL_PATH, { method: 'POST', body });
+      const nextId = String(payload.id || '');
+      if (!nextId) throw problem('BFL_RESPONSE', 'BFL 没有返回任务编号。');
+      t.running = { index: t.index, pollingUrl: pollingUrlOf(payload, nextId) };
+      return { status: 'RUNNING', resultUrls: [], errorCode: null };
+    }
+
+    // 3) 全部画完
+    t.result = t.work;
+    process.stderr.write('[bfl] 分块扩图完成：' + plan.count + ' 段接成 '
+      + t.canvas.width + 'x' + t.canvas.height + '\n');
+    return { status: 'SUCCEEDED', resultUrls: ['bfl-tiles:' + taskId], errorCode: null };
+  }
+
+  // 透明区必须填成不透明色才送得出去（BFL 会把带 alpha 的图按 RGBA 解码而顶到 20MB，
+  // 透明区本身还会被判成内容违规）。这里取原图的平均色当底色。
+  async function averageColor(sharpImpl, pngBytes, bounds) {
+    const width = Math.max(1, Math.round(bounds.right - bounds.left));
+    const height = Math.max(1, Math.round(bounds.bottom - bounds.top));
+    try {
+      const { data } = await sharpImpl(pngBytes)
+        .extract({ left: bounds.left, top: bounds.top, width, height })
+        .resize(1, 1, { fit: 'fill' })
+        .removeAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      return { r: data[0], g: data[1], b: data[2], alpha: 1 };
+    } catch (_) {
+      return { r: 128, g: 128, b: 128, alpha: 1 };
+    }
+  }
+
   // ── 选区编辑：真 mask，不是矩形贴回 ────────────────────────────────────
   async function submitFill(job, pngBytes, maskBytes, canvas, info) {
     // 透明区会被 BFL 判成 Content Moderated，带 alpha 通道（哪怕全不透明）会让它按 RGBA
@@ -518,10 +711,13 @@ function createBflProvider({
         + 'MB，超过 BFL 20MB 上限，可能被上游拒绝；建议缩小选区或分块编辑。';
       process.stderr.write('[bfl] 警告：' + fillNotice + '\n');
     }
+    // 中文描述对 FLUX 是负分：它会把整句当成噪声，效果还不如只给默认那句。
+    // 不拦截（拦截等于替用户做决定），但要让面板说清楚，否则用户只会觉得「模型变笨了」。
+    const typed = String(job.prompt || '').trim();
     const body = {
       image: sendBytes.toString('base64'),
       mask: maskBytes.toString('base64'),
-      prompt: String(job.prompt || '').trim() || DEFAULT_FILL_PROMPT,
+      prompt: typed || DEFAULT_FILL_PROMPT,
       output_format: 'png',
       safety_tolerance: safetyTolerance()
     };
@@ -531,12 +727,20 @@ function createBflProvider({
     if (!taskId) throw problem('BFL_RESPONSE', 'BFL 没有返回任务编号。');
     // maskBytes 留着：下载时按它复合回原图，保证 mask 外零变化。
     remember(taskId, { payload, endpoint, requestBody: body, target: canvas, composite: null, maskBytes, baseBytes: pngBytes });
-    return { taskId, size: canvas.width + '*' + canvas.height, notice: fillNotice,
+    const notice = typed && hasChinese(typed)
+      ? 'FLUX 是英文模型，中文描述基本不起作用；这一张请当「只按 mask 重绘，不看描述」来看。'
+      : fillNotice;
+    return { taskId, size: canvas.width + '*' + canvas.height, notice,
       cost: { channel: 'bfl', endpoint, pixels: canvas.width * canvas.height, imageCount: 1 } };
   }
 
   async function submit(job) {
     if (!job || !job.operation) throw problem('INVALID_JOB', '任务缺少操作类型。');
+    // 放大只在 Vertex 协议上实现（本期）。BFL 没有图像超分端点——flux-tools 下那个
+    // upscale 是视频；这里必须显式拒绝，掉进下面的 fill 兜底就是「整张重绘 + 照常收费」。
+    if (job.operation === 'upscale') {
+      throw problem('INVALID_OPERATION', '放大目前只支持 Vertex AI 渠道（服务地址以 aiplatform.googleapis.com 开头）。');
+    }
     if (job.operation === 'generate' && !job.image) return submitGenerate(job);
 
     if (!job.image) throw problem('IMAGE_MISSING', '这个操作需要底图。');
@@ -563,6 +767,9 @@ function createBflProvider({
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(taskId || ''))) throw problem('INVALID_TASK_ID', '任务编号无效。');
     const meta = pending.get(taskId);
     if (!meta) throw problem('RESULT_UNAVAILABLE', '任务已失效，请重新生成。');
+
+    // 分块扩图不是「一个上游任务」，由自己的推进器接管（提交/轮询/拼接都在里面）。
+    if (meta.tiled) return pollTiled(taskId, meta);
 
     // 轮询失败不该判定任务失败：网络抖一下，下一轮继续问就是了。
     // 真的连不上会由 jobManager 的总超时兜住，不会无限转。
@@ -644,7 +851,17 @@ function createBflProvider({
   }
 
   async function download(url) {
-    const sample = String(url || '');
+    const text = String(url || '');
+    // 分块扩图的结果在拼接时就已落在 pending 里：它不对应任何一个上游签名链接。
+    if (text.startsWith('bfl-tiles:')) {
+      const key = text.slice('bfl-tiles:'.length);
+      const meta = pending.get(key);
+      if (!meta || !meta.tiled || !meta.tiled.result) throw problem('RESULT_UNAVAILABLE', '结果已失效，请重新生成。');
+      const merged = meta.tiled.result;
+      pending.delete(key);
+      return merged;
+    }
+    const sample = text;
     if (!/^https?:\/\//i.test(sample)) throw problem('RESULT_URL', '结果地址无效。');
     const meta = pending.get(sample);
 
@@ -695,6 +912,7 @@ module.exports = {
   bflRoot,
   modelFromBaseUrl,
   parseRequestedSize,
+  photoOverRawLimit,
   hasChinese,
   connectHint,
   TEXT_MODELS,

@@ -21,10 +21,10 @@
 
 const { randomUUID } = require('node:crypto');
 const sharp = require('sharp');
-const { problem } = require('../contract');
+const { problem, DEFAULT_UPSCALE_PROMPT } = require('../contract');
 const { createTtlMap } = require('../ttl-map');
 const { decodeCapture, inspectImage, buildExpandInput } = require('../image-inspection');
-const { composeExpand, expandStrips, saneBounds } = require('../expand-compose');
+const { composeExpand, expandStrips, saneBounds, detailEnergy } = require('../expand-compose');
 const { buildExpandPrompt } = require('../expand-prompt');
 const { aspectForCanvas, ratioValue } = require('./openai-compat');
 
@@ -45,6 +45,10 @@ const IMAGE_MODELS = ['gemini-3.1-flash-image', 'gemini-3-pro-image'];
 const DEFAULT_REQUEST_TIMEOUT_MS = 180000;
 
 const DEFAULT_EDIT_PROMPT = '按提示词修改这张图，未提到的部分尽量保持原样。';
+
+// 放大要出的是整张 4K 图，比「改一处」慢一档：实测 1448×1086 → 4800×3584 用了 29 秒，
+// 大画布偶发一两分钟。默认的 180 秒正好卡在边界上，这里单独放宽。
+const UPSCALE_TIMEOUT_MS = 300000;
 
 // 只认 Vertex 的域名。这条判断存在的意义是防止把普通中转站误判成 Vertex：
 // 「地址里没有 /projects/」单独看太宽，几乎每家 /v1 都满足。
@@ -399,18 +403,22 @@ function createVertexProvider({
     // 换种子差 28.9）。所以「留空」不能真的不传——那叫「这次用了什么种子没人知道」，
     // 出了满意的一张也没法复现。留空时这里自己摇一个，随结果一起回面板。
     const seed = Number.isInteger(job.seed) ? job.seed : Math.floor(Math.random() * 2147483647);
+    // 档位只由请求尺寸推（面板上的 4096×… 就是 4K 档），渠道配置里的 imageSize 是全局覆盖。
+    const tier = imageSize || sizeTierFor(requested.width, requested.height);
     const body = {
       contents: [{ role: 'user', parts: [{ text: String(job.prompt || '').trim() || '生成一张图片。' }] }],
       generationConfig: {
         responseModalities: ['IMAGE'],
         imageConfig: {
           aspectRatio: picked.ratio,
-          imageSize: imageSize || sizeTierFor(requested.width, requested.height)
+          imageSize: tier
         },
         seed
       }
     };
-    const payload = await call(model, body);
+    // 4K 的出图量是 2K 的四倍：默认 180 秒对 2K 很宽松，对 4K 方图则卡在边界上。
+    // 生成没有底图可复用，等得比放大还久，所以直接沿用放大那条更宽的时限。
+    const payload = await call(model, body, tier === '4K' ? UPSCALE_TIMEOUT_MS : requestTimeoutMs);
     const taskId = 'vertex-' + randomUUID();
     // 记住请求尺寸：imageConfig.imageSize 只是个档位（1K/2K/4K），模型按档位给图，
     // 2K 的 16:9 实测回来是 2752×1536，而不是请求的 2048×1152。下载时统一缩到
@@ -426,7 +434,9 @@ function createVertexProvider({
       cost: { channel: 'openai', label: 'gemini', model, imageCount: 1 } };
   }
 
-  function buildBody(inputBytes, prompt, padded) {
+  // tierOverride：放大要的档位来自用户选择（2K/4K），不能按输入尺寸推——
+  // 按输入推的话「放大」永远只会拿到和原图同档的输出，等于没放大。
+  function buildBody(inputBytes, prompt, padded, tierOverride) {
     return {
       contents: [{
         role: 'user',
@@ -439,7 +449,7 @@ function createVertexProvider({
         responseModalities: ['IMAGE'],
         imageConfig: {
           aspectRatio: padded.ratio,
-          imageSize: imageSize || sizeTierFor(padded.width, padded.height)
+          imageSize: tierOverride || imageSize || sizeTierFor(padded.width, padded.height)
         }
       }
     };
@@ -488,12 +498,114 @@ function createVertexProvider({
     return { bytes: out, region, padded };
   }
 
+  // 放大与另外四件事的根本差别：结果**不回到画布尺寸**。
+  //
+  // 其余分支结尾都在缩回 canvas（那是「贴得回去」的前提），而放大要的正是那个更大的
+  // 尺寸，所以这里单独一条路：只裁掉为了凑比例补出来的边，绝不缩放。
+  // 一旦在这里顺手 resize 回画布，整个功能就等于没做——面板上写着 4K，拿回来还是原尺寸。
+  async function submitUpscale(job) {
+    const { pngBytes } = await decodeCapture(job.image, undefined);
+    const meta = await sharp(pngBytes).metadata();
+    const canvas = { width: meta.width, height: meta.height };
+    const tier = job.tier === '2K' ? '2K' : '4K';
+
+    // 画布比例不在标准档里时先补边、出图后裁回，避免模型把画面拉伸/裁切。
+    // 补出来的边用边缘外推填充（buildExpandInput），模型看到的是连续画面而不是黑框。
+    const padded = planPaddedCanvas(canvas);
+    const paddedDiffers = padded.width !== canvas.width || padded.height !== canvas.height;
+    // buildExpandInput 的前提是「源图已经等于目标画布」，所以先 extend 到 padded，
+    // 再让它把照片以外的地方用边缘外推填满（这一步和 renderRegion 的做法一致）。
+    const input = paddedDiffers ? await buildExpandInput(
+      await sharp(pngBytes).extend({
+        left: padded.left,
+        top: padded.top,
+        right: padded.width - canvas.width - padded.left,
+        bottom: padded.height - canvas.height - padded.top
+      }).png().toBuffer(),
+      { width: padded.width, height: padded.height },
+      { left: padded.left, top: padded.top, right: padded.left + canvas.width, bottom: padded.top + canvas.height }
+    ) : pngBytes;
+
+    const prompt = String(job.prompt || '').trim() || DEFAULT_UPSCALE_PROMPT;
+    const payload = await call(model, buildBody(input, prompt, { ...padded }, tier), UPSCALE_TIMEOUT_MS);
+    let out = await sharp(extractImage(payload)).png().toBuffer();
+
+    // 模型对「档位」的响应是「约」：请求 4K、输入 4:3，实测回来 4800×3584。
+    // 所以裁切按反解出的 scale 走，不假设它是整数倍。
+    let got = await sharp(out).metadata();
+    if (paddedDiffers) {
+      const scale = got.width / padded.width;
+      const width = Math.min(got.width, Math.round(canvas.width * scale));
+      const height = Math.min(got.height, Math.round(canvas.height * scale));
+      const left = Math.min(got.width - width, Math.max(0, Math.round(padded.left * scale)));
+      const top = Math.min(got.height - height, Math.max(0, Math.round(padded.top * scale)));
+      out = await sharp(out).extract({ left, top, width, height }).png().toBuffer();
+      got = await sharp(out).metadata();
+      // 比例偏差大到裁不回去时留一行日志：用户只会看到「形状不对」，不会去看图。
+      const want = canvas.width / canvas.height;
+      const have = got.width / got.height;
+      if (Math.abs(have - want) / want > 0.05) {
+        process.stderr.write('[vertex] 放大 比例偏差 ' + have.toFixed(3) + ' vs ' + want.toFixed(3) + '\n');
+      }
+    }
+
+    const taskId = 'vertex-' + randomUUID();
+    // 注意这里**不带 target**：download() 只有看到 target 才会 resize，
+    // 而放大要的正是模型原样给的那个尺寸。
+    pending.set(taskId, { source: out, composite: null });
+    process.stderr.write('[vertex] 放大 ' + canvas.width + 'x' + canvas.height
+      + ' → ' + got.width + 'x' + got.height
+      + '（' + tier + '，' + (got.width / canvas.width).toFixed(2) + '×）\n');
+    return {
+      taskId,
+      size: canvas.width + '*' + canvas.height,
+      notice: '本次为 AI 重绘放大：构图与主体保持，纹理、小字、LOGO 可能与原图不同。',
+      cost: { channel: 'openai', label: 'gemini', model, imageCount: 1 }
+    };
+  }
+
+  // 新增区「糊成一片」的兜底检测。
+  //
+  // 扩图最怕的不是接缝，是模型把延伸区画成一整块平滑渐变——接缝处颜色对得上，
+  // 往右三十像素就只剩色块，和原图那层绒面/砖缝/木纹的密度完全不是一回事，
+  // 放大一眼就看出是拼的。中转站那条路有 extensionFidelity 管这件事（判出 flat
+  // 就换一种问法重画），Gemini 这边一直没人管：画平了也照收。
+  //
+  // 判据只取比值，不取绝对值：浅景深照片的新增区本来就该比照片更虚，所以阈值放得很松，
+  // 只拦「整块几乎没有结构」这一种。照片区自己就没细节时（比值无意义）直接放过。
+  const FLAT_RATIO = 0.45;
+
+  async function stripDetailRatio(candidate, base, strips, bounds) {
+    if (!bounds || !strips || !strips.length) return null;
+    try {
+      const cand = await sharp(candidate).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      const photo = await sharp(base).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      let stripSum = 0;
+      let used = 0;
+      for (const s of strips) {
+        const w = Math.min(s.right, cand.info.width) - Math.max(s.left, 0);
+        const h = Math.min(s.bottom, cand.info.height) - Math.max(s.top, 0);
+        if (w < 8 || h < 8) continue;
+        stripSum += detailEnergy(cand, s.left, s.right, s.top, s.bottom);
+        used++;
+      }
+      if (!used) return null;
+      const photoDetail = detailEnergy(photo, bounds.left, bounds.right, bounds.top, bounds.bottom);
+      if (!(photoDetail > 0.5)) return null;
+      const stripDetail = stripSum / used;
+      return { stripDetail, photoDetail, ratio: stripDetail / photoDetail };
+    } catch (err) {
+      // 量不出来不算失败：宁可少一次重画，也不要因为统计出错把正常结果判废。
+      process.stderr.write('[vertex] 扩图细节检测跳过：' + ((err && err.message) || err) + '\n');
+      return null;
+    }
+  }
+
   async function submitImageTask(job) {
     const { pngBytes, maskBytes } = await decodeCapture(job.image, job.mask);
     const info = await inspectImage(pngBytes, maskBytes);
     const canvas = { width: info.width, height: info.height };
     const isExpand = job.operation === 'expand';
-
     // ── 扩图：整张画布取景，合成时只取新增条带 ──────────────────────────────
     if (isExpand) {
       // 和另外两个供应商同一条规矩：Photoshop 传来的图层范围是几何真值，
@@ -503,9 +615,28 @@ function createVertexProvider({
       if (!bounds) {
         throw problem('NO_EXPAND_AREA', '画布上看不出清晰的「原图 + 透明扩展区」。请先把画布拉大、让原图贴住其中一侧后重试。');
       }
-      const prompt = buildExpandPrompt(job.prompt, { bounds, canvas, masked: false });
-      const rendered = await renderRegion(pngBytes, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, bounds, prompt);
+      const view = { left: 0, top: 0, right: canvas.width, bottom: canvas.height };
       const strips = expandStrips(canvas.width, canvas.height, bounds);
+      const prompt = buildExpandPrompt(job.prompt, { bounds, canvas, masked: false });
+      let rendered = await renderRegion(pngBytes, view, bounds, prompt);
+      const quality = await stripDetailRatio(rendered.bytes, pngBytes, strips, bounds);
+      if (quality) {
+        process.stderr.write('[vertex] 扩图新增区细节 ' + quality.stripDetail.toFixed(2)
+          + ' / 照片 ' + quality.photoDetail.toFixed(2) + ' = ' + quality.ratio.toFixed(2) + '\n');
+        if (quality.ratio < FLAT_RATIO) {
+          process.stderr.write('[vertex] 新增区几乎没有结构（比值 ' + quality.ratio.toFixed(2)
+            + ' < ' + FLAT_RATIO + '），按「上一版糊成一片」重画一次\n');
+          const retryPrompt = buildExpandPrompt(job.prompt, {
+            bounds, canvas, masked: false, attempt: 2, reason: 'flat'
+          });
+          const second = await renderRegion(pngBytes, view, bounds, retryPrompt);
+          const again = await stripDetailRatio(second.bytes, pngBytes, strips, bounds);
+          if (again) {
+            process.stderr.write('[vertex] 重画后细节比值 ' + again.ratio.toFixed(2) + '\n');
+            if (again.ratio > quality.ratio) rendered = second;
+          }
+        }
+      }
       const composite = {
         window: { left: 0, top: 0, right: canvas.width, bottom: canvas.height },
         strips,
@@ -566,6 +697,13 @@ function createVertexProvider({
     if (!job || !job.operation) throw problem('INVALID_JOB', '任务缺少操作类型。');
     if (job.operation === 'generate' && !job.image) return submitGenerate(job);
     if (!job.image) throw problem('IMAGE_MISSING', '这个操作需要底图。');
+    // 必须写在 submitImageTask 之前：那个函数对「不是 expand、不是 editMasked」的
+    // 一律按整张重绘处理，并且会缩回画布尺寸——放大掉进去就是「点放大、等一分钟、
+    // 拿到一张原尺寸的图，界面还写着成功」。未识别的操作同样不许落到那里。
+    if (job.operation === 'upscale') return submitUpscale(job);
+    if (job.operation !== 'editMasked' && job.operation !== 'editWhole' && job.operation !== 'expand') {
+      throw problem('INVALID_OPERATION', '这个渠道不认识该操作。');
+    }
     return submitImageTask(job);
   }
 

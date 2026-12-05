@@ -53,8 +53,10 @@
     <!-- ③ 模式分段：等分网格，当前项 --surface-3 + 底部 2px 琥珀 inset 阴影
          新增模式 = 加一个 .mode 按钮 + 改 grid-template-columns 的份数 -->
     <nav class="modes" aria-label="操作模式">
-      <button class="mode active" data-mode="edit">选区编辑</button>
+      <button class="mode active" data-mode="edit">编辑</button>
+      <button class="mode" data-mode="blend">溶图</button>
       <button class="mode" data-mode="expand">扩图</button>
+      <button class="mode" data-mode="upscale">放大</button>
       <button class="mode" data-mode="generate">生成</button>
     </nav>
 
@@ -66,7 +68,17 @@
       </div>
       <textarea id="prompt" rows="3" placeholder="例如：把选区里的杯子换成白色陶瓷花瓶"></textarea>
 
+      <!-- 提示词模板（溶图 / 选区编辑共用，v1.19）：两个模式链路唯一的区别就是
+           送出去的提示词，所以这一行是唯一一个「可选的一次性提示词」——**常显**，不进折叠区。
+           选中即把模板文本填进上面的描述框，用户还能继续改；下拉底部两项负责存 / 删。
+           标签文字由 JS 按模式改成「光影模板」/「编辑模板」。 -->
+      <div id="blend-preset-row" class="param-row hidden">
+        <label for="blend-preset"><span id="preset-label">光影模板</span><select id="blend-preset"></select></label>
+      </div>
+
       <!-- 槽位 A：模式专属区（默认 .hidden，跟随模式切换）。下面是「倍率十字」的标准写法 -->
+      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br>这是 AI 重绘放大：构图保持，纹理、小字与 LOGO 可能与原图不同。</div>
+
       <div id="expand-directions" class="directions hidden">
         <div class="note" id="scale-note">倍率按画布透明边自动推算（1 = 不扩）。<br>描述只写材质和光线，别列物体。</div>
         <div id="scale-grid" class="scale-grid">
@@ -82,6 +94,7 @@
         <label for="count"><span>候选数量</span><select id="count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
         <label for="seed"><span>随机种子</span><input id="seed" type="number" min="0" max="2147483647" placeholder="留空" title="留空为随机"></label>
         <label id="size-row" class="wide hidden" for="size"><span>输出尺寸</span><select id="size"><option value="1024*1024">1024 × 1024</option><option value="1280*720">1280 × 720</option><option value="720*1280">720 × 1280</option></select></label>
+        <label id="upscale-row" class="wide hidden" for="upscale-tier"><span>输出档位</span><select id="upscale-tier"><option value="4K">4K · 约4800</option><option value="2K">2K · 约2400</option></select></label>
       </div>
       <details id="advanced">
         <summary>更多选项</summary>
