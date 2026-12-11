@@ -52,7 +52,7 @@
       </button>
     </header>
 
-    <button id="provider" class="provider" type="button" title="点击查看或修改生成渠道">
+    <button id="provider" class="provider" type="button" title="点击查看或修改图像渠道">
       <span id="provider-label" class="provider-label">本地服务</span>
       <span id="provider-chip" class="provider-chip">正在检查…</span>
       <span class="provider-go" aria-hidden="true">›</span>
@@ -63,11 +63,13 @@
       <button class="mode" data-mode="blend">溶图</button>
       <button class="mode" data-mode="expand">扩图</button>
       <button class="mode" data-mode="upscale">放大</button>
-      <button class="mode" data-mode="generate">生成</button>
+      <button class="mode" data-mode="cutout">抠图</button>
+      <button class="mode" data-mode="decompose">分层</button>
     </nav>
 
     <section class="work">
-      <div class="field-head">
+      <!-- 放大模式把描述区整块隐藏（v1.23）：UPSCALE 拒绝任何文本。 -->
+      <div id="prompt-head" class="field-head">
         <label for="prompt">画面描述</label>
         <span id="prompt-hint" class="hint-chip">可留空</span>
       </div>
@@ -78,7 +80,9 @@
         <label for="blend-preset"><span id="preset-label">光影模板</span><select id="blend-preset"></select></label>
       </div>
 
-      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br>这是 AI 重绘放大：构图保持，纹理、小字与 LOGO 可能与原图不同。</div>
+      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br>细节增强：构图、文字与 LOGO 保持不变，只补纹理。</div>
+      <div id="cutout-note" class="note hidden">结果是透明底 PNG，单独成一个图层，原图层不动。</div>
+      <div id="decompose-note" class="note hidden">按层数一层一张透明底 PNG，按张数计费；原图层不动，一次撤销即可还原。</div>
 
       <div id="expand-directions" class="directions hidden">
         <div class="note" id="scale-note">倍率按画布透明边自动推算（1 = 不扩）。<br>描述只写材质和光线，别列物体。</div>
@@ -90,17 +94,17 @@
         </div>
       </div>
 
-      <div class="param-row">
-        <label for="count"><span>候选数量</span><select id="count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
-        <label for="seed"><span>随机种子</span><input id="seed" type="number" min="0" max="2147483647" placeholder="留空" title="留空为随机"></label>
-        <label id="size-row" class="wide hidden" for="size"><span>输出尺寸</span><select id="size"><option value="1024*1024">1024 × 1024</option><option value="1280*720">1280 × 720</option><option value="720*1280">720 × 1280</option></select></label>
+      <!-- 参数行：常显「每次都要看一眼」的量。质量档只对编辑/溶图有意义，
+           输出档位只在放大出现；两项都不可见时（扩图走 FLUX）整块收起。 -->
+      <div id="param-row" class="param-row">
+        <label id="quality-row" for="quality"><span>质量</span><select id="quality"><option value="minimal">快速</option><option value="medium" selected>标准</option><option value="high">精细</option></select></label>
         <label id="upscale-row" class="wide hidden" for="upscale-tier"><span>输出档位</span><select id="upscale-tier"><option value="4K">4K · 约4800</option><option value="2K">2K · 约2400</option></select></label>
+        <label id="layers-row" class="hidden" for="layers"><span>层数</span><select id="layers"><option value="3">3 层</option><option value="4" selected>4 层</option><option value="5">5 层</option><option value="6">6 层</option></select></label>
       </div>
       <details id="advanced">
         <summary>更多选项</summary>
         <div class="advanced-fields">
           <label id="whole-row" for="whole"><input id="whole" type="checkbox"><span>整张画面重绘</span></label>
-          <label id="strength-row" class="hidden" for="strength"><span>修改幅度</span><input id="strength" type="range" min="0" max="1" step="0.05" value="0.5"></label>
         </div>
       </details>
 
@@ -118,6 +122,11 @@
     </div>
 
     <section id="previews" class="previews hidden" aria-label="生成结果"></section>
+
+    <!-- 分层模式专属：卡片不各配「应用」，改在下面一个整宽按钮（文案带张数）。 -->
+    <div id="apply-all" class="apply-all hidden">
+      <button id="apply-all-btn" type="button">应用全部 4 层</button>
+    </div>
 
     <!-- 结果预览：点候选图（或右上角放大键）进入。两层图叠放 + 一条竖线滑块，
          左边原图、右边生成后；纯生成没有底稿时退化成单图大图。覆盖层的定位方式
@@ -156,33 +165,27 @@
 
       <div class="group">
         <div class="group-head">
-          <h3>生成渠道</h3>
+          <h3>图像渠道</h3>
+          <span id="protocol-chip" class="provider-chip hidden">Gemini API</span>
           <span id="channel-lock" class="lock hidden">由配置文件锁定</span>
         </div>
-        <!-- 先选「生成」走哪条，再填两块凭据：路由常显、不在 tab 里，切 tab 不会改这里。 -->
-        <div class="channel-body">
-          <label for="generate-channel">文生图渠道<select id="generate-channel"><option value="gemini">Gemini</option><option value="bfl">FLUX</option></select></label>
-          <p class="hint">只决定「生成」用哪条；选区编辑与整图重绘固定 Gemini，扩图固定 FLUX。下面两块只填凭据。</p>
-        </div>
+        <!-- v1.23：没有「文生图渠道」路由下拉。生成已下线，四条路由全固定，这里只填两块凭据。 -->
         <div class="segmented" data-count="2" role="group" aria-label="渠道凭据">
           <button id="channel-openai-tab" class="seg active" data-channel="gemini">Gemini</button>
           <button id="channel-bfl-tab" class="seg" data-channel="bfl">FLUX</button>
         </div>
         <div id="channel-openai" class="channel-body">
-          <label for="base-url">服务地址<input id="base-url" autocomplete="off" placeholder="https://xxx.com/v1"></label>
+          <label for="base-url">服务地址<input id="base-url" autocomplete="off" placeholder="https://generativelanguage.googleapis.com"></label>
           <label for="openai-key">API Key<input id="openai-key" type="password" autocomplete="off" placeholder="输入后保存，不在面板回显"></label>
           <label for="openai-model">Gemini 模型<select id="openai-model"></select></label>
           <label id="openai-model-custom-wrap" class="hidden" for="openai-model-custom">自定义模型名<input id="openai-model-custom" autocomplete="off" placeholder="渠道文档里的模型 ID"></label>
-          <label for="openai-size-mode">尺寸模式<select id="openai-size-mode"><option value="pixels">像素尺寸（gpt-image 系）</option><option value="tier">档位 1K/2K/4K（Gemini 系）</option></select></label>
           <label for="channel-name">显示名称 · 可留空<input id="channel-name" autocomplete="off" placeholder="默认显示「Gemini」"></label>
         </div>
         <div id="channel-bfl" class="channel-body hidden">
           <label for="bfl-key">API Key<input id="bfl-key" type="password" autocomplete="off" placeholder="bfl_ 开头，输入后保存，不在面板回显"></label>
-          <label for="bfl-model">FLUX 文生图模型<select id="bfl-model"></select></label>
-          <label id="bfl-model-custom-wrap" class="hidden" for="bfl-model-custom">自定义模型名<input id="bfl-model-custom" autocomplete="off" placeholder="BFL 文档里的模型 ID"></label>
-          <p class="hint">这个模型只用于「生成」；扩图走 FLUX 的参数化端点，不读它。</p>
-          <label for="bfl-name">显示名称 · 可留空<input id="bfl-name" autocomplete="off" placeholder="默认显示「FLUX」"></label>
           <label for="bfl-base-url">服务地址 · 留空用官方<input id="bfl-base-url" autocomplete="off" placeholder="https://api.bfl.ai"></label>
+          <p class="hint">FLUX 只用于扩图，走参数化的 expand 端点，没有模型可选。</p>
+          <label for="bfl-name">显示名称 · 可留空<input id="bfl-name" autocomplete="off" placeholder="默认显示「FLUX」"></label>
         </div>
         <div class="channel-actions">
           <button id="save-channel" class="primary">保存</button>
@@ -260,7 +263,6 @@
         result: q.result || 'ok',                                   // ok | timeout | size
         durationMs: q.speed === 'fast' ? 5000 : 20000,
         channelMode: q.channel || 'ready',                          // ready | nokey | locked
-        generateRoute: q.gen || 'gemini',                           // gemini | bfl
         serviceOnline: q.service !== 'offline'
       };
 
@@ -301,28 +303,30 @@
 
       function channelView() {
         var gemini = {
-          baseUrl: 'https://ai.comfly.org/v1',
-          model: 'gemini-3.1-flash-image',
-          sizeMode: 'tier',
+          baseUrl: 'https://generativelanguage.googleapis.com',
+          // 协议徽章读的就是这个字段（服务端 describe().protocol 算出来的三值）。
+          protocol: 'native',
+          model: 'gemini-nano-banana-3',
           maxPixels: 16777216,
           hasKey: demo.channelMode !== 'nokey'
         };
         return {
-          version: 2,
+          version: 3,
           // 路由是固定的，演示里也得照实摆出来，否则顶部渠道行会显示错的那条。
+          // v1.23 起没有 generate 这条（文生图已下线）。
           routes: {
             editMasked: 'gemini',
             editWhole: 'gemini',
             expand: 'bfl',
-            generate: demo.generateRoute === 'bfl' ? 'bfl' : 'gemini'
+            upscale: 'gemini'
           },
           routeLabels: { gemini: 'Gemini', bfl: 'FLUX' },
           locked: demo.channelMode === 'locked',
           lockedNote: demo.channelMode === 'locked' ? '渠道已由 openai.env 的 STUDIO_PROVIDER 固定，改这里不会生效。' : '',
           gemini: gemini,
+          // FLUX 只剩扩图端点：没有模型这回事，所以这里不带 model。
           bfl: {
             baseUrl: 'https://api.bfl.ai',
-            model: 'flux-pro-1.1',
             name: '',
             hasKey: demo.channelMode !== 'nokey'
           }
@@ -396,11 +400,9 @@
               if (!demo.serviceOnline) return offline();
               var view = channelView();
               if (view.locked) return Promise.reject(new Error('渠道由配置文件锁定，无法在面板修改。'));
-              // 新形状：{generate, gemini|bfl}。路由和凭据分开存，互不覆盖。
-              if (payload.generate) demo.generateRoute = payload.generate === 'bfl' ? 'bfl' : 'gemini';
+              // 新形状只剩凭据两块（v1.23 起没有 generate 路由可存）。
               if (payload.bfl) {
                 view.bfl.baseUrl = payload.bfl.baseUrl || 'https://api.bfl.ai';
-                view.bfl.model = payload.bfl.model || '';
                 view.bfl.name = payload.bfl.name || '';
                 if (payload.bfl.apiKey) view.bfl.hasKey = true;
               }
@@ -408,10 +410,8 @@
                 view.gemini.baseUrl = payload.gemini.baseUrl || view.gemini.baseUrl;
                 view.gemini.model = payload.gemini.model || view.gemini.model;
                 view.gemini.name = payload.gemini.name || '';
-                view.gemini.sizeMode = payload.gemini.sizeMode === 'tier' ? 'tier' : 'pixels';
                 if (payload.gemini.apiKey) view.gemini.hasKey = true;
               }
-              view.routes.generate = demo.generateRoute;
               return Promise.resolve(view);
             },
             // 预览里的「测试连通」是假的：只按填的地址和模型名给一个确定的结论，
@@ -419,13 +419,18 @@
             testChannel: function (payload) {
               if (!demo.serviceOnline) return offline();
               // BFL 的地址可以留空（官方就一个域名），演示里也照这个来。
+              // 这条通道只剩扩图端点，探针不核模型（没有模型可选）。
               if (payload.kind === 'bfl') {
                 if (/bad|invalid/i.test(payload.baseUrl || '')) return Promise.reject(new Error('连不上 api.bfl.ai（ENOTFOUND）：域名解析或端口没通。'));
-                return Promise.resolve({ ok: true, status: 200, probe: 'bfl-credits', credits: 1000, model: payload.model || 'flux-pro-1.1', modelFound: null, modelCount: 0, similar: [], latencyMs: 640 });
+                return Promise.resolve({ ok: true, status: 200, probe: 'bfl-credits', credits: 1000, modelFound: null, modelCount: 0, similar: [], latencyMs: 640 });
               }
               if (!payload.baseUrl) return Promise.reject(new Error('服务地址需要以 http:// 或 https:// 开头。'));
               if (/bad|invalid/i.test(payload.baseUrl)) return Promise.reject(new Error('连不上这个地址（ENOTFOUND）：域名解析或端口没通。检查服务地址有没有写错、需不需要挂代理。'));
-              var known = ['gemini-3.1-flash-image', 'gpt-image-2.6-flare'];
+              // Google 直连（native / vertex）没有可用的模型列表，验的是一条最小 generateContent。
+              if (/googleapis\.com/i.test(payload.baseUrl)) {
+                return Promise.resolve({ ok: true, status: 200, probe: 'vertex-generate-content', probeModel: 'gemini-3.5-flash-lite', latencyMs: 1153 });
+              }
+              var known = ['gemini-nano-banana-3', 'gemini-3.1-flash-image', 'gemini-3-pro-image'];
               return Promise.resolve({ ok: true, model: payload.model, modelFound: known.indexOf(payload.model) >= 0, modelCount: 42, similar: known, latencyMs: 118 });
             },
             inspect: function (capture) {
@@ -436,13 +441,13 @@
             start: function (job) {
               if (!demo.serviceOnline) return offline();
               if (demo.channelMode === 'nokey' && !channelView().gemini.hasKey && !channelView().bfl.hasKey) {
-                var missing = new Error('还没配置生成渠道，请打开设置页填写后再试。');
+                var missing = new Error('还没配置图像渠道，请打开设置页填写后再试。');
                 missing.code = 'CHANNEL_NOT_CONFIGURED';
                 return Promise.reject(missing);
               }
               var id = 'job-' + Math.random().toString(36).slice(2, 10);
-              // 纯生成没有底稿，服务端会明说 hasOrigin:false，面板据此只显示单图。
-              jobs[id] = { jobId: id, startedAt: now(), status: 'running', resultCount: job.n || 1, errorCode: null, errorMessage: null, hasOrigin: job.operation !== 'generate' };
+              // n 恒为 1（契约收敛）：四类操作都有底稿，所以 hasOrigin 恒为 true。
+              jobs[id] = { jobId: id, startedAt: now(), status: 'running', resultCount: 1, errorCode: null, errorMessage: null, hasOrigin: true };
               return Promise.resolve({ jobId: id });
             },
             get: function (id) {
@@ -557,7 +562,7 @@
   <script>
     /* 自动驱动：只为了让「状态链接」可复现，正常使用时不传参数即可。 */
     (function () {
-      var m = /[?&]mode=(edit|blend|expand|upscale|generate)/.exec(location.search);
+      var m = /[?&]mode=(edit|blend|expand|upscale|cutout|decompose)/.exec(location.search);
       if (m) {
         var button = document.querySelector('.mode[data-mode="' + m[1] + '"]');
         if (button) button.click();
@@ -587,7 +592,7 @@
       if (/[?&]auto=1/.test(location.search)) {
         var delay = Number((/[?&]delay=(\d+)/.exec(location.search) || [0, 600])[1]);
         setTimeout(function () {
-          // 放大不需要描述（留空就用默认那段「保住构图、补细节」），
+          // 放大模式下描述框整块隐藏（UPSCALE 不吃任何文本），
           // 别的模式给一句示例，免得演示里空白一片看不出在跑什么。
           var nowMode = (document.querySelector('.mode.active') || {}).getAttribute
             ? document.querySelector('.mode.active').getAttribute('data-mode') : '';

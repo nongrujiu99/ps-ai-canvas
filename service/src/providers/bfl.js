@@ -7,7 +7,7 @@
 //   1. **一个操作一个端点**，不是「一个模型做所有事」：
 //        POST /v1/flux-pro-1.0-fill    image + mask          → 只重绘 mask 内
 //        POST /v1/flux-pro-1.0-expand  image + 四边像素       → 只补四边
-//        POST /v1/{model}              prompt + width/height → 文生图
+//      （文生图端点 `/v1/{model}` 随 v1.23 下线一起删掉了：契约不再有 generate。）
 //      前两个是真正的「定向编辑」，不是靠几何兜底硬裁出来的。
 //   2. **鉴权只有 x-key**（x-key: bfl_xxx）。既不是 Bearer，也不是 x-goog-api-key。
 //   3. **真异步**：提交回 { id, polling_url }，要一直 GET polling_url 直到
@@ -42,12 +42,6 @@ const DEFAULT_BASE_URL = 'https://api.bfl.ai';
 // 否则拼出来是 /v1/v1/... —— 上游会回 404，看起来像模型名写错了。
 const FILL_PATH = '/flux-pro-1.0-fill';
 const EXPAND_PATH = '/flux-pro-1.0-expand';
-
-// 只列实测跑通过的名字（这个项目的规矩：列出来就等于承诺选它一定行）。
-// kontext 系列故意不在这里——它只认 4 档 aspect_ratio，而面板给的是精确宽高，
-// 放进来会「不报错、只把画面重排」，这正是最难查的那类问题。
-const TEXT_MODELS = ['flux-pro-1.1', 'flux-2-pro-preview'];
-const DEFAULT_TEXT_MODEL = 'flux-pro-1.1';
 
 // 提交只是一个入队动作，正常一两秒就回。等太久说明线路有问题，不是模型慢。
 const DEFAULT_REQUEST_TIMEOUT_MS = 45000;
@@ -194,14 +188,9 @@ function bflRoot(baseUrl) {
   return url.origin + (/\/v1$/.test(stripped) ? stripped : stripped + '/v1');
 }
 
-// 用户把整条端点粘进「服务地址」很常见（curl 文档里就长那样）。
-// 这里把它剥出来当默认模型，省得再让人去找模型名。
-function modelFromBaseUrl(baseUrl) {
-  const url = parseUrl(baseUrl);
-  if (!url) return '';
-  const match = /\/v1\/([A-Za-z0-9._-]+)$/i.exec(url.pathname.replace(/\/+$/, ''));
-  return match ? match[1] : '';
-}
+// 用户把整条端点粘进「服务地址」很常见（curl 文档里就长那样）。bflRoot 会把
+// 结尾的模型段剥掉，这里不需要再单独解析一次模型名：文生图下线后，BFL 的
+// fill / expand 两个端点都是固定的，`bfl.model` 已经没有任何请求消费方。
 
 function causeCode(error) {
   let node = error;
@@ -245,45 +234,6 @@ function upstreamDetail(payload) {
   return '';
 }
 
-// 面板发来的尺寸可能是 "2048*2560"，也可能是旧的档位写法 "1K" / "2K"。
-function parseRequestedSize(size) {
-  const text = String(size || '').trim();
-  const match = /^(\d+)\s*[*x×]\s*(\d+)$/i.exec(text);
-  if (match) {
-    const width = Number(match[1]);
-    const height = Number(match[2]);
-    return width > 0 && height > 0 ? { width, height } : null;
-  }
-  if (/^1K$/i.test(text)) return { width: 1024, height: 1024 };
-  if (/^2K$/i.test(text)) return { width: 2048, height: 2048 };
-  return null;
-}
-
-// 文生图的尺寸能力按模型算，而且两个模型都到不了 4K：
-//   flux-pro-1.1        每边 256–1440（官方文档；32 的倍数由它自己取整）
-//   flux-2-pro-preview  总像素 ≤ 4MP，最大方图 2048×2048
-// 面板现在给了 4096 档，这条通道兑现不了。不提前拦会有两种下场，且都不会自己暴露：
-// 上游回一句英文 "Invalid width or height"（用户以为是自己填错了）；或者上游按自己的
-// 上限出图，再被 fitTo 硬拉到请求尺寸——面板写着 4096，拿到的是放大的糊图。
-const TEXT_SIZE_LIMITS = {
-  'flux-pro-1.1': { minSide: 256, maxSide: 1440, maxPixels: Infinity },
-  'flux-2-pro-preview': { minSide: 64, maxSide: 2048, maxPixels: 4194304 }
-};
-
-function assertTextSize(model, size) {
-  const limit = TEXT_SIZE_LIMITS[model];
-  if (!limit) return; // 清单外的模型不拦：新模型的能力不该由这张表决定
-  const long = Math.max(size.width, size.height);
-  const short = Math.min(size.width, size.height);
-  if (long <= limit.maxSide && short >= limit.minSide && size.width * size.height <= limit.maxPixels) return;
-  const cap = limit.maxPixels === Infinity
-    ? `每边 ${limit.minSide}–${limit.maxSide} 像素`
-    : `总像素 ${limit.maxPixels / 1048576}MP（最大方图 ${limit.maxSide}×${limit.maxSide}）`;
-  throw problem('BFL_SIZE_RANGE',
-    `这条通道的 ${model} 出图上限是「${cap}」，选中的 ${size.width}×${size.height} 超出了。`
-    + '要 4K 请把「生成」渠道切到 Gemini；也可以先用这条通道出一张，再用「放大」提上去。');
-}
-
 // FLUX 不认中文。用户写中文不是错，但得告诉他为什么效果差——
 // 否则他会以为是模型不行，而不是语言不对。
 function hasChinese(text) {
@@ -296,14 +246,12 @@ function createBflProvider({
   fetchImpl = null,
   baseUrl = DEFAULT_BASE_URL,
   apiKey,
-  model,
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   pollTimeoutMs = POLL_TIMEOUT_MS
 } = {}) {
   if (!apiKey) throw problem('CHANNEL_NOT_CONFIGURED', '还没填 Black Forest Labs 的 API Key。');
   const doFetch = fetchImpl || createNodeFetch();
   const root = bflRoot(baseUrl);
-  const textModel = String(model || modelFromBaseUrl(baseUrl) || DEFAULT_TEXT_MODEL).trim() || DEFAULT_TEXT_MODEL;
 
   // taskId → { pollingUrl, target, composite, maskBytes, baseBytes }
   // Ready 之后再把同一份几何说明搬到 sampleUrl 名下。
@@ -430,37 +378,6 @@ function createBflProvider({
     const meta = await sharp(bytes).metadata();
     if (meta.width === width && meta.height === height) return sharp(bytes).png().toBuffer();
     return sharp(bytes).resize(width, height, { fit: 'fill' }).png().toBuffer();
-  }
-
-  async function submitGenerate(job) {
-    const requested = parseRequestedSize(job.size) || { width: 1024, height: 1024 };
-    // 尺寸越界要在这里拦，不能留给上游：FLUX 直出到不了 4K，而面板给了 4K 档。
-    assertTextSize(textModel, requested);
-    const prompt = String(job.prompt || '').trim();
-    if (!prompt) throw problem('PROMPT_REQUIRED', '请先输入画面描述。');
-    // 和 vertex 一样：留空时自己摇一个并回传。用户拿到满意的一张，
-    // 得知道用哪个种子才能再来一遍。
-    const seed = Number.isInteger(job.seed) ? job.seed : Math.floor(Math.random() * 2147483647);
-    const endpoint = root + '/' + encodeURIComponent(textModel);
-    const body = {
-      prompt,
-      width: requested.width,
-      height: requested.height,
-      output_format: 'png',
-      safety_tolerance: safetyTolerance(),
-      seed
-    };
-    const payload = await request(endpoint, { method: 'POST', body });
-    const taskId = String(payload.id || '');
-    if (!taskId) throw problem('BFL_RESPONSE', 'BFL 没有返回任务编号。');
-    remember(taskId, { payload, target: requested, composite: null, endpoint, requestBody: body });
-
-    // BFL 一次只出一张，没有 n 参数。别让人以为多花了钱、只是没显示出来。
-    const notes = [];
-    if (Number(job.n) > 1) notes.push('这个通道一次只出一张，已按 1 张生成（候选数量 2~4 只有 OpenAI 兼容的中转站支持）');
-    if (hasChinese(prompt)) notes.push('FLUX 是英文模型，中文提示词通常效果打折');
-    return { taskId, size: `${requested.width}*${requested.height}`, notice: notes.length ? notes.join('；') + '。' : '', seed,
-      cost: { channel: 'bfl', endpoint, pixels: requested.width * requested.height, imageCount: 1 } };
   }
 
   // ── 扩图：四边像素直接告诉模型，不再「补比例→裁边」 ──────────────────────
@@ -741,7 +658,6 @@ function createBflProvider({
     if (job.operation === 'upscale') {
       throw problem('INVALID_OPERATION', '放大目前只支持 Vertex AI 渠道（服务地址以 aiplatform.googleapis.com 开头）。');
     }
-    if (job.operation === 'generate' && !job.image) return submitGenerate(job);
 
     if (!job.image) throw problem('IMAGE_MISSING', '这个操作需要底图。');
     const { pngBytes, maskBytes } = await decodeCapture(job.image, job.mask);
@@ -898,11 +814,13 @@ function createBflProvider({
     }
   }
 
+  // listModels 仍然保留成「空清单」：探针和设置页都会问一句，回空比让调用方
+  // 去判 undefined 更省事，也如实表达「BFL 不给模型列表」。
   async function listModels() {
-    return TEXT_MODELS.slice();
+    return [];
   }
 
-  return { submit, poll, download, listModels, model: textModel, root };
+  return { submit, poll, download, listModels, root };
 }
 
 module.exports = {
@@ -910,13 +828,9 @@ module.exports = {
   isBflBaseUrl,
   isBflChannel,
   bflRoot,
-  modelFromBaseUrl,
-  parseRequestedSize,
   photoOverRawLimit,
   hasChinese,
   connectHint,
-  TEXT_MODELS,
-  DEFAULT_TEXT_MODEL,
   DEFAULT_BASE_URL,
   FILL_PATH,
   EXPAND_PATH

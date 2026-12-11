@@ -11,13 +11,13 @@
   // 这里只负责 DOM 渲染和事件，不碰业务逻辑——真正的校验、持久化、热切换都在服务端
   // channel-store.js，面板保存后下一次生成就生效，不需要重启服务。
   //
-  // 路由是**固定的**，不在面板里选：选区编辑和整图重绘走 Gemini，扩图走 FLUX 的
-  // 参数化 expand 端点。只有文生图允许选。这个约束写在服务端 FIXED_ROUTES 里，
-  // 面板只负责把它显示出来，不自己再判断一次。
+  // 路由是**固定的**，面板里没有下拉：选区编辑与整图重绘走 Gemini，扩图走 FLUX，
+  // 放大走 Gemini。v1.23 起文生图（generate）整体下线，所以「唯一可切的那条路由」
+  // 也没了——路由表由服务端 FIXED_ROUTES 决定，面板只把当前结果显示在顶部渠道行。
   //
   // 必须是 ES5（var + function）：PS 2021 之前的 CEP 内嵌 Chromium 61。
 
-  var CONTROLS = ['base-url', 'openai-key', 'openai-model', 'openai-model-custom', 'openai-size-mode', 'channel-name', 'bfl-key', 'bfl-base-url', 'bfl-model', 'bfl-model-custom', 'bfl-name', 'generate-channel', 'save-channel'];
+  var CONTROLS = ['base-url', 'openai-key', 'openai-model', 'openai-model-custom', 'channel-name', 'bfl-key', 'bfl-base-url', 'bfl-name', 'save-channel'];
 
   // 「显示名称」的默认称呼。这个字面量只在这里写一次——设置页那段切换按钮、
   // 底部状态行、顶部渠道行三处都读它。以前分散在三处，改一处就出现「设置页叫
@@ -29,19 +29,19 @@
     return String((channel && channel.name) || '').trim() || (fallback || DEFAULT_CHANNEL_NAME);
   }
 
-  // 只列**实测跑通过**的模型。没验证过的名字（比如 gemini-3-pro-image）不上清单：
-  // 列出来就等于承诺「选它一定行」，而模型名拼错、渠道根本没有这个模型，都要等到
-  // 上传完底稿才报错——用户白等一分钟，还以为插件坏了。
+  // 只列**实测跑通过**的模型。没验证过的名字不上清单：列出来就等于承诺「选它一定行」，
+  // 而模型名拼错、渠道根本没有这个模型，都要等到上传完底稿才报错——用户白等一分钟，
+  // 还以为插件坏了。
   //
-  // sizeMode 跟模型绑定，因为这一项选错不会报错，只会让渠道按自己的默认比例重排画面：
-  // Gemini 系认 image_size 档位（1K/2K/4K），gpt-image 系认像素 size。配错的后果是
-  // 回图比例跟画布差 30~40%，扩图整张重画、接缝对不上，而日志里看起来一切正常。
+  // v1.23 起明显分为两份：Gemini API（generativelanguage，NB3 打头）与 Vertex AI
+  // （aiplatform 老用户，NB3 不在里面——那个账号不一定有权限）。
+  // 「尺寸模式」不再跟模型绑定：它属于文生图，随 generate 一起下线。
   var MODELS = [
-    { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image（推荐）', sizeMode: 'tier' },
-    { id: 'nano-banana-pro', label: 'Nano Banana Pro（备用，约慢一倍）', sizeMode: 'tier' },
-    { id: 'gpt-image-2.6-flare', label: 'GPT-Image 2.6 Flare（像素尺寸）', sizeMode: 'pixels' }
+    { id: 'gemini-nano-banana-3', label: 'Nano Banana 3（推荐）' },
+    { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image · NB2' },
+    { id: 'gemini-3-pro-image', label: 'Gemini 3 Pro Image · NB Pro' }
   ];
-  // Vertex AI 用另一套模型名，而且 Express Mode 的 AQ. Key 不能调 /models
+  // Vertex 用另一套模型名，而且 Express Mode 的 AQ. Key 不能调 /models
   // （固定 401），拿不到列表——所以这份清单就是唯一来源，必须内置。
   // 名字和上面那份不通用：把中转站的名字填进 Vertex 只会 404。
   //
@@ -51,37 +51,35 @@
   // 写法在 Vertex 上全是 404（NOT_FOUND Publisher model），列进下拉只会让人误选。
   // 昵称写在 label 里，让人认得出是同一张图。
   var VERTEX_MODELS = [
-    { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image · Nano Banana 2', sizeMode: 'tier' },
-    { id: 'gemini-3-pro-image', label: 'Gemini 3 Pro Image · Nano Banana Pro', sizeMode: 'tier' }
-  ];
-  // BFL 的手感完全不同：它不是一个模型干所有事，而是「一个操作一个端点」。
-  // 所以这里只列**文生图**能用的模型；扩图和选区编辑各有专用端点（flux-pro-1.0-expand /
-  // flux-pro-1.0-fill），不走这个下拉，也就没有「选错模型导致扩图重画」的风险。
-  //
-  // 两个 ID 都实测过：请求 768×512 回 768×512、请求 1024×768 回 1024×768，尺寸精确。
-  // 这点比文生图好不好看更关键——面板有 12 个精确宽高，尺寸不守就等于整张重排。
-  //
-  // BFL 也不需要「尺寸模式」这一项：它直接收 width/height 整数，不存在档位这层歧义，
-  // 而档位选错恰恰是最容易静默出错的地方（选错不报错，只把画面重排）。
-  var BFL_MODELS = [
-    { id: 'flux-pro-1.1', label: 'FLUX 1.1 Pro（便宜，实测约 8 秒）' },
-    { id: 'flux-2-pro-preview', label: 'FLUX 2 Pro（最新，更贵）' }
+    { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image · Nano Banana 2' },
+    { id: 'gemini-3-pro-image', label: 'Gemini 3 Pro Image · Nano Banana Pro' }
   ];
   // 留一个出口：换了渠道商、清单里没有对应模型时不至于卡死。
   // 它不列任何「未验证」的名字，只是给一个手填位。
   var CUSTOM = '__custom__';
-  var MODE_LABEL = { tier: '档位 1K/2K/4K', pixels: '像素尺寸' };
+
+  // 协议徽章：只显示当前生效的接入方式，不可点。三句话对应三条真实路径——
+  //   native → generativelanguage 的 /v1beta/models/{id}
+  //   vertex → aiplatform 的 /v1/publishers/google/models/{id}
+  //   openai → 中转站的 OpenAI 兼容 /images/edits
+  // 混用会 404/401，所以这个字必须来自服务端 describe().protocol，不在面板里猜。
+  var PROTOCOL_LABEL = { native: 'Gemini API', vertex: 'Vertex AI', openai: '兼容中转' };
 
   function createChannelView(options) {
     var $ = options.$;
     var service = options.service;
-    var state = { kind: 'gemini', locked: false, vertex: false, picked: false };
+    var state = { kind: 'gemini', locked: false, protocol: 'native', picked: false };
 
-    // 地址是不是 Vertex。面板不引服务端代码，这里只做一个粗判：
-    // 域名里出现 aiplatform / generativelanguage，或路径里出现 publishers/google/models，
-    // 就按 Vertex 处理。不锚定行首：用户填的是 https://aiplatform... ，域名前面是斜杠。
-    function isVertexAddress(url) {
-      return /aiplatform\.googleapis\.com|generativelanguage\.googleapis\.com|publishers\/google\/models/i.test(String(url || ''));
+    // 地址决定走哪套协议（也就决定模型清单）。面板不引服务端代码，这里只认域名：
+    //   generativelanguage → native（/v1beta/models/{id}）
+    //   aiplatform 或路径里有 publishers/google/models → vertex
+    //   其余 → openai 兼容中转
+    // 服务端 describe() 会回一个 protocol，这里只在「用户正在改地址」时做本地预判。
+    function protocolFor(url) {
+      var text = String(url || '');
+      if (/generativelanguage\.googleapis\.com/i.test(text)) return 'native';
+      if (/aiplatform\.googleapis\.com|publishers\/google\/models/i.test(text)) return 'vertex';
+      return 'openai';
     }
 
     function setStatus(text, tone) {
@@ -111,10 +109,10 @@
 
     // 下拉每次都整块重建：渠道只有一个，选项只有几条，没必要做「增量更新」那套。
     // selected 为空（还没配过）时默认选第一项，别让人面对一个空下拉发呆。
-    function renderModels(selected, vertex) {
+    function renderModels(selected, protocol) {
       var select = $('openai-model');
       if (!select) return;
-      var list = vertex ? VERTEX_MODELS : MODELS;
+      var list = protocol === 'vertex' ? VERTEX_MODELS : MODELS;
       var html = '';
       for (var i = 0; i < list.length; i++) {
         html += '<option value="' + list[i].id + '">' + list[i].label + '</option>';
@@ -129,63 +127,44 @@
       $('openai-model-custom').value = known || !selected ? '' : String(selected);
     }
 
-    // BFL 的下拉只有「文生图模型」这一层含义：扩图和选区编辑各走一个固定端点，
-    // 不在这里选。所以它不需要跟着地址变、也不需要联动尺寸模式。
-    function renderBflModels(selected) {
-      var select = $('bfl-model');
-      if (!select) return;
-      var html = '';
-      for (var i = 0; i < BFL_MODELS.length; i++) {
-        html += '<option value="' + BFL_MODELS[i].id + '">' + BFL_MODELS[i].label + '</option>';
-      }
-      html += '<option value="' + CUSTOM + '">自定义模型名…</option>';
-      select.innerHTML = html;
-      var known = false;
-      for (var k = 0; k < BFL_MODELS.length; k++) if (BFL_MODELS[k].id === selected) known = true;
-      // 和上面同一个规矩：存过的名字不在清单里就落到自定义框，绝不悄悄换成第一项。
-      select.value = known ? selected : (selected ? CUSTOM : BFL_MODELS[0].id);
-      var wrap = $('bfl-model-custom-wrap');
-      if (wrap) wrap.className = select.value === CUSTOM ? '' : 'hidden';
-      if ($('bfl-model-custom')) $('bfl-model-custom').value = known || !selected ? '' : String(selected);
+    // 协议徽章。空字符串 = 不知道（还没配过），这时干脆不显示，
+    // 不要用一个猜出来的字去承诺走哪条端点。
+    function paintProtocol(protocol) {
+      var chip = $('protocol-chip');
+      if (!chip) return;
+      var text = PROTOCOL_LABEL[protocol] || '';
+      chip.textContent = text;
+      chip.className = 'provider-chip' + (text ? '' : ' hidden');
+      chip.title = text ? '当前接入方式：' + text + '（按服务地址自动判断，不可选）' : '';
     }
 
-    function onBflModelChange() {
-      var id = $('bfl-model').value;
-      var wrap = $('bfl-model-custom-wrap');
-      if (wrap) wrap.className = id === CUSTOM ? '' : 'hidden';
-      if (id === CUSTOM) setStatus('自定义模型名：按 BFL 文档填写，只影响文生图；扩图和选区编辑不受它影响。', 'warn');
-    }
-
-    // 换模型就把尺寸模式跟着换掉，这是这个下拉存在的唯一理由。
     function onModelChange() {
       var id = $('openai-model').value;
       state.picked = true;
       setCustomVisible(id === CUSTOM);
-      var entry = modelEntry(id);
-      if (!entry) {
-        setStatus('自定义模型名：请按渠道文档填写，尺寸模式要自己配对。', 'warn');
-        return;
-      }
-      $('openai-size-mode').value = entry.sizeMode;
-      setStatus('尺寸模式已跟着改成「' + MODE_LABEL[entry.sizeMode] + '」，保存后生效。', 'ok');
+      // 自定义模型名照旧允许保存，只是不再自动配对尺寸模式（那一项已经删了）。
+      setStatus(id === CUSTOM
+        ? '自定义模型名：请按渠道文档填写，保存后生效。'
+        : '已选择「' + id + '」，保存后生效。', id === CUSTOM ? 'warn' : 'ok');
     }
 
     // 地址决定「用哪份模型清单」。改地址时如果协议变了，立刻换清单——
     // 否则用户把地址改成 Vertex 之后，下拉里还是一堆必然 404 的中转站名字。
     function onBaseUrlChange() {
-      var vertex = isVertexAddress($('base-url').value);
-      if (vertex === state.vertex) return;
+      var protocol = protocolFor($('base-url').value);
+      paintProtocol(protocol);
+      if (protocol === state.protocol) return;
       var picked = $('openai-model').value;
       // 用户自己选过的模型要留住（哪怕它在两边清单里都有）；只是「默认值」的话
       // 就跟着新协议走，否则切到 Vertex 会停留在中转站的推荐项上，看着像没切换成功。
       var keep = state.picked ? (picked === CUSTOM ? $('openai-model-custom').value.trim() : picked) : '';
-      state.vertex = vertex;
-      renderModels(keep, vertex);
-      var entry = modelEntry($('openai-model').value, vertex ? VERTEX_MODELS : MODELS);
-      if (entry) $('openai-size-mode').value = entry.sizeMode;
-      setStatus(vertex
+      state.protocol = protocol;
+      renderModels(keep, protocol);
+      setStatus(protocol === 'vertex'
         ? '检测到 Vertex AI 地址：模型清单已换成 Vertex 的内置预设。Express Mode 不支持列模型，名字要按清单选。'
-        : '检测到普通第三方 API 地址：模型清单已换回通用预设。', 'ok');
+        : protocol === 'native'
+          ? '检测到 Gemini API 地址：模型清单已换成官方预设（Nano Banana 3 在最前）。'
+          : '检测到第三方兼容地址：模型清单已换回通用预设。', 'ok');
     }
 
     function selectTab(kind) {
@@ -199,7 +178,7 @@
         probe.disabled = state.locked;
         probe.title = state.kind === 'bfl'
           ? '用一个只读请求验证 Key（BFL 走 /credits，顺带看余额），不会保存、不出图'
-          : '用一个只读请求验证地址和 Key（普通渠道走 /models，Vertex 走 generateContent 探针），不会保存';
+          : '用一个只读请求验证地址和 Key（兼容中转走 /models，Gemini API / Vertex 走 generateContent 探针），不会保存';
       }
     }
 
@@ -208,9 +187,9 @@
       var gemini = view.gemini || {};
       var bfl = view.bfl || {};
       var geminiText = channelName(gemini) + ' · ' + (gemini.model || '未配模型');
-      // 模型留空时服务端会用 flux-pro-1.1，这里显示同一件事，免得出现
-      // 「顶部写 FLUX · 未填模型，其实已经在用默认模型出图」的自相矛盾。
-      var bflText = channelName(bfl, DEFAULT_BFL_NAME) + ' · ' + (bfl.model || 'flux-pro-1.1（默认）');
+      // FLUX 只剩扩图端点，没有「模型」这回事。写「扩图端点」而不是编一个模型名，
+      // 否则顶部会显示一个其实没被任何请求用到的名字。
+      var bflText = channelName(bfl, DEFAULT_BFL_NAME) + ' · ' + (bfl.hasKey ? '扩图端点' : '未填 Key');
       return geminiText + '　/　' + bflText;
     }
 
@@ -233,7 +212,7 @@
       var name = channelName(bfl, DEFAULT_BFL_NAME);
       tab.textContent = name;
       tab.title = name === DEFAULT_BFL_NAME
-        ? 'Black Forest Labs（FLUX）：扩图与选区编辑走专用端点'
+        ? 'Black Forest Labs（FLUX）：只用于扩图'
         : name + '（Black Forest Labs / FLUX）';
     }
 
@@ -243,24 +222,17 @@
       // 保持用户当前打开的 tab；首次打开时落在 Gemini（选区编辑走它，最常配）。
       selectTab(state.kind);
 
-      // 文生图渠道：这是唯一一条用户可以改的路由。
-      var generate = $('generate-channel');
-      if (generate) {
-        generate.value = view.routes && view.routes.generate === 'bfl' ? 'bfl' : 'gemini';
-        generate.disabled = state.locked;
-      }
-
+      // 路由表不再有可选项：v1.23 起生成下线，四条路由全固定，设置页只填凭据。
+      // 顶部渠道行读 routes 显示「这个模式走谁」，那一处仍在（providerSummary）。
       $('base-url').value = gemini.baseUrl || '';
       $('channel-name').value = gemini.name || '';
       syncTabName(gemini);
       var savedModel = gemini.model || '';
-      state.vertex = gemini.protocol === 'vertex' || isVertexAddress(gemini.baseUrl);
+      // 协议以服务端 describe().protocol 为准；老服务没这个字段时按地址预判。
+      state.protocol = gemini.protocol || protocolFor(gemini.baseUrl);
+      paintProtocol(state.protocol);
       state.picked = false;
-      renderModels(savedModel, state.vertex);
-      // 全新安装（从没保存过模型）时，尺寸模式也跟着推荐模型走。否则会出现
-      // 「下拉选的是 Gemini、模式却是像素」这种界面上看不出问题的错配。
-      var sizeMode = gemini.sizeMode === 'tier' ? 'tier' : 'pixels';
-      $('openai-size-mode').value = savedModel ? sizeMode : (state.vertex ? VERTEX_MODELS[0].sizeMode : MODELS[0].sizeMode);
+      renderModels(savedModel, state.protocol);
       $('openai-key').value = '';
       $('openai-key').placeholder = gemini.hasKey ? '已保存，留空则沿用' : '输入后保存，不在面板回显';
 
@@ -273,7 +245,6 @@
       if ($('bfl-base-url')) $('bfl-base-url').value = bfl.baseUrl && bfl.baseUrl !== 'https://api.bfl.ai' ? bfl.baseUrl : '';
       if ($('bfl-name')) $('bfl-name').value = bfl.name || '';
       syncBflTabName(bfl);
-      renderBflModels(bfl.model || '');
       if ($('bfl-key')) {
         $('bfl-key').value = '';
         $('bfl-key').placeholder = bfl.hasKey ? '已保存，留空则沿用' : 'bfl_ 开头，输入后保存';
@@ -305,24 +276,14 @@
       });
     }
 
-    function generateChoice() {
-      var node = $('generate-channel');
-      return node && node.value === 'bfl' ? 'bfl' : 'gemini';
-    }
-
     function payload() {
-      var generate = generateChoice();
       if (state.kind === 'bfl') {
-        var pickedBfl = $('bfl-model').value;
-        var bflModel = pickedBfl === CUSTOM ? $('bfl-model-custom').value.trim() : String(pickedBfl || '').trim();
         return {
-          generate: generate,
           bfl: {
             // 留空就交给服务端回落官方域名；不在这里补默认值，
             // 否则用户以后再改默认域名时，这里还留着一份写死的副本。
             baseUrl: $('bfl-base-url').value.trim(),
             apiKey: $('bfl-key').value.trim(),
-            model: bflModel,
             name: $('bfl-name').value.trim()
           }
         };
@@ -330,13 +291,11 @@
       var picked = $('openai-model').value;
       var model = picked === CUSTOM ? $('openai-model-custom').value.trim() : String(picked || '').trim();
       return {
-        generate: generate,
         gemini: {
           baseUrl: $('base-url').value.trim(),
           apiKey: $('openai-key').value.trim(),
           model: model,
-          name: $('channel-name').value.trim(),
-          sizeMode: $('openai-size-mode').value
+          name: $('channel-name').value.trim()
         }
       };
     }
@@ -373,10 +332,11 @@
       if (!result || result.ok !== true) return { text: '测试失败。', tone: 'error' };
       var ms = result.latencyMs ? '，' + duration(result.latencyMs) : '';
       var hand = describeHandshake(result.handshake);
-      // Vertex Express Mode 没有模型列表，验的是「一条最小的 generateContent 能不能通」。
-      // 这跟列表命中不是一回事，文案必须分开写，否则用户会以为模型名也核过了。
+      // Google 直连（native 与 Vertex 共用这条探针）没有可用的模型列表，
+      // 验的是「一条最小的 generateContent 能不能通」。这跟列表命中不是一回事，
+      // 文案必须分开写，否则用户会以为模型名也核过了。
       if (result.probe === 'vertex-generate-content') {
-        return { text: '连通正常（Vertex）：探针 ' + (result.probeModel || 'gemini-3.5-flash-lite') + ' 返回 HTTP ' + result.status + ms + hand + '。地址和 Key 都对。Express Mode 不提供模型列表，模型名由内置预设提供，这里核不了；能不能出图还要真跑一次。', tone: 'ok' };
+        return { text: '连通正常（Google 直连）：探针 ' + (result.probeModel || 'gemini-3.5-flash-lite') + ' 返回 HTTP ' + result.status + ms + hand + '。地址和 Key 都对。这条协议不提供模型列表，模型名由内置预设提供，这里核不了；能不能出图还要真跑一次。', tone: 'ok' };
       }
       // BFL 的探针打 /credits，顺手把余额带回来了。余额这件事在这里说清楚最有用：
       // 它用 402 表示没钱，等到生成时才看见 402，用户会以为是 Key 或模型的问题。
@@ -386,7 +346,7 @@
           return { text: 'Key 有效' + ms + hand + '，但余额是 0 credits：现在能连上、生成会被 402 拒掉。去 api.bfl.ai 充值后再试。', tone: 'warn' };
         }
         var money = credits !== null ? '，余额 ' + credits + ' credits' : '';
-        return { text: '连通正常（BFL）：Key 有效' + money + ms + hand + '。BFL 不提供模型列表，模型名核不了；扩图和选区编辑走各自的固定端点，不受这里选的模型影响。', tone: 'ok' };
+        return { text: '连通正常（BFL）：Key 有效' + money + ms + hand + '。BFL 不提供模型列表；扩图走参数化 expand 端点，没有模型可选。', tone: 'ok' };
       }
       if (result.modelFound === true) {
         // 别让「连通正常」听起来像「可以出图了」：这一步只证明渠道认得这个名字。
@@ -411,16 +371,16 @@
       // 连通测试仍然用「扁平 + kind」的老形状：服务端的 resolveDraft 两种都认，
       // 而扁平写法在旧面板副本上也能跑通，没必要为了这一个请求再造一套结构。
       var draft = bfl
-        ? { kind: 'bfl', baseUrl: data.bfl.baseUrl, apiKey: data.bfl.apiKey, model: data.bfl.model }
-        : { kind: 'openai', baseUrl: data.gemini.baseUrl, apiKey: data.gemini.apiKey, model: data.gemini.model, sizeMode: data.gemini.sizeMode };
-      // BFL 的地址和模型都能留空（官方域名 + 内置默认模型），没必要拿它们拦住测试：
-      // 这两项在 BFL 上不存在「填错就静默失效」，先验 Key 才有意义。
+        ? { kind: 'bfl', baseUrl: data.bfl.baseUrl, apiKey: data.bfl.apiKey }
+        : { kind: 'openai', baseUrl: data.gemini.baseUrl, apiKey: data.gemini.apiKey, model: data.gemini.model };
+      // BFL 的地址能留空（官方域名），没必要拿它拦住测试：
+      // 这一项在 BFL 上不存在「填错就静默失效」，先验 Key 才有意义。
       if (!draft.baseUrl && !bfl) {
         setTestStatus('请先填写服务地址。', 'error');
         return Promise.resolve(null);
       }
-      // Vertex 的探针用内置模型，跟下拉里选了什么无关，所以这里不拦「没选模型」。
-      if (!draft.model && !bfl && !isVertexAddress(draft.baseUrl)) {
+      // Vertex 与 native 的探针用内置模型，跟下拉里选了什么无关，所以这里不拦「没选模型」。
+      if (!draft.model && !bfl && protocolFor(draft.baseUrl) === 'openai') {
         setTestStatus('请先选择模型。', 'error');
         return Promise.resolve(null);
       }
@@ -461,12 +421,11 @@
       if ($('channel-bfl-tab')) $('channel-bfl-tab').onclick = function () { selectTab('bfl'); };
       $('save-channel').onclick = save;
       if ($('openai-model')) $('openai-model').onchange = onModelChange;
-      if ($('bfl-model')) $('bfl-model').onchange = onBflModelChange;
       if ($('base-url')) $('base-url').onchange = onBaseUrlChange;
       if ($('test-channel')) $('test-channel').onclick = test;
     }
 
-    return { bind: bind, load: load, save: save, test: test, apply: apply, state: state, models: MODELS, vertexModels: VERTEX_MODELS, bflModels: BFL_MODELS };
+    return { bind: bind, load: load, save: save, test: test, apply: apply, state: state, models: MODELS, vertexModels: VERTEX_MODELS };
   }
 
   // 顶部渠道条要显示的那句话。抽成纯函数放这里，是因为它有两个调用方
@@ -488,18 +447,24 @@
   // 勾了「整张画面重绘」时服务端也还是 Gemini，显示上不必区分。
   // 溶图没有自己的键（v1.17 起）：它就是 editMasked，跟着那条路由走，
   // 包括 STUDIO_ROUTE_EDIT_MASKED 的实验开关——「和选区编辑一样」包含路由这一层。
+  // 文生图（generate）已下线，所以这里不再有那条分支。
   function routeKeyForMode(mode) {
     if (mode === 'expand') return 'expand';
     // 放大有自己的路由键：它固定走 Gemini，与「选区编辑现在指向哪家」无关。
     // 少这一行会落到下面的 editMasked 兜底，顶部就会写着 FLUX 而实际跑不通。
     if (mode === 'upscale') return 'upscale';
-    if (mode === 'generate') return 'generate';
     return 'editMasked';
   }
 
   function providerSummary(view, mode) {
     if (!view) return summary('本地服务未连接', '填写连接码', 'error');
-    var routes = view.routes || { editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl', generate: 'gemini' };
+    // 兜底只在 view.routes 缺失时用（服务端没回或旧版本）。它必须和契约的六条操作对齐，
+    // 否则「新面板 + 旧服务端」时抠图/分层会因为缺键而落进默认分支——而这两条恰好也走
+    // Gemini，于是错得看不出来。真值永远在服务端（FIXED_ROUTES → describe().routes）。
+    var routes = view.routes || {
+      editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl',
+      upscale: 'gemini', cutout: 'gemini', decompose: 'gemini'
+    };
     var route = routes[routeKeyForMode(mode)] === 'bfl' ? 'bfl' : 'gemini';
     var suffix = view.locked && route === 'gemini' ? '（已锁定）' : '';
 
@@ -508,8 +473,8 @@
       var bflLabel = channelName(bfl, DEFAULT_BFL_NAME);
       // 地址在 BFL 上没有必须填的说法，所以这里只卡 Key。
       if (!bfl.hasKey) return summary(bflLabel, '未填 API Key', 'warn');
-      // 模型留空 = 用内置默认。显示出来，别让顶部写着「未填模型」却已经在出图。
-      return summary(bflLabel, (bfl.model || 'flux-pro-1.1') + suffix, 'ok');
+      // FLUX 只剩扩图端点，没有「模型」这一项了：显示端点用途，而不是一个没被用到的模型名。
+      return summary(bflLabel, '扩图端点' + suffix, 'ok');
     }
 
     var gemini = view.gemini || {};

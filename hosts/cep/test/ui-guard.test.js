@@ -153,22 +153,33 @@ test('模板骨架覆盖两端面板的全部 id', () => {
   assert.deepEqual(extra, [], '骨架多出这些 id（两端面板里都没有，会误导后来者）：' + extra.join(', '));
 });
 
-// 结构守卫：三个「每次都要看的」参数必须在常显的参数行里，不能退回折叠区。
-// 这条是从一次真实改动反推的——它们原来一人一行塞在「更多选项」里，每次生成都得先展开。
-test('主面板的三个短参数在常显的参数行里，且不在折叠区', () => {
+// 结构守卫：常显的参数行里只能放「每次都要看一眼」的量——质量（编辑/溶图）与
+// 输出档位（放大）。三件事一起被钉住：
+//   ① 这两个控件必须在 .param-row 里，不能退回折叠区
+//   ② #count / #seed / #size 必须**不存在**（它们只服务已下线的文生图）
+//   ③ 倍率十字不在参数行里（它是模式专属区，位置和语义都不一样）
+// 来历：v1.5 把三个短参数从折叠区提到常显；v1.23 文生图下线，那三个参数一起删，
+// 换成质量档。这条断言是跟着改动一起搬的，不然它会替一个不存在的界面继续把关。
+test('常显参数行只放质量档与输出档位，且已下线的参数不再出现', () => {
   for (const host of ['cep', 'uxp']) {
     const html = fs.readFileSync(path.join(root, host, 'index.html'), 'utf8');
-    const row = html.match(/<div class="param-row">([\s\S]*?)<\/div>/);
-    assert.ok(row, host + ' 缺少 .param-row（候选数量/随机种子/输出尺寸必须并排常显）');
-    for (const id of ['count', 'seed', 'size']) {
+    const row = html.match(/<div id="param-row" class="param-row">([\s\S]*?)<\/div>/);
+    assert.ok(row, host + ' 缺少 #param-row（质量档与输出档位必须并排常显）');
+    for (const id of ['quality', 'upscale-tier']) {
       assert.ok(row[1].includes('id="' + id + '"'), host + ' 的参数行里缺少 #' + id);
+    }
+    for (const id of ['count', 'seed', 'size', 'strength']) {
+      assert.equal(html.includes('id="' + id + '"'), false,
+        host + ' 里还留着 #' + id + '：它只服务已下线的文生图，留着就是假旋钮');
     }
     const details = html.match(/<details id="advanced">([\s\S]*?)<\/details>/);
     assert.ok(details, host + ' 缺少 #advanced');
-    for (const id of ['count', 'seed', 'size']) {
+    for (const id of ['quality', 'upscale-tier']) {
       assert.ok(!details[1].includes('id="' + id + '"'),
-        host + ' 把 #' + id + ' 又塞回「更多选项」了——它是常显参数，不是高级项');
+        host + ' 把 #' + id + ' 塞回「更多选项」了——它是常显参数，不是高级项');
     }
+    // 倍率十字是模式专属区：它由画布透明边推导，和「每次都看一眼的参数」不是一类东西。
+    assert.ok(!row[1].includes('id="scale-grid"'), host + ' 把倍率十字挪进参数行了');
   }
 });
 

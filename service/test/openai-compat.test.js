@@ -42,6 +42,18 @@ async function paintBand(form, noMaskRightFrom = null) {
 }
 
 
+// 文生图下线后，provider 的每个操作都带底图。所有「只是想过一遍传输层」的用例
+// 共用这张 1024×1024 的底稿，省掉每处重复写 capture，也让尺寸断言保持可读。
+async function editJob(prompt = '一只猫') {
+  const png = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#334455' } }).png().toBuffer();
+  return {
+    operation: 'editWhole',
+    prompt,
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') },
+    n: 1
+  };
+}
+
 // 这些测试锁住「第三方 OpenAI 兼容渠道」最容易出错的三件事：
 // 1) 地址归一化（很多中转的基址带不带 /v1 都有人写）
 // 2) 扩图的遮罩语义（OpenAI 是「透明=要改」，跟我们本地的白色选区正好相反）
@@ -190,7 +202,7 @@ test('a request that runs past its deadline reports a timeout instead of a netwo
     requestTimeoutMs: 5000
   });
   await assert.rejects(
-    () => provider.submit({ operation: 'generate', prompt: '一只猫', size: '1024*1024', n: 1 }),
+    async () => provider.submit(await editJob('一只猫')),
     (error) => {
       assert.equal(error.code, 'PROVIDER_TIMEOUT');
       assert.match(error.message, /超时/);
@@ -207,7 +219,7 @@ test('a real connection failure still reports a network error', async () => {
     model: 'gpt-image-1'
   });
   await assert.rejects(
-    () => provider.submit({ operation: 'generate', prompt: '一只猫', size: '1024*1024', n: 1 }),
+    async () => provider.submit(await editJob('一只猫')),
     (error) => error.code === 'PROVIDER_NETWORK'
   );
 });
@@ -232,7 +244,7 @@ test('a temporary upstream failure is retried instead of failing the job', async
     upstreamRetryDelayMs: 0,
     poolRetryDelays: [0]
   });
-  const submitted = await provider.submit({ operation: 'generate', prompt: '一只猫', size: '1024*1024', n: 1 });
+  const submitted = await provider.submit(await editJob('一只猫'));
   assert.equal(calls, 2);
   assert.equal(provider.poll(submitted.taskId).status, 'SUCCEEDED');
 });
@@ -258,7 +270,7 @@ test('a pool failure that clears on the third try still produces a result', asyn
     upstreamRetryDelayMs: 0,
     poolRetryDelays: [0]
   });
-  const submitted = await provider.submit({ operation: 'generate', prompt: '一面白墙', size: '1024*1024', n: 1 });
+  const submitted = await provider.submit(await editJob('一面白墙'));
   assert.equal(calls, 3);
   assert.equal(provider.poll(submitted.taskId).status, 'SUCCEEDED');
 });
@@ -280,7 +292,7 @@ test('a generic 500 is still only retried once, so a processed request is not bi
     poolRetryDelays: [0]
   });
   await assert.rejects(
-    () => provider.submit({ operation: 'generate', prompt: '一只猫', size: '1024*1024', n: 1 }),
+    async () => provider.submit(await editJob('一只猫')),
     (error) => error.code === 'PROVIDER_UPSTREAM'
   );
   assert.equal(calls, 2);
@@ -307,7 +319,7 @@ test('a chinese pool message is retried like the english one', async () => {
     poolRetryDelays: [0]
   });
   await assert.rejects(
-    () => provider.submit({ operation: 'generate', prompt: '一面白墙', size: '1104x1536', n: 1 }),
+    async () => provider.submit(await editJob('一面白墙')),
     (error) => {
       assert.match(error.message, /自动重试 3 次/);
       assert.match(error.message, /无可用渠道/);
@@ -336,7 +348,7 @@ test('a persistent upstream outage reports its own code and names the request si
     poolRetryDelays: [0]
   });
   await assert.rejects(
-    () => provider.submit({ operation: 'generate', prompt: '一只猫', size: '1024*1024', n: 1 }),
+    async () => provider.submit(await editJob('一只猫')),
     (error) => {
       assert.equal(error.code, 'PROVIDER_UPSTREAM');
       assert.match(error.message, /上游暂时不可用/);
@@ -368,7 +380,7 @@ test('a rejected size is not retried, because the same request would be rejected
     upstreamRetryDelayMs: 0
   });
   await assert.rejects(
-    () => provider.submit({ operation: 'generate', prompt: '一只猫', size: '1024*1024', n: 1 }),
+    async () => provider.submit(await editJob('一只猫')),
     (error) => {
       // 所有候选都被尺寸拒绝时抛出的是最后一个原始错误，靠 sizeRejected 标记识别。
       assert.equal(error.sizeRejected, true);
@@ -376,8 +388,9 @@ test('a rejected size is not retried, because the same request would be rejected
       return true;
     }
   );
-  // 候选依次是 1024x1024 → auto → 1536x1024，各打一次，没有额外重试。
-  assert.equal(calls, 3);
+  // 1024×1024 的画布只有两个候选：planApiSize 算出的 1536x1536 与 auto。
+  // 关键是**每个候选只打一次**——被拒之后不再原地重试同一个尺寸。
+  assert.equal(calls, 2, '两个候选各一次，没有对同一个尺寸反复重试');
 });
 
 test('a photo too large to upload is re-encoded before it reaches the endpoint', async () => {
@@ -511,23 +524,6 @@ test('a reset that survives the downshift is reported as a channel problem, not 
       return true;
     }
   );
-});
-
-test('text-to-image goes to the generations endpoint with a JSON body', async () => {
-  const shot = await sharp({ create: { width: 512, height: 512, channels: 3, background: '#123456' } }).png().toBuffer();
-  let seen = null;
-  const fetchImpl = async (url, init = {}) => {
-    seen = { url: String(url), init };
-    return new Response(JSON.stringify({ data: [{ b64_json: shot.toString('base64') }] }), { status: 200, headers: { 'content-type': 'application/json' } });
-  };
-  const provider = createOpenAiCompatProvider({ fetchImpl, baseUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'gpt-image-1' });
-  const submitted = await provider.submit({ operation: 'generate', prompt: '一只猫', size: '1024*1024', n: 2 });
-  assert.equal(seen.url, 'https://api.example.com/v1/images/generations');
-  const body = JSON.parse(seen.init.body);
-  assert.equal(body.prompt, '一只猫');
-  assert.equal(body.n, 2);
-  assert.ok('size' in body);
-  assert.equal(provider.poll(submitted.taskId).status, 'SUCCEEDED');
 });
 
 test('tier mode sends image_size instead of size for gemini-style endpoints', async () => {
@@ -694,7 +690,7 @@ async function urlResultProvider(downloadFactory, options = {}) {
   const png = options.png || await sharp(raw, { raw: { width: 160, height: 160, channels: 3 } }).png().toBuffer();
   const downloads = [];
   const fetchImpl = async (url) => {
-    if (String(url).includes('/images/generations')) {
+    if (String(url).includes('/images/edits')) {
       return new Response(JSON.stringify({ data: [{ url: 'https://cdn.example.com/out.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     downloads.push(String(url));
@@ -708,7 +704,7 @@ async function urlResultProvider(downloadFactory, options = {}) {
     downloadRetryDelayMs: 1,
     ...options.providerOptions
   });
-  const submit = () => provider.submit({ operation: 'generate', prompt: '一只猫', size: '1024x1024', n: 1 });
+  const submit = async () => provider.submit(await editJob('一只猫'));
   return { provider, submit, downloads };
 }
 
@@ -757,7 +753,7 @@ test('a reset on the api call itself is retried once before giving up', async ()
   const provider = createOpenAiCompatProvider({
     fetchImpl, baseUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'gpt-image-1', upstreamRetryDelayMs: 1
   });
-  const submitted = await provider.submit({ operation: 'generate', prompt: '一只猫', size: '1024x1024', n: 1 });
+  const submitted = await provider.submit(await editJob('一只猫'));
   assert.equal(calls, 2);
   assert.equal(submitted.resultUrls.length, 1);
 });
@@ -997,7 +993,7 @@ test('连接被拒时按退避多试几次，抖动过去就正常出图', async
     fetchImpl, baseUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'gpt-image-1',
     connectRetryDelayMs: 0
   });
-  const submitted = await provider.submit({ operation: 'generate', prompt: '一只猫', size: '1024*1024', n: 1 });
+  const submitted = await provider.submit(await editJob('一只猫'));
   assert.equal(calls, 3, '连不上要重试两次（共三次尝试）');
   assert.equal(provider.poll(submitted.taskId).status, 'SUCCEEDED', '抖动过去就该出图');
 });
@@ -1010,7 +1006,7 @@ test('一直连不上时说清是「连不上」而不是「地址写错」', as
     connectRetryDelayMs: 0
   });
   await assert.rejects(
-    () => provider.submit({ operation: 'generate', prompt: '一只猫', size: '1024*1024', n: 1 }),
+    async () => provider.submit(await editJob('一只猫')),
     (error) => {
       assert.equal(error.code, 'PROVIDER_NETWORK');
       assert.equal(error.connect, true, '要标出来这是连不上，上层据此给不同建议');

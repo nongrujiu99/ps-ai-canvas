@@ -1,6 +1,6 @@
 {
   "name": "studio-local-service",
-  "version": "0.1.0",
+  "version": "1.24.1",
   "private": true,
   "description": "Local image service for the Photoshop AI canvas plugin",
   "engines": {

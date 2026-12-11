@@ -389,4 +389,143 @@ async function previewPng(pngBytes, maxSide = PREVIEW_MAX_SIDE) {
     .toBuffer();
 }
 
-module.exports = { decodeCapture, inspectImage, prepareExpansion, buildExpandInput, previewPng };
+// ── 二进制遮罩编辑的素材准备 ──────────────────────────────────────────────
+//
+// 官方口径（gemini-nano-banana-3 的 BASE_IMAGE / MASK 编辑）：
+//   · 遮罩必须与底图**精确同尺寸**的无损 PNG，白=改、黑=留；
+//   · 全黑的遮罩直接 400；
+//   · 整块（底图）封顶 2K，约 4.2MP；小于约 512×512 不在支持范围内。
+// 这些条件在本地算清楚，付费请求才不会被一句 INVALID_ARGUMENT 打回来。
+//
+// 「512 下限」官方措辞是「roughly 512x512 ... up to about 4.2 MP」，不是硬报错，
+// 但低于它没有任何好处：模型看不清细节，回来还得放大。所以按下限处理。
+const MASK_MAX_PIXELS = 4194304;
+const MASK_MIN_SIDE = 512;
+// 上采样封顶：把 160px 的选区拉成 512 已经是 3.2 倍，再多只是糊。
+const MASK_MAX_UPSCALE = 4;
+
+// 任意灰度/alpha 遮罩 → 纯黑白 PNG。阈值取 128，与 inspectImage 判选区的口径一致，
+// 这样「面板认为选中的像素」和「发给模型的白区」永远是同一块。
+async function binaryMaskPng(maskBytes, width, height) {
+  const meta = await sharp(maskBytes).metadata();
+  if (meta.width !== width || meta.height !== height) {
+    throw problem('MASK_DIMENSIONS',
+      `选区遮罩尺寸与图像不一致（遮罩 ${meta.width}×${meta.height}，图像 ${width}×${height}）。`);
+  }
+  const { data } = await sharp(maskBytes).removeAlpha().greyscale().threshold(128)
+    .raw().toBuffer({ resolveWithObject: true });
+  let whitePixels = 0;
+  for (let i = 0; i < data.length; i++) if (data[i] > 127) whitePixels++;
+  if (!whitePixels) {
+    throw problem('MASK_EMPTY', '选区里没有可编辑像素（遮罩全黑）。请重新框选一块区域后再提交。');
+  }
+  const png = await sharp(data, { raw: { width, height, channels: 1 } }).png().toBuffer();
+  return { png, whitePixels };
+}
+
+// 把一段区间向两侧扩展到至少 need 长；撞到画布边界时把剩下的长度推给另一侧。
+function growSpan(start, end, limit, need) {
+  let s = Math.max(0, start);
+  let e = Math.min(limit, end);
+  if (e - s >= need) return [s, e];
+  const roomLeft = s;
+  const roomRight = limit - e;
+  const add = Math.min(need - (e - s), roomLeft + roomRight);
+  const takeLeft = Math.min(roomLeft, Math.floor(add / 2));
+  s -= takeLeft;
+  let rest = add - takeLeft;
+  const takeRight = Math.min(roomRight, rest);
+  e += takeRight;
+  rest -= takeRight;
+  if (rest > 0) s = Math.max(0, s - rest);
+  return [s, e];
+}
+
+// 取景规划：选区 + 上下文，压在官方上限之内。
+//
+// 为什么先长框、后采样：把 160px 拉成 512px 出来是糊的；多给一圈上下文让模型在同一
+// 分辨率上工作，细节密度反而更高。只有画布本身就小于 512 时（小图、局部截图）才被迫
+// 上采样，并封顶 MASK_MAX_UPSCALE 倍。
+function planMaskFrame(canvas, selection, options = {}) {
+  const marginRatio = Number.isFinite(options.marginRatio) ? options.marginRatio : 0.3;
+  const maxPixels = options.maxPixels || MASK_MAX_PIXELS;
+  const minSide = options.minSide || MASK_MIN_SIDE;
+  const maxUpscale = options.maxUpscale || MASK_MAX_UPSCALE;
+  const cw = Math.max(1, Math.round(canvas.width));
+  const ch = Math.max(1, Math.round(canvas.height));
+
+  const selLeft = Math.min(cw - 1, Math.max(0, Math.round(selection.left)));
+  const selTop = Math.min(ch - 1, Math.max(0, Math.round(selection.top)));
+  const selRight = Math.min(cw, Math.max(selLeft + 1, Math.round(selection.right)));
+  const selBottom = Math.min(ch, Math.max(selTop + 1, Math.round(selection.bottom)));
+  const marginX = Math.round((selRight - selLeft) * marginRatio);
+  const marginY = Math.round((selBottom - selTop) * marginRatio);
+
+  const [left, right] = growSpan(selLeft - marginX, selRight + marginX, cw, minSide);
+  const [top, bottom] = growSpan(selTop - marginY, selBottom + marginY, ch, minSide);
+  const region = { left, top, right, bottom };
+  const regionW = right - left;
+  const regionH = bottom - top;
+
+  let scale = 1;
+  const shortSide = Math.min(regionW, regionH);
+  if (shortSide < minSide) scale = Math.min(maxUpscale, minSide / shortSide);
+  if (regionW * regionH * scale * scale > maxPixels) {
+    scale = Math.min(scale, Math.sqrt(maxPixels / (regionW * regionH)));
+  }
+  const send = {
+    width: Math.max(1, Math.round(regionW * scale)),
+    height: Math.max(1, Math.round(regionH * scale))
+  };
+  return { region, send, scale };
+}
+
+// 把模型改完的那一块贴回原图：只改遮罩覆盖的像素，其余逐字节保留。
+//
+// 为什么不能整块贴回取景框：模型对遮罩边界有「软过渡」，取景框里那圈上下文会被
+// 轻微重画（实测 4 灰度级左右），用户看到的是一圈淡淡的方框印子。用遮罩当权重做
+// 羽化混合，接缝落在遮罩外面一两个像素之内，其他地方一个字节都不动。
+async function blendMaskRegion(originalPng, editedPng, maskPng, region, options = {}) {
+  const feather = Number.isFinite(options.feather) ? options.feather : 2;
+  const width = region.right - region.left;
+  const height = region.bottom - region.top;
+  if (width < 1 || height < 1) throw problem('INVALID_REGION', '编辑区域无效。');
+  const crop = { left: region.left, top: region.top, width, height };
+  const original = await sharp(originalPng).extract(crop).ensureAlpha().raw()
+    .toBuffer({ resolveWithObject: true });
+  const edited = await sharp(editedPng).resize(width, height, { fit: 'fill' }).ensureAlpha().raw()
+    .toBuffer({ resolveWithObject: true });
+  // 权重 = 膨胀一圈后羽化的遮罩：过渡带落在遮罩外侧一两像素，接缝不露白。
+  const { data: weight } = await sharp(maskPng).extract(crop).greyscale()
+    .blur(feather).threshold(20).blur(feather)
+    .raw().toBuffer({ resolveWithObject: true });
+
+  const channels = original.info.channels;
+  const out = Buffer.from(original.data);
+  const pixels = width * height;
+  for (let p = 0; p < pixels; p++) {
+    const w = weight[p];
+    if (!w) continue;
+    const i = p * channels;
+    const a = w / 255;
+    for (let c = 0; c < 3; c++) {
+      out[i + c] = Math.round(original.data[i + c] * (1 - a) + edited.data[i + c] * a);
+    }
+    // alpha 沿用原图：改的这块本来就在不透明区里，别把不透明改没了。
+  }
+  const patched = await sharp(out, { raw: { width, height, channels } }).png().toBuffer();
+  return sharp(originalPng).composite([{ input: patched, left: region.left, top: region.top }]).png().toBuffer();
+}
+
+module.exports = {
+  decodeCapture,
+  inspectImage,
+  prepareExpansion,
+  buildExpandInput,
+  previewPng,
+  binaryMaskPng,
+  planMaskFrame,
+  blendMaskRegion,
+  MASK_MAX_PIXELS,
+  MASK_MIN_SIDE
+};

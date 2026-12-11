@@ -305,3 +305,146 @@ test('resolveInner still prefers the layer bounds when both agree', () => {
   const inner = bridge().resolveInner(snapshot, { width: 2048, height: 2844 }, null);
   assert.deepEqual(JSON.parse(JSON.stringify(inner)), { left: 0, top: 0, right: 2042, bottom: 2560 });
 });
+
+// ── applyLayers：拆层一次成 N 个图层（T12）─────────────────────────────────
+// 这个函数最怕两件事：① 只铺了前几层就报错，留下半个图层栈；
+// ② 每层各记一条历史，用户要按 N 次撤销。所以它必须在一个 try 里做完，
+// 失败时把已经建的层删干净。这里用一个最小的 PS 假对象验这两条。
+function layersBridge(overrides) {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, '');
+  const opened = [];
+  const made = [];
+  // 每次 duplicate 时「来源文档是不是前台」。真实 PS 只认前台文档当来源，
+  // 这个数组就是给那条规则留证据。
+  const frontmost = [];
+  // 改名发生在哪一版前台 —— 真实 PS 要求「图层所属的文档」在前台才能改属性，
+  // 这里记下来当断言，而不是只靠「没报错」。
+  const namedWhile = [];
+  function makeDoc(id, width, height) {
+    const doc = {
+      id, width: { as: () => width }, height: { as: () => height },
+      mode: 'RGB', bitsPerChannel: 'EIGHT',
+      selection: { bounds: null },
+      activeLayer: { id: 10 + id, bounds: null, duplicate: null },
+      activeHistoryState: { id: 500 + id },
+      close() {
+        if (doc.closed) return;
+        doc.closed = true;
+        fakeApp.documents = fakeApp.documents.filter((d) => d !== doc);
+        // 关掉前台文档后 PS 会自己另挑一个激活，不挑就不对了。
+        if (fakeApp.activeDocument === doc) fakeApp.activeDocument = fakeApp.documents[0] || null;
+      }
+    };
+    doc.activeLayer.duplicate = (target) => {
+      // 真实 PS 的硬规则：跨文档复制图层时，**来源文档必须是最前面的文档**，
+      // 否则抛「您只能从最前面的文档复制图层。」。假对象一开始不模拟这条，
+      // 于是「先把 target 切回前台再 duplicate」这种写法在测试里全绿、真机必挂
+      // （2026-12-11 的分层就是这么炸的）。这里补上，让它成为可回归的断言。
+      if (fakeApp.activeDocument !== doc) throw new Error('您只能从最前面的文档复制图层。');
+      frontmost.push(doc.id);
+      const layer = {
+        id: 900 + made.length,
+        remove() { layer.removed = true; }
+      };
+      // 第二条真机规则（同一天第二次撞）：给图层改名要求「这层所在的文档」在前台。
+      // 上一版 `name` 是普通属性，写进去永远成功，于是 applyLayers 漏了
+      // 「duplicate 之后立刻切回 target」这一行，测试全绿、真机报
+      // 「请求的动作要求目标文档是最前面的文档。」并且一层都留不下。
+      Object.defineProperty(layer, 'name', {
+        get() { return layer._name || ''; },
+        set(value) {
+          if (fakeApp.activeDocument !== target) throw new Error('请求的动作要求目标文档是最前面的文档。');
+          layer._name = value;
+          namedWhile.push({ layerId: layer.id, frontmost: target.id });
+        }
+      });
+      made.push(layer);
+      target.layers.push(layer);
+      return layer;
+    };
+    return doc;
+  }
+  const target = makeDoc(1, 1024, 1024);
+  target.layers = [];
+  const fakeApp = {
+    documents: [target],
+    activeDocument: target,
+    open(file) {
+      const doc = makeDoc(Number(String(file).replace(/\D/g, '')) || 2, overrides && overrides.width ? overrides.width : 1024, 1024);
+      opened.push(doc);
+      fakeApp.activeDocument = doc;
+      return doc;
+    }
+  };
+  const context = vm.createContext({
+    app: fakeApp,
+    File: (p) => ({ exists: !(overrides && overrides.missing === p), fsName: p }),
+    ElementPlacement: { PLACEATBEGINNING: 'beginning' },
+    SaveOptions: { DONOTSAVECHANGES: 'no' }
+  });
+  vm.runInContext(source, context);
+  return { Studio: context.Studio, target, made, opened, fakeApp, frontmost, namedWhile };
+}
+
+test('applyLayers 把 N 张结果铺成 N 个带序号的图层', () => {
+  const { Studio, target, made } = layersBridge();
+  const started = { documentId: 1, width: 1024, height: 1024 };
+  const result = JSON.parse(Studio.applyLayers(['/tmp/l1.png', '/tmp/l2.png', '/tmp/l3.png'], started));
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.value.layers.length, 3);
+  assert.deepEqual(result.value.layers.map((l) => l.layerName), [
+    'AI 图像工坊 分层 1', 'AI 图像工坊 分层 2', 'AI 图像工坊 分层 3'
+  ]);
+  assert.equal(result.value.separate, true, '拆层和扩图一样必须单独成层，绝不并进原图层');
+  assert.equal(made.length, 3);
+  assert.equal(target.layers.length, 3, '三层都要真的落进目标文档');
+});
+
+// 真机 2026-12-11：`app.activeDocument = target;` 写在 duplicate 之前，PS 直接回
+// 「您只能从最前面的文档复制图层。」——一层都没铺上，面板只显示一句英文以外的报错。
+// 假对象里补了同一条规则，所以这条用例同时保证「不切前台」和「切了会红」。
+test('每一层都在来源文档仍是前台时复制，不预先切走 activeDocument', () => {
+  const { Studio, frontmost } = layersBridge();
+  const result = JSON.parse(Studio.applyLayers(['/tmp/l1.png', '/tmp/l2.png'], { documentId: 1, width: 1024, height: 1024 }));
+  assert.equal(result.ok, true, result.message);
+  assert.equal(frontmost.length, 2, '两次复制都该真的走到 duplicate');
+});
+
+// 真机 2026-12-11 第二次撞（第 657 行）：duplicate 之后没切回 target 就改名，
+// PS 回「请求的动作要求目标文档是最前面的文档。」；catch 里回退历史把刚铺的层一起
+// 清掉，用户看到的只有「应用后没有图层」。这条用例把「改名时前台是 target」钉死。
+test('每层改名都发生在 target 回到前台之后', () => {
+  const { Studio, namedWhile, target } = layersBridge();
+  const result = JSON.parse(Studio.applyLayers(['/tmp/l1.png', '/tmp/l2.png', '/tmp/l3.png'], { documentId: 1, width: 1024, height: 1024 }));
+  assert.equal(result.ok, true, result.message);
+  assert.equal(namedWhile.length, 3);
+  assert.deepEqual(namedWhile.map((n) => n.frontmost), [target.id, target.id, target.id]);
+});
+
+// 切了文档再点应用是另一个错误，不该和「改了画布大小」共用一句话：
+// 挤在一起时用户会去量画布，而真正的问题是「这不是那个文档」。
+test('结果属于另一个文档时，报错点名文档而不是尺寸', () => {
+  const { Studio } = layersBridge();
+  const result = JSON.parse(Studio.applyLayers(['/tmp/l1.png'], { documentId: 99, width: 1024, height: 1024 }));
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'STALE_DOCUMENT');
+  assert.match(result.message, /另一个文档/);
+});
+
+test('applyLayers 中途失败时把已建的层删干净，不留半个图层栈', () => {
+  const { Studio, made, target } = layersBridge({ missing: '/tmp/l2.png' });
+  const result = JSON.parse(Studio.applyLayers(['/tmp/l1.png', '/tmp/l2.png', '/tmp/l3.png'], { documentId: 1, width: 1024, height: 1024 }));
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'RESULT_MISSING');
+  assert.equal(made.filter((layer) => !layer.removed).length, 0, '已经建好的第一层必须被删掉');
+  assert.equal(target.layers.filter((layer) => !layer.removed).length, 0);
+});
+
+test('applyLayers 拒绝尺寸不一致的那一层，而不是把它拉伸铺满', () => {
+  const { Studio, made, target } = layersBridge({ width: 2048 });
+  const result = JSON.parse(Studio.applyLayers(['/tmp/l1.png'], { documentId: 1, width: 1024, height: 1024 }));
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'RESULT_SIZE');
+  assert.equal(made.length, 0);
+  assert.equal(target.layers.length, 0);
+});

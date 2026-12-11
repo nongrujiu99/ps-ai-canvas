@@ -21,9 +21,12 @@
 
 const { randomUUID } = require('node:crypto');
 const sharp = require('sharp');
-const { problem, DEFAULT_UPSCALE_PROMPT } = require('../contract');
+const { problem, DEFAULT_UPSCALE_PROMPT, DEFAULT_CUTOUT_PROMPT, decomposePrompt } = require('../contract');
 const { createTtlMap } = require('../ttl-map');
-const { decodeCapture, inspectImage, buildExpandInput } = require('../image-inspection');
+const {
+  decodeCapture, inspectImage, buildExpandInput,
+  binaryMaskPng, planMaskFrame, blendMaskRegion
+} = require('../image-inspection');
 const { composeExpand, expandStrips, saneBounds, detailEnergy } = require('../expand-compose');
 const { buildExpandPrompt } = require('../expand-prompt');
 const { aspectForCanvas, ratioValue } = require('./openai-compat');
@@ -32,13 +35,33 @@ const { aspectForCanvas, ratioValue } = require('./openai-compat');
 // 这条请求 maxOutputTokens=1，花费可以忽略；返回 200 就证明地址和 Key 都对。
 const PROBE_MODEL = 'gemini-3.5-flash-lite';
 
-// 内置生图模型清单。Express Mode 拿不到 /models，所以这份清单就是「可选模型」的唯一来源，
-// 面板也照它渲染下拉。用户填了清单外的名字时仍然原样发出去——渠道上新模型不需要等我们发版。
+// 内置生图模型清单。两条端点能看见的模型不一样，所以按 host 分开：
+//   generativelanguage（AI Studio Key）→ 有 NB3
+//   aiplatform（Vertex / OAuth）      → NB3 需要 locations/global + OAuth，先不列
+// 面板下拉用 IMAGE_MODELS（并集），provider 内部按 host 选自己的那套。
 //
 // 只收实测存在过的 ID。Nano Banana 是产品昵称不是模型 ID：nano banana =
 // gemini-2.5-flash-image、nano banana pro = gemini-3-pro-image、新一代 =
 // gemini-3.1-flash-image；而 gemini-nano-banana-2.1 这类写法一律 404 NOT_FOUND。
-const IMAGE_MODELS = ['gemini-3.1-flash-image', 'gemini-3-pro-image'];
+const GEMINI_NATIVE_MODELS = ['gemini-nano-banana-3', 'gemini-3.1-flash-image', 'gemini-3-pro-image'];
+const VERTEX_MODELS = ['gemini-3.1-flash-image', 'gemini-3-pro-image'];
+const IMAGE_MODELS = GEMINI_NATIVE_MODELS;
+
+// 模型能力表：**唯一真值**，provider 与（后续的）面板都读它。
+//
+// 为什么不能按「同一套参数发给所有模型」：NB3 传 seed/temperature 直接 400；
+// 反过来旧模型没有 task / mask 能力，传了同样 400。这些差异只能查表，不能猜。
+// 不认识的模型一律按保守档处理——宁可少一个能力，也别把一个必然失败的字段发出去。
+const MODEL_CAPS = {
+  'gemini-nano-banana-3': { mask: true, upscale: true, transparent: true, thinking: true, seed: false },
+  'gemini-3.1-flash-image': { mask: false, upscale: false, transparent: false, thinking: false, seed: true },
+  'gemini-3-pro-image': { mask: false, upscale: false, transparent: false, thinking: false, seed: true }
+};
+const DEFAULT_MODEL_CAPS = { mask: false, upscale: false, transparent: false, thinking: false, seed: true };
+
+function capsFor(model) {
+  return MODEL_CAPS[String(model || '').trim()] || DEFAULT_MODEL_CAPS;
+}
 
 // 重新生成一张图可能比「改一处」慢得多，4K 档尤其。默认给到 3 分钟，
 // 比 openai-compat 宽松，避免大画布在正常耗时内被判超时。
@@ -46,14 +69,36 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 180000;
 
 const DEFAULT_EDIT_PROMPT = '按提示词修改这张图，未提到的部分尽量保持原样。';
 
+// ── 整张被框住时的护栏 ─────────────────────────────────────────────────
+//
+// 遮罩全白 = 对模型说「整幅都要改」。提示词再空着，DEFAULT_EDIT_PROMPT 本身不带
+// 任何要求，模型就按「重画这张图」处理。真机 2026-12-11：用户在 800×800 上框满整张
+// 点溶图，拿回来的是一台被重画的阅读器（角度变了、旁边五个道具和窗影全没了），
+// 原话是「溶图完产品不见了」。那不是模型坏了，是我们收了一次「整图重绘」的钱，
+// 却没告诉用户这次做的就是整图重绘。
+// 门槛 0.9：留一圈桌面（>10% 画面）就仍按正常用法放行，不打扰。
+const WHOLE_SELECTION_RATIO = 0.9;
+const WHOLE_SELECTION_MESSAGE = '选区几乎覆盖整张画面，这次等于整图重绘（产品与道具会被重画）。'
+  + '要全幅重画，请切到编辑模式勾「整张画面重绘」；只改光影，请只框产品加一圈桌面。';
+
+function rejectWholeCanvas(ratio) {
+  if (ratio >= WHOLE_SELECTION_RATIO) throw problem('WHOLE_CANVAS_SELECTION', WHOLE_SELECTION_MESSAGE);
+}
+
 // 放大要出的是整张 4K 图，比「改一处」慢一档：实测 1448×1086 → 4800×3584 用了 29 秒，
 // 大画布偶发一两分钟。默认的 180 秒正好卡在边界上，这里单独放宽。
 const UPSCALE_TIMEOUT_MS = 300000;
 
 // 只认 Vertex 的域名。这条判断存在的意义是防止把普通中转站误判成 Vertex：
 // 「地址里没有 /projects/」单独看太宽，几乎每家 /v1 都满足。
+// Gemini API（AI Studio 的 generativelanguage）与 Vertex 共用一套请求体，
+// 但**路径不同**，混用会得到 404：
+//   native: /v1beta/models/{id}:generateContent
+//   vertex: /v1/publishers/google/models/{id}:generateContent
+// 2026-12-11 真机实测：NB3 只在前者工作。
+const GEMINI_NATIVE_HOST = /(^|\.)generativelanguage\.googleapis\.com$/i;
 const VERTEX_HOST = /(^|\.)aiplatform\.googleapis\.com$/i;
-const GENERATELANGUAGE_HOST = /(^|\.)generativelanguage\.googleapis\.com$/i;
+const GENERATELANGUAGE_HOST = GEMINI_NATIVE_HOST;
 
 function trimTrailingSlash(value) {
   return String(value || '').trim().replace(/\/+$/, '');
@@ -78,8 +123,15 @@ function isVertexBaseUrl(baseUrl) {
   return false;
 }
 
-// Express Mode 的 Key 前缀固定是 AQ.。这个判断还可以用于「提示用户别把
-// 普通 API Key 填进来」——两种 Key 的权限边界完全不同。
+// 地址是 Google 的 generativelanguage：走 /models/{id}，且版本号是 /v1beta。
+function isGeminiNativeBaseUrl(baseUrl) {
+  const url = parseUrl(baseUrl);
+  return Boolean(url) && GEMINI_NATIVE_HOST.test(url.hostname);
+}
+
+// Express Mode 的 Key 前缀固定是 AQ.。这个判断只用于「提示用户别把普通 API Key 填进来」
+// 之类的话术，**不再用来决定路由**——2026-12-11 实测 AQ. 同样能打 generativelanguage，
+// 前缀不是协议标志，端点才是。
 function isVertexApiKey(apiKey) {
   return /^AQ\./i.test(String(apiKey || '').trim());
 }
@@ -112,8 +164,10 @@ function isVertexChannel(channel) {
 
 // Express Mode 的判定单独留一个：面板文案、以及以后要区分「有没有项目路径」
 // 的时候用得上，不该和「是不是 Vertex」混成一个布尔。
+// generativelanguage 这条 native 端点不是 Express（它有完整的 /models 版本号路径）。
 function isVertexExpress(channel) {
   if (!isVertexChannel(channel)) return false;
+  if (isGeminiNativeBaseUrl(channel.baseUrl)) return false;
   const baseUrl = String(channel.baseUrl || '');
   return isVertexApiKey(channel.apiKey) || !/\/projects\/[^/]+\/locations\/[^/]+/i.test(baseUrl);
 }
@@ -126,13 +180,15 @@ function isVertexExpress(channel) {
 // 前两种补 /v1，第三种原样保留（它自己已经带版本与范围），第四种先把模型段剥掉。
 function vertexRoot(baseUrl) {
   const url = parseUrl(baseUrl);
-  if (!url) throw problem('INVALID_ENDPOINT', '接口地址无效，需要形如 https://aiplatform.googleapis.com/v1 的地址。');
+  if (!url) throw problem('INVALID_ENDPOINT', '接口地址无效，需要形如 https://generativelanguage.googleapis.com/v1beta 或 https://aiplatform.googleapis.com/v1 的地址。');
   if (!/^https?:$/.test(url.protocol)) throw problem('INVALID_ENDPOINT', '接口地址必须是 http 或 https。');
   let path = url.pathname.replace(/\/+$/, '');
   // 用户如果把完整 endpoint 粘进来，剥掉 /publishers/google/models/{model}:xxx 这一截。
   path = path.replace(/\/publishers\/google\/models\/[^/]+(?::[A-Za-z]+)?$/i, '');
+  // native 的版本段是 v1beta，Vertex 是 v1；补错版本会 404，不是 401，很难一眼看出。
+  const fallbackVersion = GEMINI_NATIVE_HOST.test(url.hostname) ? '/v1beta' : '/v1';
   if (!/\/projects\/[^/]+\/locations\/[^/]+/i.test(path) && !/\/v\d+[a-z0-9]*$/i.test(path)) {
-    path += '/v1';
+    path += fallbackVersion;
   }
   return url.origin + path;
 }
@@ -143,7 +199,10 @@ function vertexGenerateUrl(baseUrl, model, { stream = false } = {}) {
   if (!id) throw problem('INVALID_CHANNEL', '请先选择模型。');
   const root = vertexRoot(baseUrl);
   const suffix = stream ? ':streamGenerateContent?alt=sse' : ':generateContent';
-  return root + '/publishers/google/models/' + encodeURIComponent(id) + suffix;
+  // native 没有 publishers 这一层；拼错了 Google 会回 404 而不是 401，
+  // 用户会以为是模型名或版本号写错。
+  const path = isGeminiNativeBaseUrl(baseUrl) ? '/models/' : '/publishers/google/models/';
+  return root + path + encodeURIComponent(id) + suffix;
 }
 
 function stripDataUrl(value) {
@@ -186,7 +245,7 @@ function classifyNetError(error, timedOut) {
 
 function connectHint(code) {
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
-    return '本机 DNS 解析不了 aiplatform.googleapis.com。这个服务不会自动走系统代理：开 TUN/全局模式，或用 --use-env-proxy 启动。';
+    return '本机 DNS 解析不了 Google 的接口域名。这个服务不会自动走系统代理：开 TUN/全局模式，或用 --use-env-proxy 启动。';
   }
   if (code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'UND_ERR_ABORTED') {
     return '连 Google 超过 10 秒没握上手。代理端口通了但出口不通是最常见的原因——换节点，或开 TUN/全局模式。';
@@ -250,39 +309,51 @@ function planPaddedCanvas(canvas) {
   };
 }
 
-function parseRequestedSize(size) {
-  const match = /^(\d+)\s*[*x×]\s*(\d+)$/i.exec(String(size || '').trim());
-  if (!match) return null;
-  const width = Number(match[1]);
-  const height = Number(match[2]);
-  return width > 0 && height > 0 ? { width, height } : null;
-}
-
 function createVertexProvider({
   fetchImpl = fetch,
   baseUrl,
   apiKey,
-  model = IMAGE_MODELS[0],
+  model,
   imageSize,
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS
 } = {}) {
   if (!isVertexBaseUrl(baseUrl)) {
-    throw problem('INVALID_ENDPOINT', '这个地址不是 Vertex AI 的接口：需要 https://aiplatform.googleapis.com/v1。');
+    throw problem('INVALID_ENDPOINT', '这个地址不是 Google 的直连接口：需要 https://generativelanguage.googleapis.com/v1beta 或 https://aiplatform.googleapis.com/v1。');
   }
-  if (!apiKey) throw problem('CHANNEL_NOT_CONFIGURED', '还没填 Vertex 的 API Key。');
-  // 先拦「地址是 Vertex、Key 是别家的」：否则要等一次网络往返，再把 Google 的
+  if (!apiKey) throw problem('CHANNEL_NOT_CONFIGURED', '还没填 API Key。');
+  // 先拦「地址是 Google、Key 是别家的」：否则要等一次网络往返，再把 Google 的
   // 英文 401 转述给用户，而真正该做的是改 Key 或改地址。放在发请求前，省时间也省心。
   if (isForeignKey(apiKey)) {
     throw problem('VERTEX_KEY_FORMAT',
-      '服务地址是 Vertex AI，但 Key 看起来不是 Google 的（Vertex Express Mode 的 Key 以 AQ. 开头，'
-      + '中转站的 Key 通常是 sk- 开头）。请到 Google Cloud 的 Vertex AI Studio 生成 Key 后重填；'
+      '服务地址是 Google 的直连接口，但 Key 看起来不是 Google 的（AI Studio 生成的 Key 以 AQ. 或 AIza 开头，'
+      + '中转站的 Key 通常是 sk- 开头）。请到 AI Studio 的 API keys 页面生成 Key 后重填；'
       + '如果你实际用的是中转站，请把服务地址改成该中转站地址（以 /v1 结尾）。');
   }
 
+  // 默认模型按端点选：NB3 只在 generativelanguage 上有，Vertex 侧的老用户
+  // 不能因为清单更新就被换成一个他们没有权限的模型。
+  const native = isGeminiNativeBaseUrl(baseUrl);
+  const catalog = native ? GEMINI_NATIVE_MODELS : VERTEX_MODELS;
+  model = String(model || catalog[0]).trim();
+  const caps = capsFor(model);
+
   const root = vertexRoot(baseUrl);
+  // 报错时用真实域名：native 与 Vertex 的地址填法不同，笼统说「连不上」会让人改错项。
+  const hostName = (() => { try { return new URL(root).hostname; } catch { return 'Google 的接口'; } })();
   // 结果按 taskId 暂存：generateContent 是同步接口，提交那一刻图就已经回来了，
   // 没必要为了「提交—轮询—下载」的老流程再等一轮。
   const pending = createTtlMap();
+
+  // 质量档 → thinkingConfig。**只有能力表说支持的模型才发**：
+  // 旧模型收到 thinkingLevel 会直接 INVALID_ARGUMENT（真机：LOW 这种拼错的值都报
+  // "Thinking level LOW is not supported for this model"），别让它毁掉一次付费请求。
+  // 取值必须是 MINIMAL / MEDIUM / HIGH——LOW / HIGH 的大小写写法在 NB3 上被拒过。
+  const THINKING_LEVELS = { minimal: 'MINIMAL', medium: 'MEDIUM', high: 'HIGH' };
+  function thinkingOf(quality) {
+    if (!caps.thinking) return null;
+    const level = THINKING_LEVELS[String(quality || '').trim().toLowerCase()];
+    return level ? { thinkingConfig: { thinkingLevel: level } } : null;
+  }
 
   async function call(modelId, body, timeoutMs = requestTimeoutMs) {
     const url = vertexGenerateUrl(root, modelId);
@@ -324,7 +395,7 @@ function createVertexProvider({
           continue;
         }
         if (kind === 'connect') {
-          throw problem('VERTEX_UNREACHABLE', `连不上 aiplatform.googleapis.com${code ? '（' + code + '）' : ''}：${connectHint(code)}`);
+          throw problem('VERTEX_UNREACHABLE', `连不上 ${hostName}${code ? '（' + code + '）' : ''}：${connectHint(code)}`);
         }
         throw problem('VERTEX_UNREACHABLE', `连接被中断${code ? '（' + code + '）' : ''}：出口线路抖了一下，已经自动重试 ${attempt} 次仍没成功，过一会儿再点一次通常就好。`);
       }
@@ -344,7 +415,7 @@ function createVertexProvider({
     } catch (error) {
       clearTimeout(bodyTimerId);
       if (bodyTimedOut || timedOut) {
-        throw problem('VERTEX_TIMEOUT', `已经连上 aiplatform.googleapis.com 并拿到响应头（HTTP ${response.status}），但 ${Math.round(timeoutMs / 1000)} 秒内读不到结果。通常是代理转发响应体卡住：把代理换成 TUN / 系统代理模式再试。`);
+        throw problem('VERTEX_TIMEOUT', `已经连上 ${hostName} 并拿到响应头（HTTP ${response.status}），但 ${Math.round(timeoutMs / 1000)} 秒内读不到结果。通常是代理转发响应体卡住：把代理换成 TUN / 系统代理模式再试。`);
       }
       throw problem('VERTEX_UNREACHABLE', `读取 Vertex 的响应时中断（HTTP ${response.status}）。`);
     }
@@ -354,18 +425,18 @@ function createVertexProvider({
     const detail = upstreamDetail(payload);
 
     if (response.status === 401 || response.status === 403) {
-      throw problem('VERTEX_AUTH_FAILED', `Vertex 拒绝了这把 Key（HTTP ${response.status}）${detail ? '：' + detail : '。'}Express Mode 的 AQ. Key 只能通过 x-goog-api-key 传，确认没填成别家的 Key。`);
+      throw problem('VERTEX_AUTH_FAILED', `${hostName} 拒绝了这把 Key（HTTP ${response.status}）${detail ? '：' + detail : '。'}Key 只能通过 x-goog-api-key 传，确认没填成别家的，也没把它当成 OAuth 令牌用。`);
     }
     if (response.status === 404) {
-      throw problem('VERTEX_MODEL_MISSING', `Vertex 上找不到模型「${modelId}」（HTTP 404）${detail ? '：' + detail : '。'}检查模型名，或地址是否少了 /v1。`);
+      throw problem('VERTEX_MODEL_MISSING', `${hostName} 上找不到模型「${modelId}」（HTTP 404）${detail ? '：' + detail : '。'}检查模型名，并确认地址用的是 /v1beta（generativelanguage）还是 /v1（aiplatform）。`);
     }
     if (response.status === 429) {
-      throw problem('VERTEX_RATE_LIMITED', `Vertex 限流或配额用尽（HTTP 429）${detail ? '：' + detail : '。'}稍等一会儿再试，或换一个模型。`);
+      throw problem('VERTEX_RATE_LIMITED', `接口限流或配额用尽（HTTP 429）${detail ? '：' + detail : '。'}稍等一会儿再试，或换一个模型。`);
     }
     if (!response.ok || (payload && payload.error)) {
-      throw problem('VERTEX_REQUEST_FAILED', `Vertex 返回 HTTP ${response.status}${detail ? '：' + detail : '。'}`);
+      throw problem('VERTEX_REQUEST_FAILED', `${hostName} 返回 HTTP ${response.status}${detail ? '：' + detail : '。'}`);
     }
-    if (!payload) throw problem('VERTEX_RESPONSE', 'Vertex 返回了无法识别的响应。');
+    if (!payload) throw problem('VERTEX_RESPONSE', '接口返回了无法识别的响应。');
 
     // 请求的模型名和响应里报的版本不一致，是「被顶替」的唯一可见线索。
     // 官方 Vertex 一般不会发生，但反代/中转会，留一行日志比事后猜便宜。
@@ -382,7 +453,10 @@ function createVertexProvider({
     const candidate = Array.isArray(payload && payload.candidates) ? payload.candidates[0] : null;
     const parts = (candidate && candidate.content && candidate.content.parts) || [];
     for (const part of parts) {
-      const inline = part && (part.inlineData || part.inline_data);
+      // 开了 thinking 的模型会把思考过程也放在 parts 里（part.thought = true）。
+      // 里面偶尔也带 inlineData，那是「思考草图」，不是结果——取错就等于把草稿交给用户。
+      if (!part || part.thought === true) continue;
+      const inline = part.inlineData || part.inline_data;
       if (inline && typeof inline.data === 'string' && inline.data) {
         return Buffer.from(stripDataUrl(inline.data), 'base64');
       }
@@ -396,47 +470,18 @@ function createVertexProvider({
       + (said ? '：' + trimDetail(said) : '。') + '');
   }
 
-  async function submitGenerate(job) {
-    const requested = parseRequestedSize(job.size) || { width: 1024, height: 1024 };
-    const picked = aspectForCanvas(requested);
-    // 种子在这张模型上是真生效的（实测：同种子两次出图逐像素完全相同，差 0.00；
-    // 换种子差 28.9）。所以「留空」不能真的不传——那叫「这次用了什么种子没人知道」，
-    // 出了满意的一张也没法复现。留空时这里自己摇一个，随结果一起回面板。
-    const seed = Number.isInteger(job.seed) ? job.seed : Math.floor(Math.random() * 2147483647);
-    // 档位只由请求尺寸推（面板上的 4096×… 就是 4K 档），渠道配置里的 imageSize 是全局覆盖。
-    const tier = imageSize || sizeTierFor(requested.width, requested.height);
-    const body = {
-      contents: [{ role: 'user', parts: [{ text: String(job.prompt || '').trim() || '生成一张图片。' }] }],
-      generationConfig: {
-        responseModalities: ['IMAGE'],
-        imageConfig: {
-          aspectRatio: picked.ratio,
-          imageSize: tier
-        },
-        seed
-      }
-    };
-    // 4K 的出图量是 2K 的四倍：默认 180 秒对 2K 很宽松，对 4K 方图则卡在边界上。
-    // 生成没有底图可复用，等得比放大还久，所以直接沿用放大那条更宽的时限。
-    const payload = await call(model, body, tier === '4K' ? UPSCALE_TIMEOUT_MS : requestTimeoutMs);
-    const taskId = 'vertex-' + randomUUID();
-    // 记住请求尺寸：imageConfig.imageSize 只是个档位（1K/2K/4K），模型按档位给图，
-    // 2K 的 16:9 实测回来是 2752×1536，而不是请求的 2048×1152。下载时统一缩到
-    // 面板上写的那个尺寸，「选什么得什么」——否则面板的「输出尺寸」就是一句谎话，
-    // 用户拿到的图比选项大一倍，贴进画布还得自己缩。
-    pending.set(taskId, { source: extractImage(payload), composite: null, target: requested });
-    // generateContent 一次只回一个候选（传 candidateCount 直接 400）。面板的 2~4 张
-    // 在这里没法兑现，就明说一句，别让人以为多花了钱、只是没显示出来。
-    const notice = Number(job.n) > 1
-      ? '这个通道一次只出一张，已按 1 张生成（候选数量 2~4 只有 OpenAI 兼容的中转站支持）。'
-      : '';
-    return { taskId, size: `${requested.width}*${requested.height}`, notice, seed,
-      cost: { channel: 'openai', label: 'gemini', model, imageCount: 1 } };
-  }
+  // 文生图（submitGenerate）随 generate 操作在 2026-12-11 下线，一并删除。
+  // 它原本是这里唯一带 seed 与 target 尺寸的路径；现在每个操作都有底图，
+  // 结果尺寸由画布决定，不再需要「按请求尺寸缩回去」。
 
   // tierOverride：放大要的档位来自用户选择（2K/4K），不能按输入尺寸推——
   // 按输入推的话「放大」永远只会拿到和原图同档的输出，等于没放大。
-  function buildBody(inputBytes, prompt, padded, tierOverride) {
+  // quality 只有面板的编辑/溶图会带：它决定思考量，直接换速度与准确度。
+  function buildBody(inputBytes, prompt, padded, tierOverride, quality, options) {
+    const thinking = thinkingOf(quality);
+    // 只有抠图会传 background：它要的是「主体保留、背景透明」，输出必须是带 alpha 的 PNG。
+    // 其余操作不传——传了模型会把整张图改成透明底，编辑结果贴回就成了一个洞。
+    const background = options && options.background ? { background: options.background } : {};
     return {
       contents: [{
         role: 'user',
@@ -447,11 +492,94 @@ function createVertexProvider({
       }],
       generationConfig: {
         responseModalities: ['IMAGE'],
+        ...(thinking || {}),
         imageConfig: {
           aspectRatio: padded.ratio,
-          imageSize: tierOverride || imageSize || sizeTierFor(padded.width, padded.height)
+          imageSize: tierOverride || imageSize || sizeTierFor(padded.width, padded.height),
+          ...background
         }
       }
+    };
+  }
+
+  // 二进制遮罩编辑的请求体（官方口径，2026-12-11 真机验过）：
+  //   · 两段 inlineData，分别打 imageMetadata.referenceType = BASE_IMAGE / MASK；
+  //   · **不传 imageConfig**：输出尺寸永远等于 BASE_IMAGE，传档位被忽略，传 4K/8K 反而 400；
+  //   · **不传 seed**：NB3 收到 seed 直接 INVALID_ARGUMENT。
+  function buildMaskBody(baseBytes, maskBytes, prompt, quality) {
+    const thinking = thinkingOf(quality);
+    return {
+      contents: [{
+        role: 'user',
+        parts: [
+          { inlineData: { mimeType: 'image/png', data: baseBytes.toString('base64') },
+            imageMetadata: { referenceType: 'BASE_IMAGE' } },
+          { inlineData: { mimeType: 'image/png', data: maskBytes.toString('base64') },
+            imageMetadata: { referenceType: 'MASK' } },
+          { text: prompt }
+        ]
+      }],
+      generationConfig: { responseModalities: ['TEXT', 'IMAGE'], ...(thinking || {}) }
+    };
+  }
+
+  // ── 选区编辑：二进制遮罩（NB3）────────────────────────────────────────
+  //
+  // 送的是「选区 + 上下文」那一块，但用遮罩明确告诉模型「只改白区、黑区保留」，
+  // 回来再按遮罩羽化混合。与旧的「整块重画再矩形贴回」相比，差别就在那圈上下文：
+  // 旧做法它会被轻微重画（实测 4 灰度级），照片上能看到一圈方框印子。
+  async function submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, quality) {
+    if (!maskBytes) throw problem('MASK_REQUIRED', '选区编辑需要选区遮罩，这次没有收到。');
+    // 先二值化（顺带校验尺寸）：白=改、黑=留，全黑在这里就被拒，不花冤枉钱。
+    const binary = await binaryMaskPng(maskBytes, canvas.width, canvas.height);
+    // 全白遮罩不花这次钱：它在语义上已经不是「改选区」，是「重画整张」。
+    rejectWholeCanvas(binary.whitePixels / (canvas.width * canvas.height));
+    const frame = planMaskFrame(canvas, info.selectionBounds || info.opaqueBounds);
+    const region = frame.region;
+    const width = region.right - region.left;
+    const height = region.bottom - region.top;
+    const crop = { left: region.left, top: region.top, width, height };
+
+    let baseRegion = await sharp(pngBytes).extract(crop).png().toBuffer();
+    // 官方要求底图完全不透明。画布里有透明区（扩图之后很常见）时用边缘外推补满：
+    // 只影响「模型看到什么」，结果按遮罩贴回，补出来的像素不会落到成品上。
+    if (info.transparentBounds) {
+      const photo = {
+        left: Math.max(0, info.opaqueBounds.left - region.left),
+        top: Math.max(0, info.opaqueBounds.top - region.top),
+        right: Math.min(width, info.opaqueBounds.right - region.left),
+        bottom: Math.min(height, info.opaqueBounds.bottom - region.top)
+      };
+      if (photo.right > photo.left && photo.bottom > photo.top) {
+        baseRegion = await buildExpandInput(baseRegion, { width, height }, photo);
+      }
+    }
+
+    let maskRegion = await sharp(binary.png).extract(crop).png().toBuffer();
+    if (frame.scale !== 1) {
+      const sw = frame.send.width;
+      const sh = frame.send.height;
+      baseRegion = await sharp(baseRegion).resize(sw, sh, { fit: 'fill' }).png().toBuffer();
+      // 缩放遮罩只能用最近邻，插值出来的灰边会被模型当成半透明选区。
+      maskRegion = await sharp(maskRegion).resize(sw, sh, { fit: 'fill', kernel: 'nearest' })
+        .greyscale().threshold(128).png().toBuffer();
+    }
+
+    const payload = await call(model, buildMaskBody(baseRegion, maskRegion, prompt, quality));
+    const edited = await sharp(extractImage(payload)).resize(width, height, { fit: 'fill' }).png().toBuffer();
+    const patched = await blendMaskRegion(pngBytes, edited, binary.png, region);
+
+    const taskId = 'vertex-' + randomUUID();
+    pending.set(taskId, { source: patched, composite: null });
+    process.stderr.write('[vertex] 遮罩编辑 画布 ' + canvas.width + 'x' + canvas.height
+      + ' 取景 ' + width + 'x' + height + (frame.scale === 1 ? '' : '（缩放到 ' + frame.send.width + 'x' + frame.send.height + '）')
+      + '，遮罩外逐像素保留\n');
+    return {
+      taskId,
+      size: canvas.width + '*' + canvas.height,
+      notice: frame.scale === 1 ? '' : '选区和画布偏大，本次把取景缩到 2K 内处理，选区细节会有轻微软化。',
+      // 遮罩编辑不传 imageConfig，输出就是底图尺寸，所以档位由画布本身决定。
+      cost: { channel: 'openai', label: 'gemini', model, imageCount: 1, tier: sizeTierFor(canvas.width, canvas.height) }
     };
   }
 
@@ -460,7 +588,7 @@ function createVertexProvider({
   // region 是画布坐标下要改的那块；photo 是原照片在 region 里的位置（扩图时照片只占
   // region 的一部分，剩下的就是新增区）。整个 region 会先补到标准比例再送模型，
   // 回来重采样 + 裁边，得到的就是 region 大小的成品，几何一次都没有被拉伸。
-  async function renderRegion(pngBytes, region, photo, prompt) {
+  async function renderRegion(pngBytes, region, photo, prompt, quality, options) {
     const regionW = region.right - region.left;
     const regionH = region.bottom - region.top;
     const padded = planPaddedCanvas({ width: regionW, height: regionH });
@@ -487,7 +615,7 @@ function createVertexProvider({
     }
     const inputBytes = await buildExpandInput(crop, { width: padded.width, height: padded.height }, inner);
 
-    const payload = await call(model, buildBody(inputBytes, prompt, padded));
+    const payload = await call(model, buildBody(inputBytes, prompt, padded, undefined, quality, options));
     const raw = extractImage(payload);
     let out = await sharp(raw).resize(padded.width, padded.height, { fit: 'fill' }).png().toBuffer();
     if (padded.width !== regionW || padded.height !== regionH) {
@@ -496,6 +624,62 @@ function createVertexProvider({
         .png().toBuffer();
     }
     return { bytes: out, region, padded };
+  }
+
+  // ── 直通放大（NB3 的 task=UPSCALE）────────────────────────────────────
+  //
+  // 和「靠提示词重绘」的根本差别：这一步不生成新内容，只补细节，所以构图、文字、
+  // LOGO 都不会变。代价是三件不能做的事——不拼提示词（任何非空文本都会被 400 拒掉）、
+  // 不补画布（模型保持输入比例）、不传 aspectRatio（同属被拒字段）。
+  async function submitDirectUpscale(pngBytes, canvas, tier) {
+    const body = {
+      contents: [{
+        role: 'user',
+        parts: [{ inlineData: { mimeType: 'image/png', data: pngBytes.toString('base64') } }]
+      }],
+      generationConfig: {
+        responseModalities: ['IMAGE'],
+        imageConfig: { task: 'UPSCALE', imageSize: tier }
+      }
+    };
+    const payload = await call(model, body, UPSCALE_TIMEOUT_MS);
+    let out = await sharp(extractImage(payload)).png().toBuffer();
+    let got = await sharp(out).metadata();
+
+    // 档位是「约」：输入 4:3、请求 2K，实测回来 2048×1536 或 2048×1600 都可能。
+    // 比例跑偏时按长边裁回原比例——裁掉的是模型多画的那一条，不是把画面压扁。
+    const want = canvas.width / canvas.height;
+    const have = got.width / got.height;
+    if (Math.abs(have - want) / want > 0.005) {
+      const targetH = Math.round(got.width / want);
+      const targetW = Math.round(got.height * want);
+      const crop = targetH <= got.height
+        ? { left: 0, top: Math.floor((got.height - targetH) / 2), width: got.width, height: targetH }
+        : { left: Math.floor((got.width - targetW) / 2), top: 0, width: targetW, height: got.height };
+      out = await sharp(out).extract(crop).png().toBuffer();
+      got = await sharp(out).metadata();
+      process.stderr.write('[vertex] 放大 比例校正 ' + have.toFixed(3) + ' → ' + (got.width / got.height).toFixed(3) + '\n');
+    }
+
+    const taskId = 'vertex-' + randomUUID();
+    // 不带 target：放大要的正是模型原样给的那个尺寸，download 不能再缩回画布。
+    pending.set(taskId, { source: out, composite: null });
+    const tierSide = tier === '2K' ? 2048 : 4096;
+    const side = Math.max(canvas.width, canvas.height);
+    // 原图已经达到档位时，UPSCALE 反而会把图缩小（官方：4K 输入 + 2K 档 = 缩到 2K）。
+    // 不说清楚，用户会以为「点了放大怎么变小了」。
+    const notice = side >= tierSide
+      ? `原图长边已经 ${side}px，达到 ${tier} 档，这一档不会再放大；要更大的图请选更高档。`
+      : `已按 ${tier} 档直通放大：构图、文字与 LOGO 保持不变，只补细节纹理。`;
+    process.stderr.write('[vertex] 放大(直通) ' + canvas.width + 'x' + canvas.height
+      + ' → ' + got.width + 'x' + got.height + '（' + tier + '）\n');
+    return {
+      taskId,
+      size: canvas.width + '*' + canvas.height,
+      notice,
+      // 用户选的那一档就是这次真正请求的档位（task=UPSCALE + imageSize=tier）。
+      cost: { channel: 'openai', label: 'gemini', model, imageCount: 1, tier }
+    };
   }
 
   // 放大与另外四件事的根本差别：结果**不回到画布尺寸**。
@@ -508,6 +692,7 @@ function createVertexProvider({
     const meta = await sharp(pngBytes).metadata();
     const canvas = { width: meta.width, height: meta.height };
     const tier = job.tier === '2K' ? '2K' : '4K';
+    if (caps.upscale) return submitDirectUpscale(pngBytes, canvas, tier);
 
     // 画布比例不在标准档里时先补边、出图后裁回，避免模型把画面拉伸/裁切。
     // 补出来的边用边缘外推填充（buildExpandInput），模型看到的是连续画面而不是黑框。
@@ -560,7 +745,8 @@ function createVertexProvider({
       taskId,
       size: canvas.width + '*' + canvas.height,
       notice: '本次为 AI 重绘放大：构图与主体保持，纹理、小字、LOGO 可能与原图不同。',
-      cost: { channel: 'openai', label: 'gemini', model, imageCount: 1 }
+      // 旧模型这条路把 tier 当 tierOverride 传给 buildBody，出图也按这一档。
+      cost: { channel: 'openai', label: 'gemini', model, imageCount: 1, tier }
     };
   }
 
@@ -599,6 +785,75 @@ function createVertexProvider({
       process.stderr.write('[vertex] 扩图细节检测跳过：' + ((err && err.message) || err) + '\n');
       return null;
     }
+  }
+
+  // ── 抠图：整张图重出一版透明底的（Wave 2）──────────────────────────────
+  //
+  // 和遮罩编辑不是一条路：遮罩是「只改这块，其余逐字节保留」，抠图是「整张图
+  // 重新画一版、背景透明」。所以它不传 mask，也不需要选区。
+  // 2026-12-11 真机验过 background=TRANSPARENT：返回真 alpha PNG（透明像素 95.8%）。
+  async function submitCutout(job) {
+    if (!caps.transparent) {
+      throw problem('UNSUPPORTED_OPERATION',
+        '抠图需要支持透明底的模型（Nano Banana 3）。当前模型做不到透明背景，换模型后重试。');
+    }
+    const { pngBytes } = await decodeCapture(job.image, job.mask);
+    const info = await inspectImage(pngBytes);
+    const canvas = { width: info.width, height: info.height };
+    const prompt = String(job.prompt || '').trim() || DEFAULT_CUTOUT_PROMPT;
+    const view = { left: 0, top: 0, right: canvas.width, bottom: canvas.height };
+    const rendered = await renderRegion(pngBytes, view, view, prompt, undefined, { background: 'TRANSPARENT' });
+
+    const taskId = 'vertex-' + randomUUID();
+    pending.set(taskId, { source: rendered.bytes, composite: null });
+    process.stderr.write('[vertex] 抠图 画布 ' + canvas.width + 'x' + canvas.height
+      + ' 补到 ' + rendered.padded.width + 'x' + rendered.padded.height + '，背景透明\n');
+    return {
+      taskId,
+      size: canvas.width + '*' + canvas.height,
+      // 抠图结果的用途就是「单独成层」，这一点得说清楚，否则用户会以为原图被替换了。
+      notice: '抠图结果是透明底图层，已单独成层，原图层保持不动。',
+      cost: { channel: 'openai', label: 'gemini', model, imageCount: 1,
+        tier: imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height) }
+    };
+  }
+
+  // ── 拆层：按层数出 N 张透明底图（Wave 2）─────────────────────────────────
+  //
+  // 一次任务 = N 次 generateContent（候选是「同一层的多个变体」，不是不同层，
+  // 所以 candidateCount 帮不上忙）。串行发：并发会让同一账号瞬时限流，
+  // 而且后一层要看前一层的内容时也没有并发可言。
+  // 代价是耗时与费用都乘 N——契约层与面板都必须提前说清（按张计费）。
+  async function submitDecompose(job) {
+    if (!caps.transparent) {
+      throw problem('UNSUPPORTED_OPERATION',
+        '拆层需要支持透明底的模型（Nano Banana 3）。当前模型做不到透明背景，换模型后重试。');
+    }
+    const { pngBytes } = await decodeCapture(job.image, job.mask);
+    const info = await inspectImage(pngBytes);
+    const canvas = { width: info.width, height: info.height };
+    const total = Math.min(6, Math.max(3, Number(job.layers) || 4));
+    const view = { left: 0, top: 0, right: canvas.width, bottom: canvas.height };
+    const sources = [];
+    let tier = '';
+    for (let index = 0; index < total; index++) {
+      const prompt = decomposePrompt(index, total, job.prompt);
+      const rendered = await renderRegion(pngBytes, view, view, prompt, undefined, { background: 'TRANSPARENT' });
+      sources.push(rendered.bytes);
+      tier = imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height);
+      process.stderr.write('[vertex] 拆层 ' + (index + 1) + '/' + total
+        + ' 画布 ' + canvas.width + 'x' + canvas.height + ' 补到 '
+        + rendered.padded.width + 'x' + rendered.padded.height + '，背景透明\n');
+    }
+
+    const taskId = 'vertex-' + randomUUID();
+    pending.set(taskId, { sources });
+    return {
+      taskId,
+      size: canvas.width + '*' + canvas.height,
+      notice: '已拆成 ' + total + ' 个透明底图层，按 ' + total + ' 张计费；原图层保持不动。',
+      cost: { channel: 'openai', label: 'gemini', model, imageCount: total, tier }
+    };
   }
 
   async function submitImageTask(job) {
@@ -651,15 +906,30 @@ function createVertexProvider({
         + ' 档位 ' + (imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height))
         + '，合成只取新增条带 ' + strips.length + ' 条\n');
       return { taskId, size: canvas.width + '*' + canvas.height, notice: '',
-        cost: { channel: 'openai', label: 'gemini', model, imageCount: 1 } };
+        // 扩图这次真正请求的档位就是 buildBody 算出来的那个（补画布后的尺寸）。
+        cost: { channel: 'openai', label: 'gemini', model, imageCount: 1, tier: imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height) } };
     }
 
-    // ── 选区编辑：只把选区那块（加一圈上下文）送去改，改完贴回原图 ─────────
-    // 不能整张送：模型会顺手把整幅重画一遍，选区边缘于是对不上（照片里
-    // 「键盘按键变大」就是这么来的）。取景之后模型只在原生尺度上动那一块，
-    // 选区外的像素连碰都碰不到。
+    // ── 选区编辑 ─────────────────────────────────────────────────────────
+    // 模型支持二进制遮罩时走 mask 直通（只改白区、遮罩外逐字节保留）；
+    // 旧模型没有这个能力，保持「选区 + 30% 上下文整块重画再贴回」。
+    //
+    // 为什么不整张送：模型会顺手把整幅重画一遍，选区边缘于是对不上（照片里
+    // 「键盘按键变大」就是这么来的）。取景之后模型只在原生尺度上动那一块。
     const selection = info.selectionKind === 'inside' ? info.selectionBounds : null;
+    // 有遮罩就走遮罩直通：全黑的遮罩会在二值化那一步报 MASK_EMPTY（「选区里没有可编辑
+    // 像素」），而不是悄悄退回整张重绘——用户框空了却拿到一张重画的图，是最难解释的那种。
+    // 唯一例外是「只框了透明边缘」：那本来就不是编辑意图，交给下面的兜底重绘。
+    if (job.operation === 'editMasked' && caps.mask && maskBytes && info.selectionKind !== 'transparentBorder') {
+      const maskPrompt = String(job.prompt || '').trim() || DEFAULT_EDIT_PROMPT;
+      return submitMaskedEdit(pngBytes, maskBytes, info, canvas, maskPrompt, job.quality);
+    }
     if (job.operation === 'editMasked' && selection) {
+      const prompt = String(job.prompt || '').trim() || DEFAULT_EDIT_PROMPT;
+      if (caps.mask) return submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, job.quality);
+      // 没有遮罩能力的老模型只能靠选区矩形：同样是「框满整张 = 整图重绘」，一样要拦。
+      rejectWholeCanvas(((selection.right - selection.left) * (selection.bottom - selection.top))
+        / (canvas.width * canvas.height));
       const marginX = Math.round((selection.right - selection.left) * 0.3);
       const marginY = Math.round((selection.bottom - selection.top) * 0.3);
       const region = {
@@ -668,8 +938,7 @@ function createVertexProvider({
         right: Math.min(canvas.width, selection.right + marginX),
         bottom: Math.min(canvas.height, selection.bottom + marginY)
       };
-      const prompt = String(job.prompt || '').trim() || DEFAULT_EDIT_PROMPT;
-      const rendered = await renderRegion(pngBytes, region, region, prompt);
+      const rendered = await renderRegion(pngBytes, region, region, prompt, job.quality);
       const patched = await sharp(pngBytes)
         .composite([{ input: rendered.bytes, left: region.left, top: region.top }])
         .png().toBuffer();
@@ -679,67 +948,90 @@ function createVertexProvider({
         + ' 只送选区 ' + (region.right - region.left) + 'x' + (region.bottom - region.top)
         + '（含 30% 上下文），选区外原样贴回\n');
       return { taskId, size: canvas.width + '*' + canvas.height, notice: '',
-        cost: { channel: 'openai', label: 'gemini', model, imageCount: 1 } };
+        // 送出去的是「选区 + 30% 上下文」那一块，出图尺寸按那块的大小算钱。
+        cost: { channel: 'openai', label: 'gemini', model, imageCount: 1, tier: imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height) } };
     }
 
     // ── 整张重绘（editWhole，或选区识别不出来的兜底）───────────────────────
     const prompt = String(job.prompt || '').trim() || DEFAULT_EDIT_PROMPT;
-    const rendered = await renderRegion(pngBytes, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, prompt);
+    const rendered = await renderRegion(pngBytes, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, prompt, job.quality);
     const taskId = 'vertex-' + randomUUID();
     pending.set(taskId, { source: rendered.bytes, composite: null });
     process.stderr.write('[vertex] 整图编辑 画布 ' + canvas.width + 'x' + canvas.height
       + ' 补到 ' + rendered.padded.width + 'x' + rendered.padded.height + '\n');
     return { taskId, size: canvas.width + '*' + canvas.height, notice: '',
-      cost: { channel: 'openai', label: 'gemini', model, imageCount: 1 } };
+      cost: { channel: 'openai', label: 'gemini', model, imageCount: 1, tier: imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height) } };
   }
 
   async function submit(job) {
     if (!job || !job.operation) throw problem('INVALID_JOB', '任务缺少操作类型。');
-    if (job.operation === 'generate' && !job.image) return submitGenerate(job);
     if (!job.image) throw problem('IMAGE_MISSING', '这个操作需要底图。');
     // 必须写在 submitImageTask 之前：那个函数对「不是 expand、不是 editMasked」的
     // 一律按整张重绘处理，并且会缩回画布尺寸——放大掉进去就是「点放大、等一分钟、
     // 拿到一张原尺寸的图，界面还写着成功」。未识别的操作同样不许落到那里。
     if (job.operation === 'upscale') return submitUpscale(job);
+    if (job.operation === 'cutout') return submitCutout(job);
+    if (job.operation === 'decompose') return submitDecompose(job);
     if (job.operation !== 'editMasked' && job.operation !== 'editWhole' && job.operation !== 'expand') {
       throw problem('INVALID_OPERATION', '这个渠道不认识该操作。');
     }
-    return submitImageTask(job);
+    const result = await submitImageTask(job);
+    // 质量档对旧模型不存在（能力表 thinking=false）：与其让面板上那个旋钮悄悄失效，
+    // 不如在回执里说一句——用户下次就知道换模型才有用。
+    if (job.quality && !caps.thinking && result) {
+      const note = '当前模型不支持质量档，本次按默认质量出图。';
+      result.notice = result.notice ? result.notice + ' ' + note : note;
+    }
+    return result;
   }
 
   async function poll(taskId) {
     if (!/^[A-Za-z0-9_-]+$/.test(String(taskId || ''))) throw problem('INVALID_TASK_ID', '任务编号无效。');
     // generateContent 是同步的：提交时就拿到了图，这里只是把结果交出去。
     // 不能在这里删缓存——download 还要按同一个 id 取字节。
-    if (!pending.has(taskId)) throw problem('RESULT_UNAVAILABLE', '结果已失效。');
-    return { status: 'SUCCEEDED', resultUrls: ['vertex-inline:' + taskId], errorCode: null };
+    const item = pending.get(taskId);
+    if (!item) throw problem('RESULT_UNAVAILABLE', '结果已失效。');
+    // 拆层一次交回 N 张：地址带上序号，面板按下标逐张下载。
+    const count = item.sources ? item.sources.length : 1;
+    const resultUrls = count > 1
+      ? item.sources.map((_, index) => 'vertex-inline:' + taskId + '/' + index)
+      : ['vertex-inline:' + taskId];
+    return { status: 'SUCCEEDED', resultUrls, errorCode: null };
   }
 
   async function download(url) {
     const text = String(url || '');
     if (!text.startsWith('vertex-inline:')) throw problem('RESULT_URL', '结果地址无效。');
-    const key = text.slice('vertex-inline:'.length);
+    const match = /^vertex-inline:([A-Za-z0-9_-]+)(?:\/(\d+))?$/.exec(text);
+    if (!match) throw problem('RESULT_URL', '结果地址无效。');
+    const key = match[1];
+    const index = match[2] === undefined ? 0 : Number(match[2]);
     const item = pending.get(key);
     if (!item) throw problem('RESULT_UNAVAILABLE', '结果已失效。');
-    pending.delete(key);
+    // 多图任务不能在第一张下载后就把缓存删掉，否则后面几张全变「结果已失效」。
+    // 单图仍按旧行为立即删——它没有第二次下载的可能，留着只是占内存。
+    if (!item.sources) pending.delete(key);
+    if (item.sources) {
+      if (!item.sources[index]) throw problem('RESULT_UNAVAILABLE', '这一层的结果已失效。');
+      try { return await sharp(item.sources[index]).png().toBuffer(); }
+      catch { throw problem('RESULT_IMAGE', '结果图像无法读取。'); }
+    }
     if (item.composite) {
       try { return await composeExpand(item.source, item.composite); }
       catch { throw problem('RESULT_IMAGE', '结果图像无法读取。'); }
     }
     try {
-      // 只有文生图带 target（扩图/编辑走 composite，尺寸由画布决定）。
-      if (item.target) {
-        return await sharp(item.source).resize(item.target.width, item.target.height, { fit: 'fill' }).png().toBuffer();
-      }
+      // 结果尺寸一律由画布决定（扩图走 composite，编辑与放大本身已是目标尺寸），
+      // 文生图那条「按请求尺寸缩回去」的分支随 generate 一起下线了。
       return await sharp(item.source).png().toBuffer();
     }
     catch { throw problem('RESULT_IMAGE', '结果图像无法读取。'); }
   }
 
-  // Express Mode 不支持 GET /models，所以这里直接回内置清单：
+  // Express Mode 不支持 GET /models，所以这里直接回内置清单（按端点选的那一份）：
   // 谁调用都不会再产生一次注定 401 的请求。
   async function listModels() {
-    return IMAGE_MODELS.slice();
+    return catalog.slice();
   }
 
   return { submit, poll, download, listModels, model, root };
@@ -748,6 +1040,7 @@ function createVertexProvider({
 module.exports = {
   createVertexProvider,
   isVertexBaseUrl,
+  isGeminiNativeBaseUrl,
   isVertexApiKey,
   isVertexChannel,
   isVertexExpress,
@@ -758,6 +1051,10 @@ module.exports = {
   planPaddedCanvas,
   PROBE_MODEL,
   IMAGE_MODELS,
+  GEMINI_NATIVE_MODELS,
+  VERTEX_MODELS,
+  MODEL_CAPS,
+  capsFor,
   DEFAULT_REQUEST_TIMEOUT_MS,
   // 探针复用同一套归因：连不上 ≠ 等太久，两边文案不能各说一套。
   classifyNetError,

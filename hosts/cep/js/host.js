@@ -6,7 +6,7 @@
   'use strict';
 
   function scriptCall(name, args) {
-    if (!/^(inspect|capture|apply|openSeparate)$/.test(name)) throw new Error('Invalid bridge method');
+    if (!/^(inspect|capture|apply|applyLayers|openSeparate)$/.test(name)) throw new Error('Invalid bridge method');
     return 'Studio.' + name + '(' + args.map(function (arg) { return JSON.stringify(arg); }).join(',') + ')';
   }
 
@@ -171,6 +171,23 @@
           fs.deleteFile(path);
           return value;
         }, function (error) { fs.deleteFile(path); throw error; });
+      },
+      // 拆层专用：一次把 N 张结果铺成 N 个图层。
+      // 逐张 apply 会让用户按 N 次撤销；而且中途失败会留下半个图层栈。
+      applyLayers: function (previews, capture) {
+        var list = previews || [];
+        var paths = [];
+        try {
+          for (var i = 0; i < list.length; i++) paths.push(stage(dataUrlOf(list[i])));
+        } catch (error) {
+          for (var j = 0; j < paths.length; j++) { try { fs.deleteFile(paths[j]); } catch (_) {} }
+          throw error;
+        }
+        function cleanup() {
+          for (var k = 0; k < paths.length; k++) { try { fs.deleteFile(paths[k]); } catch (_) {} }
+        }
+        return invoke('applyLayers', [paths, capture.context], 180000).then(function (value) { cleanup(); return value; },
+          function (error) { cleanup(); throw error; });
       },
       openSeparate: function (preview) {
         var path = stage(dataUrlOf(preview));

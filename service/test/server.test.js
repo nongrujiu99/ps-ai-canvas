@@ -65,9 +65,10 @@ test('non-billable inspection classifies a normal selection without submitting a
   });
 });
 
-test('a valid generation job is accepted once and can be polled', async () => {
+test('a valid edit job is accepted once and can be polled', async () => {
+  const body = await fixture();
   await withServer(async ({ base, submitted }) => {
-    const response = await fetch(base + '/v1/jobs', { method: 'POST', headers, body: JSON.stringify({ operation: 'generate', prompt: '白色花瓶' }) });
+    const response = await fetch(base + '/v1/jobs', { method: 'POST', headers, body: JSON.stringify({ operation: 'editWhole', prompt: '改成黄昏', image: body.image }) });
     assert.equal(response.status, 202);
     assert.equal((await response.json()).jobId, '11111111-1111-4111-8111-111111111111');
     assert.equal(submitted.length, 1);
@@ -78,7 +79,7 @@ test('a valid generation job is accepted once and can be polled', async () => {
 
 test('foreign browser origin and missing plugin header cannot create a billable job', async () => {
   await withServer(async ({ base, submitted }) => {
-    const body = JSON.stringify({ operation: 'generate', prompt: '花瓶' });
+    const body = JSON.stringify({ operation: 'editWhole', prompt: '花瓶' });
     const foreign = await fetch(base + '/v1/jobs', { method: 'POST', headers: { ...headers, Origin: 'https://evil.example' }, body });
     const missing = await fetch(base + '/v1/jobs', { method: 'POST', headers: { Origin: 'plugin://studio', 'Content-Type': 'application/json' }, body });
     assert.equal(foreign.status, 403);
@@ -89,7 +90,7 @@ test('foreign browser origin and missing plugin header cannot create a billable 
 
 test('an opaque browser origin cannot use the fixed client label without the private connection code', async () => {
   await withServer(async ({ base, submitted }) => {
-    const body = JSON.stringify({ operation: 'generate', prompt: '花瓶' });
+    const body = JSON.stringify({ operation: 'editWhole', prompt: '花瓶' });
     const preflight = await fetch(base + '/v1/jobs', { method: 'OPTIONS', headers: { Origin: 'null', 'Access-Control-Request-Headers': 'X-STUDIO-Client, X-STUDIO-Token, Content-Type' } });
     assert.equal(preflight.status, 204);
     const billable = await fetch(base + '/v1/jobs', { method: 'POST', headers: { ...headers, Origin: 'null', 'X-STUDIO-Token': '' }, body });
@@ -112,7 +113,8 @@ test('malformed JSON, wrong content type, and missing key fail before submission
     assert.equal(submitted.length, 0);
   });
   await withServer(async ({ base, submitted }) => {
-    const missingKey = await fetch(base + '/v1/jobs', { method: 'POST', headers, body: JSON.stringify({ operation: 'generate', prompt: '花瓶' }) });
+    const body = await fixture();
+    const missingKey = await fetch(base + '/v1/jobs', { method: 'POST', headers, body: JSON.stringify({ operation: 'editWhole', prompt: '花瓶', image: body.image }) });
     assert.equal(missingKey.status, 409);
     assert.equal(submitted.length, 0);
   }, false);
@@ -146,7 +148,7 @@ test('errors and the channel view never expose a stored API key', async () => {
 
 test('oversized JSON is rejected before a paid submission', async () => {
   await withServer(async ({ base, submitted }) => {
-    const response = await fetch(base + '/v1/jobs', { method: 'POST', headers, body: JSON.stringify({ operation: 'generate', prompt: 'a'.repeat(1024) }) });
+    const response = await fetch(base + '/v1/jobs', { method: 'POST', headers, body: JSON.stringify({ operation: 'editWhole', prompt: 'a'.repeat(1024) }) });
     assert.equal(response.status, 413);
     assert.equal(submitted.length, 0);
   }, true, { server: { maxBodyBytes: 256 } });
@@ -318,14 +320,15 @@ test('提交任务时留下原图缩小版，GET /origin 直接回 PNG', async (
   });
 });
 
-// 纯生成没有底稿。给个 null 而不是空 Buffer：面板据此显示「单图预览」，
-// 而不是画一个拖了没反应的滑块。
-test('纯生成任务不产生原图预览', async () => {
+// 纯生成（无底图）随文生图一起下线，面板不会再出现「单图预览」。
+// 原图预览的能力仍在（每个任务都有 origin），这里只确认「没有底图的任务根本进不来」。
+test('无底图任务在契约层被拒，不会产生计费请求', async () => {
   const received = [];
   await withServer(async ({ base }) => {
     const response = await fetch(base + '/v1/jobs', { method: 'POST', headers, body: JSON.stringify({ operation: 'generate', prompt: '白色花瓶' }) });
-    assert.equal(response.status, 202);
-    assert.equal(received[0].origin, null);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).code, 'INVALID_OPERATION');
+    assert.equal(received.length, 0);
   }, true, {
     jobManager: {
       start: async (job, extra) => { received.push(extra); return { jobId: '11111111-1111-4111-8111-111111111111', status: 'pending' }; },
@@ -375,7 +378,7 @@ test('Origin 白名单：非浏览器客户端没有 Origin 时按 token 校验�
 
 test('畸形 null.* Origin 在 HTTP 层被拒绝，无法提交计费任务', async () => {
   await withServer(async ({ base, submitted }) => {
-    const body = JSON.stringify({ operation: 'generate', prompt: '花瓶' });
+    const body = JSON.stringify({ operation: 'editWhole', prompt: '花瓶' });
     const response = await fetch(base + '/v1/jobs', {
       method: 'POST',
       headers: { ...headers, Origin: 'null.evil.example' },

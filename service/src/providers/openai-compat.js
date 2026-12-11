@@ -709,24 +709,6 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
     return callApi('/images/edits', { method: 'POST', body: form });
   }
 
-  async function sendGeneration({ prompt, size, count, aspect }) {
-    const body = { model, prompt: String(prompt) };
-    if (count > 1 || sizeMode !== 'tier') body.n = count;
-    if (size && size !== 'auto') {
-      if (sizeMode === 'tier') {
-        body[tierParam] = size;
-        if (aspect) body.aspect_ratio = aspect;
-      } else {
-        body[sizeParam] = size;
-      }
-    }
-    return callApi('/images/generations', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-  }
-
   async function submit(job) {
     // 放在最前面：连底图都不必解码。中转站的 /images/edits 是整张重画，而且会缩回
     // 请求尺寸，做不出「放大」——静默降级会让用户拿到一张原尺寸的图，界面还写着成功。
@@ -734,9 +716,9 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
       throw problem('INVALID_OPERATION', '放大目前只支持 Vertex AI 渠道（服务地址以 aiplatform.googleapis.com 开头）。');
     }
     const count = job.n || 1;
-    const isGenerate = job.operation === 'generate' && !job.image;
-    const { pngBytes, maskBytes } = job.image ? await decodeCapture(job.image, job.mask) : { pngBytes: null, maskBytes: undefined };
-    const canvas = pngBytes ? await sharp(pngBytes).metadata().then((m) => ({ width: m.width, height: m.height })) : null;
+    // 四条操作都以底图为前提（契约层已经拦过），这里不必再判 job.image 是否存在。
+    const { pngBytes, maskBytes } = await decodeCapture(job.image, job.mask);
+    const canvas = await sharp(pngBytes).metadata().then((m) => ({ width: m.width, height: m.height }));
     const apiSize = planApiSize(canvas);
     let bounds = null;
     // 扩图需要知道「原照片在画布中的位置」。优先用 PS 传来的图层范围，
@@ -752,8 +734,6 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
       if (!bounds) throw providerError('NO_EXPAND_AREA', '画布上看不出清晰的「原图 + 透明扩展区」。请先把画布拉大、让原图贴住其中一侧，或在扩图方向里填好比例后重试。');
     }
 
-    // 文生图没有画布，尺寸只能来自请求参数（面板给的是 "1024*1024" 这种写法）。
-    const requestedSize = isGenerate && typeof job.size === 'string' ? job.size.replace('*', 'x') : null;
     const ceilingKey = root + '|' + model;
     const ceiling = knownCeilings.get(ceilingKey) || 0;
     if (ceiling) process.stderr.write('[provider] 已知渠道上限 ' + ceiling + '，本次直接按安全档规划\n');
@@ -783,7 +763,7 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
     // 所以默认让像素尺寸优先；但档位模式只要宽高比可控（能推导出够接近的标准比例），
     // 就该用档位——4K 的 4096 边长对 2600 画布是**缩小**，像素尺寸那条路只会拿到 1024。
     const expandMode = job.operation === 'expand' && !!bounds && !tierUsable;
-    const candidates = sizeCandidates(canvas, apiSize, requestedSize, ceiling, { pixelFirst: expandMode });
+    const candidates = sizeCandidates(canvas, apiSize, null, ceiling, { pixelFirst: expandMode });
     // 已经知道这个渠道会改写尺寸：让标准档排第一，别再花两分钟去证明同一件事。
     const bucket = expandMode ? standardBucket(canvas) : null;
     if (bucket && sizeRewrites.has(ceilingKey)) {
@@ -811,9 +791,7 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
       try {
         let payload;
         let images = null;
-        if (isGenerate) {
-          payload = await sendGeneration({ prompt: job.prompt, size, count, aspect: effectiveAspect });
-        } else if (job.operation === 'expand' && bounds) {
+        if (job.operation === 'expand' && bounds) {
           // 底稿必须按「这次真正要发的尺寸」来做，不能固定用画布尺寸。
           // 以前 preparedExpand 只算一次（apiSize = 1536 长边），之后无论向渠道要
           // 2608x2560 还是 1024x1024，传上去的都是同一张 1536x1504——尺寸和图片对不上，

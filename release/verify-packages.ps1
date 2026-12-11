@@ -29,7 +29,26 @@ foreach ($file in @('package.json','package-lock.json','src\main.js','src\server
   if (-not (Test-Path -LiteralPath (Join-Path $service $file))) { throw "Missing service file: $file" }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $service 'node_modules\sharp'))) { throw 'Packaged service dependencies are missing. Run npm ci in service first.' }
-foreach ($js in @((Join-Path $cep 'js\host.js'), (Join-Path $cep 'js\panel.js'), (Join-Path $cep 'js\channel-view.js'), (Join-Path $cep 'js\local-service.js'), (Join-Path $cep 'js\service-client.js'), (Join-Path $cep 'js\main.js'), (Join-Path $uxp 'src\main.js'), (Join-Path $uxp 'src\panel.js'), (Join-Path $uxp 'src\channel-view.js'), (Join-Path $uxp 'src\photoshop-host.js'), (Join-Path $uxp 'src\work-area.js'), (Join-Path $uxp 'src\expansion-layout.js'), (Join-Path $uxp 'src\service-client.js'), (Join-Path $service 'src\main.js'), (Join-Path $service 'src\channel-store.js'), (Join-Path $service 'src\ttl-map.js'))) {
+# 引用对账：CEP 的 index.html 引用的每个本地 js、UXP 的 main.js require 的每个相对模块，
+# 都必须真的在包里。上面那两份硬编码清单曾经和 build 脚本一起漏掉 theme.js /
+# blend-presets.js / compare-view.js（三个共享模块），于是"打包后跑一遍 verify"两边同时
+# 静默通过——包是缺件的，只因为安装目录里躺着更早手工复制的旧副本才没当场报错。
+# 所以改成从引用反推：加新文件忘了写进 build 清单，这里会直接红。
+$cepHtml = Get-Content -LiteralPath (Join-Path $cep 'index.html') -Raw
+foreach ($m in [regex]::Matches($cepHtml, '<script[^>]+src="([^"]+)"')) {
+  $ref = $m.Groups[1].Value
+  if ($ref -match '^(https?:)?//') { continue }
+  $target = Join-Path $cep ($ref -replace '/', '\')
+  if (-not (Test-Path -LiteralPath $target)) { throw "CEP index.html 引用了包里不存在的脚本：$ref" }
+}
+$uxpMain = Get-Content -LiteralPath (Join-Path $uxp 'src\main.js') -Raw
+$uxpRefs = [regex]::Matches($uxpMain, "require\('\./([^']+)'\)") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique
+foreach ($ref in $uxpRefs) {
+  $target = Join-Path $uxp ('src\' + $ref + '.js')
+  if (-not (Test-Path -LiteralPath $target)) { throw "UXP main.js require 了包里不存在的模块：$ref" }
+}
+
+foreach ($js in @((Join-Path $cep 'js\host.js'), (Join-Path $cep 'js\panel.js'), (Join-Path $cep 'js\channel-view.js'), (Join-Path $cep 'js\local-service.js'), (Join-Path $cep 'js\service-client.js'), (Join-Path $cep 'js\main.js'), (Join-Path $cep 'js\theme.js'), (Join-Path $cep 'js\blend-presets.js'), (Join-Path $cep 'js\compare-view.js'), (Join-Path $uxp 'src\main.js'), (Join-Path $uxp 'src\panel.js'), (Join-Path $uxp 'src\channel-view.js'), (Join-Path $uxp 'src\photoshop-host.js'), (Join-Path $uxp 'src\work-area.js'), (Join-Path $uxp 'src\expansion-layout.js'), (Join-Path $uxp 'src\service-client.js'), (Join-Path $uxp 'src\theme.js'), (Join-Path $uxp 'src\blend-presets.js'), (Join-Path $uxp 'src\compare-view.js'), (Join-Path $service 'src\main.js'), (Join-Path $service 'src\channel-store.js'), (Join-Path $service 'src\ttl-map.js'))) {
   & node --check $js
   if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax failed: $js" }
 }

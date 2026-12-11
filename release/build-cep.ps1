@@ -9,8 +9,13 @@ if (-not $output.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { t
 if (Test-Path -LiteralPath $output) { Remove-Item -LiteralPath $output -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 
+# 清单必须覆盖 index.html 里 web 引用的每一个本地 js。原来漏了 theme.js /
+# blend-presets.js / compare-view.js：dist 包打出来缺三个模块，靠的是安装目录里
+# 早先手工复制的旧副本在顶，才没当场报错。verify-packages.ps1 现在会拿 index.html
+# 的 script src 逐个对账，漏写就红。
 $files = @(
   'index.html', 'CSXS\manifest.xml', 'css\panel.css',
+  'js\theme.js', 'js\blend-presets.js', 'js\compare-view.js',
   'js\CSInterface.js', 'js\host.js', 'js\service-client.js', 'js\panel.js', 'js\channel-view.js', 'js\local-service.js', 'js\main.js',
   'jsx\bridge.jsx', 'jsx\json2.js'
 )

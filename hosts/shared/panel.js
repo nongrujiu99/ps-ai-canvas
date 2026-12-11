@@ -62,7 +62,7 @@
     // 把毛病写在 notice 里带回来（见下面的提示语），让用户自己看图判断。
     EXPAND_FLAT: '这次扩展区是空的：三种请求方式都试过，模型始终没有把延伸区画成内容。可以在「画面描述」里写一句希望延伸出来的东西（例如「右边接着白墙和木地板」）再试，或把扩图比例调小。',
     TASK_TIMEOUT: '等待超时，任务已停止。',
-    CHANNEL_NOT_CONFIGURED: '还没配置生成渠道，请打开设置页填写后再试。',
+    CHANNEL_NOT_CONFIGURED: '还没配置图像渠道，请打开设置页填写后再试。',
     MISSING_API_KEY: '还没填 API Key，请打开设置页填写。',
     EMPTY_RESULT: '接口没有返回图像。'
   };
@@ -85,8 +85,15 @@
       Object.keys(patch).forEach(function (key) { state[key] = patch[key]; });
       notify(Object.assign({}, state));
     }
-    function ensurePrompt(value) {
-      if (!value || !value.trim()) throw issue('PROMPT_REQUIRED', '请先输入画面描述。');
+    function ensurePrompt(value, mode) {
+      // 溶图必须写：留空时服务端只会兜一句「按提示词修改这张图」，而提示词本来就是空的，
+      // 模型于是自由发挥——真机 2026-12-11 就是空描述 + 框满画布，产品被整台重画。
+      // 所以这一栏从「建议填」改成「必填」，且说清楚该写什么。
+      if (!value || !value.trim()) {
+        throw mode === 'blend'
+          ? issue('PROMPT_REQUIRED', '溶图要写清光从哪来、影子落在哪——留空等于让模型自由重画。')
+          : issue('PROMPT_REQUIRED', '请先输入画面描述。');
+      }
     }
     function poll(jobId) {
       if (state.status === 'cancelled') return Promise.resolve();
@@ -100,13 +107,11 @@
           // 不能让一张对比图把整次生成判成失败。
           var wantsOrigin = !!job.hasOrigin && typeof service.origin === 'function';
           if (wantsOrigin) tasks.push(service.origin(jobId).catch(function () { return null; }));
-          // 种子跟着结果一起显示：留空时是服务端摇的，不说出来的话「这张不错、再出一遍」
-          // 就永远做不到——而这张模型的种子是真生效的。
-          var seedNote = job.seed === undefined || job.seed === null ? '' : ' · 种子 ' + job.seed;
           return Promise.all(tasks).then(function (previews) {
             var origin = wantsOrigin ? previews.pop() : null;
             if (state.status === 'cancelled') return;
-            var msg = '选择满意的结果后应用。' + seedNote + (job.notice ? '注意：' + job.notice : '');
+            // 种子不再回显：Nano Banana 3 传 seed 直接 400，面板也没有「随机种子」这一项了。
+            var msg = '选择满意的结果后应用。' + (job.notice ? '注意：' + job.notice : '');
             var entry = {
               previews: previews,
               origin: origin,
@@ -181,11 +186,19 @@
       var mode = input.mode || state.mode;
       var whole = mode === 'edit' && !!input.whole;
       var prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-      var n = input.n === undefined ? 1 : Number(input.n);
       try {
-        if (mode === 'generate' || whole) ensurePrompt(prompt);
-        if (!Number.isInteger(n) || n < 1 || n > 4) throw issue('INVALID_COUNT', '候选数量须为 1 到 4。');
-        if ((n > 1 || state.status === 'preview') && !confirmCost()) throw issue('COST_DECLINED', '已取消额外生成请求。');
+        // 白名单：文生图（generate）已下线，旧面板副本或旧调用再传过来必须当场拒绝，
+        // 不能悄悄按「选区编辑」跑一遍——那会拿用户的钱画一张他没要求的图。
+        if (['edit', 'blend', 'expand', 'upscale', 'cutout', 'decompose'].indexOf(mode) < 0) {
+          throw issue('INVALID_MODE', '这个操作模式已经下线，请重新打开面板。');
+        }
+        if (whole) ensurePrompt(prompt);
+        // 溶图没有「留空也能跑」的余地：它提交的 operation 与选区编辑相同，唯一差别就是
+        // 这句提示词。留空提交不是「默认溶图」，是「让模型自己决定画什么」。
+        if (mode === 'blend') ensurePrompt(prompt, 'blend');
+        // 每个操作都只出 1 张（模型一次也只回一个候选），「再来一批」是重新提交，
+        // 不是多候选——所以这里只剩「已经有结果、还要再跑一次」这一种收费确认。
+        if (state.status === 'preview' && !confirmCost()) throw issue('COST_DECLINED', '已取消额外生成请求。');
       } catch (error) { return Promise.reject(error); }
       if (state.capture && host.dispose) host.dispose(state.capture);
       change({ mode: mode, status: 'preparing', message: '正在检查 Photoshop 画面…', previews: [], origin: null, capture: null, jobId: null });
@@ -194,8 +207,14 @@
       // 抓「选区 + 一圈上下文」、提交 editMasked、按选区贴回。区别只有提示词，
       // 而提示词是纯文本，不需要新通道。这样几何、贴回、失败回退全部复用同一份代码，
       // 也就不用再解释「为什么溶图的边界和选区编辑长得不一样」。
-      var capturePromise = mode === 'generate' ? Promise.resolve(null) : host.capture(
-        whole ? 'editWhole' : mode === 'expand' ? 'expand' : mode === 'upscale' ? 'upscale' : 'editMasked',
+      // 抠图与拆层都是「整张画面」的操作：不需要选区，抓图也就是整画布。
+      var capturePromise = host.capture(
+        whole ? 'editWhole'
+          : mode === 'expand' ? 'expand'
+            : mode === 'upscale' ? 'upscale'
+              : mode === 'cutout' ? 'cutout'
+                : mode === 'decompose' ? 'decompose'
+                  : 'editMasked',
         { scales: input.scales || { top: 1, right: 1, bottom: 1, left: 1 } }
       );
       return capturePromise.then(function (capture) {
@@ -203,7 +222,11 @@
         // 放大最先分流：它既不看选区也不看透明边，走的是「整画布 + 更高分辨率」。
         // 必须写在 !capture.mask 之前——那次判断会把「没有遮罩」一律当成扩图。
         if (mode === 'upscale') return { capture: capture, operation: 'upscale', tier: input.tier };
-        if (mode === 'generate' || whole) return { capture: capture, operation: mode === 'generate' ? 'generate' : 'editWhole' };
+        // 抠图/拆层和放大一样，在这里就分流：它们对整张画面作业，
+        // 落到下面「!capture.mask 就按扩图处理」里会被误判成扩图。
+        if (mode === 'cutout') return { capture: capture, operation: 'cutout' };
+        if (mode === 'decompose') return { capture: capture, operation: 'decompose', layers: input.layers };
+        if (whole) return { capture: capture, operation: 'editWhole' };
         if (!capture.mask) {
           if (mode === 'edit') throw issue('NO_SELECTION', '请先框选需要编辑的区域。');
           // 没有选区也要问服务端：画布上的透明边能把「往哪扩、扩多少」算得很准，
@@ -231,9 +254,19 @@
         });
       }).then(function (prepared) {
         var capture = prepared.capture;
-        var job = { operation: prepared.operation, prompt: prompt, n: n };
+        // n 恒为 1：模型一次只回一个候选，面板也没有「候选数量」这一项了。
+        var job = { operation: prepared.operation, prompt: prompt, n: 1 };
         if (capture) job.image = capture.image;
         if (prepared.operation === 'editMasked' || (prepared.operation === 'expand' && prepared.useMask && capture.mask)) job.mask = capture.mask;
+        // 质量档只有编辑与溶图有（放大走 UPSCALE，服务端明确忽略思考等级；扩图走 FLUX）。
+        // 不在这两处就不带这个字段，别让服务端替我们猜。
+        if (prepared.operation === 'editMasked' || prepared.operation === 'editWhole') {
+          job.quality = input.quality === 'minimal' || input.quality === 'high' ? input.quality : 'medium';
+        }
+        if (prepared.operation === 'decompose') {
+          // 层数只在这里落地：面板的 select 值是字符串，服务端只认整数。
+          job.layers = Number(prepared.layers) >= 3 && Number(prepared.layers) <= 6 ? Number(prepared.layers) : 4;
+        }
         if (prepared.operation === 'expand' && !job.mask) {
           job.scales = prepared.scales || input.scales || { top: 1, right: 1, bottom: 1, left: 1 };
           // 只有「最终真的会用这个手填值」时才校验：画布透明边能推出比例时，
@@ -270,12 +303,9 @@
           // 否则「生成的那块」和「贴回的那块」会对不上。
           if (photoBounds && prepared.expandBounds && capture.context) capture.context.layerBounds = photoBounds;
         }
-        if (prepared.operation === 'editWhole') job.strength = input.strength === undefined ? 0.5 : Number(input.strength);
-        if (prepared.operation === 'generate') job.size = input.size || '1024*1024';
         // 档位是用户显式选的（2K/4K），不从画布尺寸推：推出来的档永远等于原图那档，
         // 等于没放大。服务端也会再兜一次默认值。
         if (prepared.operation === 'upscale') job.tier = prepared.tier === '2K' ? '2K' : '4K';
-        if (input.seed !== undefined && input.seed !== '') job.seed = Number(input.seed);
         capture && (capture.context.operation = prepared.operation);
         if (capture && prepared.operation === 'expand' && !prepared.useMask) {
           capture.skipMaskApply = true;
@@ -289,8 +319,7 @@
         return service.start(job);
       }).then(function (started) {
         // 放大走「新建画布」：结果不贴回当前文档，capture 提交完就没用了。
-        // 这里释放并置空，accept() 就会走现成的 !capture → host.openSeparate 分支——
-        // 那条分支本来服务纯生成，语义正好是「把结果单独打开」。
+        // 这里释放并置空，accept() 就会走现成的 !capture → host.openSeparate 分支。
         // activeCapture 一起置空，否则后面 poll 失败时 catch 会对它再 dispose 一次。
         if (mode === 'upscale') {
           if (activeCapture && host.dispose) host.dispose(activeCapture);
@@ -310,6 +339,24 @@
       if (state.status !== 'preview' || !state.previews[index]) return Promise.reject(issue('NO_PREVIEW', '请先生成并选择结果。'));
       var preview = state.previews[index];
       var capture = state.capture;
+      // 拆层是**一组**结果，单独应用其中一层没有意义（另外几层就丢了）。
+      // 所以这个模式下的「应用」是把 N 层一起铺上去，一次历史记录。
+      // 宿主没有 applyLayers 只有一个原因：装的是旧版 hosts 代码（安装目录是源码副本，
+      // 不会跟着 sync 走）。这种情况必须明确拒绝——否则会悄悄落成「只贴第一层」，
+      // 用户看着像拆层失败，却已经付了 N 张的钱。
+      if (state.mode === 'decompose' && capture && !host.applyLayers) {
+        return Promise.reject(issue('HOST_TOO_OLD', '当前 Photoshop 端的插件还不会一次铺多层，请更新插件后重试。'));
+      }
+      if (state.mode === 'decompose' && capture) {
+        return host.applyLayers(state.previews, capture).then(function (result) {
+          if (host.dispose) host.dispose(capture);
+          var count = result && result.layers ? result.layers.length : state.previews.length;
+          historyList = [];
+          historyIndex = -1;
+          change({ status: 'applied', capture: null, message: '已拆成 ' + count + ' 个图层（原图层保持不动，一次撤销即可还原）。', historyCount: 0, historyIndex: -1 });
+          return result;
+        });
+      }
       var action = !capture ? host.openSeparate(preview) : host.apply(preview, capture).catch(function (error) {
         if (['STALE_DOCUMENT', 'STALE_SELECTION', 'RESULT_SIZE', 'EXPANSION_REVIEW'].indexOf(error.code) >= 0) {
           // 贴不回原文档时不要静默另开文档，必须把原因带回界面，
@@ -332,7 +379,7 @@
             // 用户点了「溶图」，就不能在回执里告诉他刚做的是「选区编辑」。
             why = '（本次操作：' + (result.operation === 'editWhole' ? '整张画面重绘'
               : result.operation === 'editMasked' ? (state.mode === 'blend' ? '溶图' : '选区编辑')
-                : result.operation === 'generate' ? '生成' : result.operation) + '）';
+                : result.operation) + '）';
           } else if (result.trimmed === false) {
             why = '（未能裁出新增区域' + (result.trimReason ? '：' + explainTrimReason(result.trimReason) : '') + '）';
           } else if (result.trimmed && result.trimReason) {

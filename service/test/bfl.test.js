@@ -6,11 +6,7 @@ const {
   isBflBaseUrl,
   isBflChannel,
   bflRoot,
-  modelFromBaseUrl,
-  parseRequestedSize,
-  hasChinese,
-  TEXT_MODELS,
-  DEFAULT_TEXT_MODEL
+  hasChinese
 } = require('../src/providers/bfl');
 
 const BASE = 'https://api.bfl.ai';
@@ -67,8 +63,6 @@ test('bfl base url collapses every form the user might paste', () => {
   assert.equal(bflRoot('https://api.bfl.ai/v1'), BASE + '/v1');
   // 整条端点粘进来：剥掉模型段，不能出现 /v1/v1 或 /v1/flux-2-pro/v1
   assert.equal(bflRoot('https://api.bfl.ai/v1/flux-2-pro-preview'), BASE + '/v1');
-  assert.equal(modelFromBaseUrl('https://api.bfl.ai/v1/flux-2-pro-preview'), 'flux-2-pro-preview');
-  assert.equal(modelFromBaseUrl('https://api.bfl.ai/v1'), '');
 });
 
 test('bfl channel detection does not swallow ordinary relays', () => {
@@ -80,95 +74,50 @@ test('bfl channel detection does not swallow ordinary relays', () => {
   assert.equal(isBflChannel({ baseUrl: 'https://ai.comfly.org/v1' }), false);
 });
 
-test('requested size accepts both the panel format and the legacy tier', () => {
-  assert.deepEqual(parseRequestedSize('2048*2560'), { width: 2048, height: 2560 });
-  assert.deepEqual(parseRequestedSize('1024x1024'), { width: 1024, height: 1024 });
-  assert.deepEqual(parseRequestedSize('2K'), { width: 2048, height: 2048 });
-  assert.equal(parseRequestedSize(''), null);
-});
+// ── fill（选区编辑 / 整图重绘）────────────────────────────────────────────
+// 文生图下线后，BFL 只剩 fill 与 expand 两个端点。鉴权、错误归因、轮询、下载
+// 这几条都是两条端点共用的，测试就挂在 fill 上——再留一份文生图的等价断言，
+// 验的只是已经删掉的代码。
+test('fill posts the base image and a mask, and authenticates with x-key', async () => {
+  const png = await solid(512, 512, '#7a5230');
+  const { calls, fetchImpl } = upstream({ image: png });
+  const provider = createBflProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY });
 
-// ── 文生图 ────────────────────────────────────────────────────────────────
-test('text-to-image posts width and height, and authenticates with x-key', async () => {
-  const image = await solid(1024, 1024, '#7a5230');
-  const { calls, fetchImpl } = upstream({ image });
-  const provider = createBflProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'flux-2-pro-preview' });
-
-  const submitted = await provider.submit({ operation: 'generate', prompt: 'a quiet street at dawn', size: '1024*1280', n: 1 });
-  assert.equal(calls[0].url, BASE + '/v1/flux-2-pro-preview');
-  assert.equal(calls[0].init.headers['x-key'], KEY);
-  assert.equal(calls[0].init.headers.Authorization, undefined, '带 Bearer 会被 BFL 直接 401');
-  const body = JSON.parse(calls[0].init.body);
-  assert.equal(body.width, 1024);
-  assert.equal(body.height, 1280);
+  const submitted = await provider.submit({ operation: 'editWhole', prompt: 'a quiet street at dawn', image: rawCapture(png) });
+  const call = calls.find((item) => item.init.method === 'POST');
+  assert.match(call.url, /\/v1\/flux-pro-1\.0-fill$/);
+  assert.equal(call.init.headers['x-key'], KEY);
+  assert.equal(call.init.headers.Authorization, undefined, '带 Bearer 会被 BFL 直接 401');
+  const body = JSON.parse(call.init.body);
   assert.equal(body.output_format, 'png');
-  // 种子必须真发出去：留空时服务端摇一个，并回面板
-  assert.ok(Number.isInteger(body.seed));
-  assert.equal(submitted.seed, body.seed);
+  assert.ok(body.image, 'fill 必须带底图');
+  assert.ok(body.mask, '整图重绘也要带一张全白 mask，语义上仍是「只改 mask 内」');
+  assert.equal(body.width, undefined, 'fill 不接受宽高：尺寸由底图决定');
+  assert.equal(body.seed, undefined, '种子是文生图的概念，fill 没有它');
 
   const polled = await provider.poll(submitted.taskId);
   assert.equal(polled.status, 'SUCCEEDED');
   assert.deepEqual(polled.resultUrls, [SAMPLE]);
-  const out = await provider.download(SAMPLE);
-  const meta = await sharp(out).metadata();
-  assert.equal(meta.width, 1024);
-  assert.equal(meta.height, 1280, '选什么得什么，模型给的尺寸不对也要补齐');
-});
-
-test('one image per request: n>1 turns into a notice instead of a silent drop', async () => {
-  const { fetchImpl } = upstream({ image: await solid(64, 64, '#fff') });
-  const provider = createBflProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY });
-  const submitted = await provider.submit({ operation: 'generate', prompt: 'x', size: '1024*1024', n: 3 });
-  assert.match(submitted.notice, /一次只出一张/);
+  assert.equal(submitted.size, '512*512', '回给面板的尺寸必须是画布尺寸');
 });
 
 test('chinese prompt gets a warning, because flux is an english model', async () => {
-  const { fetchImpl } = upstream({ image: await solid(64, 64, '#fff') });
+  const png = await solid(512, 512, '#fff');
+  const { fetchImpl } = upstream({ image: png });
   const provider = createBflProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY });
   assert.equal(hasChinese('一只猫'), true);
-  const submitted = await provider.submit({ operation: 'generate', prompt: '一只在窗台上的猫', size: '1024*1024' });
+  const submitted = await provider.submit({ operation: 'editWhole', prompt: '一只在窗台上的猫', image: rawCapture(png) });
   assert.match(submitted.notice, /英文模型/);
-});
-
-// 面板一放开 4K，这条通道就必须自己说清楚「我出不到」：FLUX 两个模型的直出上限
-// 都低于 4096。不拦的话要么收到英文报错，要么上游按 1440 出图再被 fitTo 拉到 4096——
-// 面板写着 4K，拿到的是一张放大的糊图。
-test('a 4K size is refused up front, with the cap and the way out', async () => {
-  const { calls, fetchImpl } = upstream({ image: await solid(64, 64, '#fff') });
-  const provider = createBflProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'flux-2-pro-preview' });
-  await assert.rejects(provider.submit({ operation: 'generate', prompt: 'x', size: '4096*2304' }), (error) => {
-    assert.equal(error.code, 'BFL_SIZE_RANGE');
-    assert.match(error.message, /4MP/);
-    assert.match(error.message, /Gemini/);
-    return true;
-  });
-  assert.equal(calls.length, 0, '超限要在付费请求之前拦下');
-});
-
-test('the older flux caps every side at 1440, the newer one still takes 2K', async () => {
-  const older = createBflProvider({
-    fetchImpl: upstream({ image: await solid(64, 64, '#fff') }).fetchImpl,
-    baseUrl: BASE, apiKey: KEY, model: 'flux-pro-1.1'
-  });
-  await assert.rejects(older.submit({ operation: 'generate', prompt: 'x', size: '2048*2048' }),
-    (error) => {
-      assert.equal(error.code, 'BFL_SIZE_RANGE');
-      assert.match(error.message, /256–1440/);
-      return true;
-    });
-  const newer = createBflProvider({
-    fetchImpl: upstream({ image: await solid(64, 64, '#fff') }).fetchImpl,
-    baseUrl: BASE, apiKey: KEY, model: 'flux-2-pro-preview'
-  });
-  assert.equal((await newer.submit({ operation: 'generate', prompt: 'x', size: '2048*2048' })).size, '2048*2048');
 });
 
 // ── 状态映射 ──────────────────────────────────────────────────────────────
 test('poll maps pending and moderation states instead of treating them as failures', async () => {
+  const png = await solid(512, 512, '#fff');
   const pending = createBflProvider({
-    fetchImpl: upstream({ polls: [{ status: 'Pending' }, { status: 'Ready', result: { sample: SAMPLE } }], image: await solid(64, 64, '#fff') }).fetchImpl,
+    fetchImpl: upstream({ polls: [{ status: 'Pending' }, { status: 'Ready', result: { sample: SAMPLE } }], image: png }).fetchImpl,
     baseUrl: BASE, apiKey: KEY
   });
-  const submitted = await pending.submit({ operation: 'generate', prompt: 'x', size: '1024*1024' });
+  const submitted = await pending.submit({ operation: 'editWhole', prompt: 'x', image: rawCapture(png) });
   assert.equal((await pending.poll(submitted.taskId)).status, 'PENDING');
   assert.equal((await pending.poll(submitted.taskId)).status, 'SUCCEEDED');
 
@@ -176,7 +125,7 @@ test('poll maps pending and moderation states instead of treating them as failur
     fetchImpl: upstream({ polls: [{ status: 'Content Moderated' }] }).fetchImpl,
     baseUrl: BASE, apiKey: KEY
   });
-  const blocked = await moderated.submit({ operation: 'generate', prompt: 'x', size: '1024*1024' });
+  const blocked = await moderated.submit({ operation: 'editWhole', prompt: 'x', image: rawCapture(png) });
   // 第一次被拦先去放宽档位重试（见下面那条用例），重试后仍被拦才判失败
   assert.equal((await moderated.poll(blocked.taskId)).status, 'RUNNING');
   const result = await moderated.poll(blocked.taskId);
@@ -187,21 +136,23 @@ test('poll maps pending and moderation states instead of treating them as failur
 });
 
 test('credits and quota failures are told apart from auth failures', async () => {
+  const png = await solid(512, 512, '#fff');
+  const job = { operation: 'editWhole', prompt: 'x', image: rawCapture(png) };
   const noCredits = createBflProvider({ fetchImpl: failure(402, { detail: 'insufficient credits' }), baseUrl: BASE, apiKey: KEY });
   await assert.rejects(
-    () => noCredits.submit({ operation: 'generate', prompt: 'x', size: '1024*1024' }),
+    () => noCredits.submit(job),
     (error) => error.code === 'BFL_NO_CREDITS' && /余额不足/.test(error.message)
   );
 
   const badKey = createBflProvider({ fetchImpl: failure(401, { detail: 'invalid key' }), baseUrl: BASE, apiKey: KEY });
   await assert.rejects(
-    () => badKey.submit({ operation: 'generate', prompt: 'x', size: '1024*1024' }),
+    () => badKey.submit(job),
     (error) => error.code === 'BFL_AUTH_FAILED' && /x-key/.test(error.message)
   );
 
   const badBody = createBflProvider({ fetchImpl: failure(422, { detail: [{ msg: 'width must be a multiple of 32' }] }), baseUrl: BASE, apiKey: KEY });
   await assert.rejects(
-    () => badBody.submit({ operation: 'generate', prompt: 'x', size: '1024*1024' }),
+    () => badBody.submit(job),
     (error) => error.code === 'BFL_INVALID_REQUEST' && /multiple of 32/.test(error.message)
   );
 });
@@ -609,9 +560,11 @@ test('raw 超 20MB 但文件字节很小时，fill 也如实提示尺寸风险�
   assert.equal(sent.format, 'png', '文件字节没超限就不转 JPEG（转了也救不了 raw）');
 });
 
-test('models list stays short and does not include kontext', () => {
-  assert.ok(TEXT_MODELS.includes(DEFAULT_TEXT_MODEL));
-  assert.ok(TEXT_MODELS.every((id) => !/kontext/i.test(id)), 'kontext 只认 4 档 aspect_ratio，放进文生图会静默改比例');
+// FLUX 只剩扩图（固定端点），没有「可选模型」这回事。空清单是如实回答，
+// 比编一个默认模型名好——面板会照着显示，编出来的名字会让人以为能换。
+test('bfl reports an empty model list instead of inventing one', async () => {
+  const provider = createBflProvider({ fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }), baseUrl: BASE, apiKey: KEY });
+  assert.deepEqual(await provider.listModels(), []);
 });
 
 // ── 轮询的 404 ────────────────────────────────────────────────────────────
@@ -630,8 +583,8 @@ test('轮询偶尔查不到任务时继续等，不把在跑的任务判死', as
     }
     throw new Error('不该走到这里');
   };
-  const provider = createBflProvider({ apiKey: KEY, baseUrl: BASE, model: 'flux-pro-1.1', fetchImpl });
-  const { taskId } = await provider.submit({ operation: 'generate', prompt: 'a vase' });
+  const provider = createBflProvider({ apiKey: KEY, baseUrl: BASE, fetchImpl });
+  const { taskId } = await provider.submit({ operation: 'editWhole', prompt: 'a vase', image: rawCapture(await solid(512, 512, '#fff')) });
 
   assert.equal((await provider.poll(taskId)).status, 'RUNNING', '第一次查不到只能当没查到');
   assert.equal((await provider.poll(taskId)).status, 'RUNNING', '第二次也一样');
@@ -645,8 +598,8 @@ test('连续三次查不到才认定任务真的没了，且文案不再让你�
     if (init.method === 'POST') return { ok: true, status: 200, text: async () => JSON.stringify({ id: 'task-lost', polling_url: BASE + '/v1/get_result?id=task-lost' }) };
     return { ok: false, status: 404, text: async () => JSON.stringify({ status: 'Task not found' }) };
   };
-  const provider = createBflProvider({ apiKey: KEY, baseUrl: BASE, model: 'flux-pro-1.1', fetchImpl });
-  const { taskId } = await provider.submit({ operation: 'generate', prompt: 'a vase' });
+  const provider = createBflProvider({ apiKey: KEY, baseUrl: BASE, fetchImpl });
+  const { taskId } = await provider.submit({ operation: 'editWhole', prompt: 'a vase', image: rawCapture(await solid(512, 512, '#fff')) });
 
   await provider.poll(taskId);
   await provider.poll(taskId);
@@ -659,12 +612,17 @@ test('连续三次查不到才认定任务真的没了，且文案不再让你�
 
 test('提交时的 404 仍然指向模型名/地址，两种 404 不能混为一谈', async () => {
   const fetchImpl = async () => ({ ok: false, status: 404, text: async () => JSON.stringify({ detail: 'Not Found' }) });
-  const provider = createBflProvider({ apiKey: KEY, baseUrl: BASE, model: 'no-such-model', fetchImpl });
-  await assert.rejects(() => provider.submit({ operation: 'generate', prompt: 'a vase' }), (error) => {
-    assert.equal(error.code, 'BFL_MODEL_MISSING');
-    assert.match(error.message, /模型名/);
-    return true;
-  });
+  const provider = createBflProvider({ apiKey: KEY, baseUrl: BASE, fetchImpl });
+  const png = await solid(512, 512, '#fff');
+  await assert.rejects(
+    () => provider.submit({ operation: 'editWhole', prompt: 'a vase', image: rawCapture(png) }),
+    (error) => {
+      // 提交阶段的 404 只可能是「端点/地址不对」。文案仍要说清是地址那一层，
+      // 不能和「轮询查不到任务」混为一谈。
+      assert.equal(error.code, 'BFL_MODEL_MISSING');
+      assert.match(error.message, /模型名|地址/);
+      return true;
+    });
 });
 
 // ── 响应体卡住 ────────────────────────────────────────────────────────────
@@ -679,9 +637,10 @@ test('拿到响应头但读不到 body 时按超时失败，不会无限挂住',
     // 永不 settle：模拟代理只转发了响应头
     text: () => new Promise(() => {})
   });
-  const provider = createBflProvider({ apiKey: KEY, baseUrl: BASE, model: 'flux-pro-1.1', fetchImpl, requestTimeoutMs: 120 });
+  const provider = createBflProvider({ apiKey: KEY, baseUrl: BASE, fetchImpl, requestTimeoutMs: 120 });
+  const png = await solid(512, 512, '#fff');
   await assert.rejects(
-    () => provider.submit({ operation: 'generate', prompt: 'a vase' }),
+    () => provider.submit({ operation: 'editWhole', prompt: 'a vase', image: rawCapture(png) }),
     (error) => {
       assert.equal(error.code, 'BFL_TIMEOUT');
       assert.match(error.message, /响应头/, '要说清楚是「头到了、体没到」，否则用户会去改 Key 或模型名');

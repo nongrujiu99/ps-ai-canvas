@@ -69,7 +69,7 @@ test('runtime builds the Gemini provider with the saved address, model and key',
   const server = createRuntime({ channelStore: channels, clientToken: TOKEN, providerFactory: providerStub(calls, 'remote-id') });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
-    const status = await postJob(server, { operation: 'generate', prompt: '花瓶' });
+    const status = await postJob(server, { operation: 'editWhole', prompt: '改成黄昏', image: await solidPng() });
     assert.equal(status, 202);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(calls.length, 1);
@@ -82,28 +82,8 @@ test('runtime builds the Gemini provider with the saved address, model and key',
   }
 });
 
-// 扩图固定走 BFL。BFL 没有「业务空间」这个概念，配置检查只认 API Key——
-// 如果按 Gemini 那套（地址 + 模型）去校验，选了 FLUX 会被判成「没配置」。
-test('runtime routes 文生图 to BFL when the user picks it, without asking for a workspace', async () => {
-  const { createRuntime } = require('../src/main');
-  const calls = [];
-  const channels = isolatedChannels();
-  await channels.save({ bfl: { apiKey: 'bfl-test-only', model: 'flux-2-pro-preview' }, generate: 'bfl' });
-
-  const server = createRuntime({ channelStore: channels, clientToken: TOKEN, providerFactory: providerStub(calls, 'bfl-remote') });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const status = await postJob(server, { operation: 'generate', prompt: 'a vase' });
-    assert.equal(status, 202, 'BFL 没有 workspaceId，也不该被配置检查拦下');
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].kind, 'bfl');
-    assert.equal(calls[0].model, 'flux-2-pro-preview');
-    assert.equal(calls[0].apiKey, 'bfl-test-only');
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
-});
+// 文生图路由已随 generate 下线（2026-12-11）：渠道表里不再有「文生图走谁」这一项，
+// BFL 只在扩图这条固定路由上被使用。原用例「runtime routes 文生图 to BFL」随之删除。
 
 // 大照片扩图改走 Gemini 整图一次扩（2026-11-27）。
 // 背景：FLUX 的 expand 端点单次只能吃约 6.7MP，超过就只能分块；而分块的每一窗只
@@ -112,6 +92,15 @@ test('runtime routes 文生图 to BFL when the user picks it, without asking for
 //
 // 任务体必须是**真 PNG**：/v1/jobs 在校验之后还会解一次图（留原图缩略图、反推透明区），
 // 随便塞一段 base64 会先被解码器拦成 INTERNAL_ERROR，根本走不到渠道选择。
+// 普通的不透明小图：给 editWhole 这类「只要有底图就能过契约」的用例当素材。
+// 不能用 canvasPng——它带透明区，会被 inspectImage 判成不规则透明而提前拦下。
+// 边长不能小于 512：inspectImage 的尺寸下限就是 512。
+async function solidPng(width = 512, height = 512) {
+  const sharp = require('sharp');
+  const png = await sharp({ create: { width, height, channels: 3, background: '#8899aa' } }).png().toBuffer();
+  return { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') };
+}
+
 async function canvasPng(width, height, photoBottom) {
   const sharp = require('sharp');
   const photo = await sharp({ create: { width, height: photoBottom, channels: 3, background: '#6d7f92' } })
@@ -242,6 +231,7 @@ test('runtime refuses a job whose channel is missing and says which channel to c
   const server = createRuntime({ channelStore: channels, clientToken: TOKEN, providerFactory: providerStub([], 'never') });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
+    const image = await solidPng();
     const status = await new Promise((resolve, reject) => {
       const req = http.request({
         hostname: '127.0.0.1',
@@ -255,7 +245,7 @@ test('runtime refuses a job whose channel is missing and says which channel to c
         res.on('end', () => resolve({ code: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') }));
       });
       req.on('error', reject);
-      req.end(JSON.stringify({ operation: 'generate', prompt: 'x' }));
+      req.end(JSON.stringify({ operation: 'editWhole', prompt: 'x', image }));
     });
     assert.equal(status.code, 409);
     assert.match(status.body.message, /Gemini/);

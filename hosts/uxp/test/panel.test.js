@@ -20,14 +20,15 @@ test('UXP controller previews a result and applies its raw pixels only after acc
 
 test('stopping a running job keeps late poll results out of the preview', async () => {
   let finishPoll;
-  const host = { openSeparate: async () => ({}) };
+  const host = { capture: async () => ({ image: { kind: 'rgba' }, mask: { kind: 'gray8' }, context: {} }), openSeparate: async () => ({}) };
   const service = {
+    inspect: async () => ({ selectionKind: 'inside' }),
     start: async () => ({ jobId: 'id' }),
     get: () => new Promise((resolve) => { finishPoll = resolve; }),
     cancel: async () => ({ status: 'cancelled' }),
   };
   const controller = createController({ host, service, wait: async () => {} });
-  const running = controller.run({ mode: 'generate', prompt: '花瓶' });
+  const running = controller.run({ mode: 'edit' });
   while (!finishPoll) await new Promise((resolve) => setImmediate(resolve));
   await controller.cancel();
   finishPoll({ status: 'succeeded', resultCount: 1 });
@@ -128,4 +129,55 @@ test('upscale on UXP opens the result as a new document', async () => {
   await controller.accept(0);
   assert.ok(calls.some((c) => c[0] === 'openSeparate'));
   assert.equal(calls.filter((c) => c[0] === 'apply').length, 0);
+});
+
+// ── 抠图 / 分层（v1.24，Wave 2）──────────────────────────────
+// 与 CEP 侧同一套契约：整画布作业、不需要选区、没有遮罩也不能落成扩图。
+test('UXP 抠图抓整画布、不做 inspect，空 mask 也不许落成扩图', async () => {
+  const calls = [];
+  const result = { preview: 'data:image/png;base64,AA==', loadRaw: async () => ({ width: 2, height: 2, data: new Uint8Array(16) }) };
+  const host = {
+    capture: async (operation) => { calls.push(['capture', operation]); return { image: { kind: 'rgba' }, mask: null, context: { documentId: 1 } }; },
+    apply: async () => { calls.push(['apply']); return { layerId: 5 }; }
+  };
+  const service = {
+    inspect: async () => { calls.push(['inspect']); return {}; },
+    start: async (job) => { calls.push(['start', job]); return { jobId: 'id' }; },
+    get: async () => ({ status: 'succeeded', resultCount: 1 }),
+    result: async () => result
+  };
+  const controller = createController({ host, service, wait: async () => {} });
+  controller.setMode('cutout');
+  await controller.run({ mode: 'cutout', prompt: '', quality: 'high' });
+
+  assert.deepEqual(calls[0], ['capture', 'cutout']);
+  assert.equal(calls.filter((c) => c[0] === 'inspect').length, 0);
+  const job = calls.find((c) => c[0] === 'start')[1];
+  assert.equal(job.operation, 'cutout');
+  assert.equal(job.mask, undefined);
+  assert.equal(job.scales, undefined);
+  assert.equal(job.tier, undefined);
+  assert.ok(controller.state().capture, '抠图结果贴回原文档，capture 要留着');
+});
+
+test('UXP 分层按 N 张取结果，应用时一次铺成 N 层', async () => {
+  const calls = [];
+  const results = [1, 2, 3].map((i) => ({ preview: 'data:image/png;base64,L' + i, loadRaw: async () => ({ width: 2, height: 2, data: new Uint8Array(16) }) }));
+  let n = 0;
+  const host = {
+    capture: async (operation) => { calls.push(['capture', operation]); return { image: { kind: 'rgba' }, mask: null, context: { documentId: 1 } }; },
+    apply: async () => { calls.push(['apply']); return {}; },
+    applyLayers: async (list, capture) => { calls.push(['applyLayers', list.length, !!capture]); return { layers: [{}, {}, {}] }; }
+  };
+  const service = { inspect: async () => ({}), start: async (job) => { calls.push(['start', job]); return { jobId: 'id' }; }, get: async () => ({ status: 'succeeded', resultCount: 3 }), result: async () => results[n++ % 3] };
+  const controller = createController({ host, service, wait: async () => {} });
+  controller.setMode('decompose');
+  await controller.run({ mode: 'decompose', prompt: '', layers: 3 });
+
+  assert.deepEqual(calls[0], ['capture', 'decompose']);
+  assert.equal(controller.state().previews.length, 3, 'N 张结果都要取回来');
+  await controller.accept(0);
+  assert.deepEqual(calls.find((c) => c[0] === 'applyLayers'), ['applyLayers', 3, true]);
+  assert.equal(calls.filter((c) => c[0] === 'apply').length, 0, '不能只贴第一层');
+  assert.match(controller.state().message, /3 个图层/);
 });

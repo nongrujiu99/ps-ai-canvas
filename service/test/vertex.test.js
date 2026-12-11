@@ -11,7 +11,9 @@ const {
   vertexRoot,
   planPaddedCanvas,
   PROBE_MODEL,
-  IMAGE_MODELS
+  IMAGE_MODELS,
+  GEMINI_NATIVE_MODELS,
+  VERTEX_MODELS
 } = require('../src/providers/vertex');
 const { createChannelProbe } = require('../src/channel-probe');
 
@@ -252,25 +254,6 @@ test('expand retries once when the new strip comes back with no texture at all',
   assert.match(retry.contents[0].parts[1].text, /上一版/, '重画要说清上一版错在哪');
 });
 
-test('text-to-image sends the documented generation config', async () => {
-  const calls = [];
-  const replyPng = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#ffffff' } }).png().toBuffer();
-  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(replyPng.toString('base64')); };
-  const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'gemini-nano-banana-2.1' });
-
-  await provider.submit({ operation: 'generate', prompt: '一只白猫', size: '1024*1024', n: 1 });
-  const body = JSON.parse(calls[0].init.body);
-  assert.equal(body.contents[0].parts.length, 1);
-  assert.equal(body.contents[0].parts[0].text, '一只白猫');
-  assert.deepEqual(body.generationConfig.responseModalities, ['IMAGE']);
-  assert.deepEqual(body.generationConfig.imageConfig, { aspectRatio: '1:1', imageSize: '1K' });
-  // 没填种子也要摇一个发出去：这张模型的种子是真生效的，不传就等于「这次用了什么
-  // 种子没人知道」，出了满意的一张没法复现。
-  assert.ok(Number.isInteger(body.generationConfig.seed), '留空时要自己摇一个种子');
-  assert.ok(body.generationConfig.seed >= 0 && body.generationConfig.seed <= 2147483647);
-  assert.equal(calls[0].url, BASE + '/publishers/google/models/gemini-nano-banana-2.1:generateContent');
-});
-
 test('a candidate without inlineData reports what the model said', async () => {
   const { png } = await canvasWithBottomStrip();
   const fetchImpl = async () => ({
@@ -310,7 +293,8 @@ test('a dropped connection is retried instead of being blamed on the config', as
   const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
   const started = Date.now();
 
-  const job = await provider.submit({ operation: 'generate', prompt: '一只白猫', size: '1024*1024', n: 1 });
+  const { png } = await canvasWithBottomStrip();
+  const job = await provider.submit({ operation: 'editWhole', prompt: '换背景', image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') } });
   assert.equal(attempts, 2, '第一次 reset 之后必须自己再发一次');
   assert.ok(Date.now() - started >= 600, '重试要有退避，不能立刻打回去');
   const state = await provider.poll(job.taskId);
@@ -328,7 +312,8 @@ test('a connection that keeps dropping still ends with an actionable message', a
     throw error;
   };
   const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
-  await assert.rejects(provider.submit({ operation: 'generate', prompt: 'x', size: '1024*1024', n: 1 }), (error) => {
+  const { png } = await canvasWithBottomStrip();
+  await assert.rejects(provider.submit({ operation: 'editWhole', prompt: 'x', image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') } }), (error) => {
     assert.equal(error.code, 'VERTEX_UNREACHABLE');
     assert.match(error.message, /ECONNRESET/);
     return true;
@@ -413,71 +398,21 @@ test('the provider refuses a non-vertex address instead of silently mis-calling'
 // 内置清单是 Express Mode 唯一的模型来源：它必须只含实测存在的模型 ID。
 // Nano Banana 是昵称不是 ID——gemini-nano-banana-2.1 在 Vertex 上一律 404 NOT_FOUND，
 // 把它列进来等于给人一个必然失败的选项。
-test('built-in image models only list ids that exist on vertex', () => {
+test('built-in image models only list ids that exist, and differ per endpoint', () => {
+  // 2026-12-11 实测：gemini-nano-banana-3 就是正式模型 ID（generativelanguage 上返回 200）。
+  // 旧认知「nano banana 只是产品昵称」对 2.x 成立，对 3 不成立——那条断言已随实测更新。
+  assert.ok(GEMINI_NATIVE_MODELS.includes('gemini-nano-banana-3'));
+  assert.equal(GEMINI_NATIVE_MODELS[0], 'gemini-nano-banana-3', 'native 端点默认用 NB3');
+  // Vertex 清单不列 NB3：那条路要 OAuth + locations/global，AI Studio Key 用不了，
+  // 列在面板里只会让用户选了之后吃 404。
+  assert.ok(!VERTEX_MODELS.some((id) => /nano-banana/.test(id)));
+  assert.equal(VERTEX_MODELS[0], 'gemini-3.1-flash-image', 'Vertex 默认模型保持原样');
   assert.ok(IMAGE_MODELS.includes('gemini-3.1-flash-image'), '新一代主力要在清单里');
   assert.ok(IMAGE_MODELS.includes('gemini-3-pro-image'), 'pro 档要在清单里');
-  assert.equal(IMAGE_MODELS[0], 'gemini-3.1-flash-image', '默认模型应当是实测可用的那个');
-  assert.ok(!IMAGE_MODELS.some((id) => /nano-banana/.test(id)), '昵称不能当模型 ID');
   const padded = planPaddedCanvas({ width: 2048, height: 2844 });
   assert.equal(padded.ratio, '3:4');
   assert.equal(padded.width, 2133);
   assert.equal(padded.top, 0);
-});
-
-// ── 生图参数要真的生效 ──────────────────────────────────────────────────────
-// imageConfig.imageSize 只是档位：2K 的 16:9 实测回来是 2752×1536，比面板上写的
-// 2048×1152 大一圈。不缩回去的话，面板的「输出尺寸」就是假的，用户拿到的图还得自己缩放。
-test('generate returns exactly the size the panel asked for', async () => {
-  const tierPng = await sharp({ create: { width: 2752, height: 1536, channels: 3, background: '#3a5f8a' } }).png().toBuffer();
-  const calls = [];
-  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(tierPng.toString('base64')); };
-  const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY });
-
-  const job = await provider.submit({ operation: 'generate', prompt: '一只白猫', size: '2048*1152', n: 1 });
-  const state = await provider.poll(job.taskId);
-  const meta = await sharp(await provider.download(state.resultUrls[0])).metadata();
-
-  assert.equal(meta.width, 2048, '宽度要被缩回面板写的尺寸');
-  assert.equal(meta.height, 1152);
-  const body = JSON.parse(calls[0].init.body);
-  assert.equal(body.generationConfig.imageConfig.aspectRatio, '16:9');
-  assert.equal(body.generationConfig.imageConfig.imageSize, '2K');
-});
-
-// 4K 档：面板上能选 4096×… 了，档位要真的发成 4K，回来还要按面板写的尺寸落地——
-// 否则「选 4K」只是让模型多跑一会儿，拿到的仍是一张型号对不上面板的图。
-test('generate asks for the 4K tier and still lands on the exact requested size', async () => {
-  const tierPng = await sharp({ create: { width: 4800, height: 2700, channels: 3, background: '#3a5f8a' } }).png().toBuffer();
-  const calls = [];
-  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(tierPng.toString('base64')); };
-  const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY });
-
-  const job = await provider.submit({ operation: 'generate', prompt: '一只白猫', size: '4096*2304', n: 1 });
-  const state = await provider.poll(job.taskId);
-  const meta = await sharp(await provider.download(state.resultUrls[0])).metadata();
-
-  assert.equal(meta.width, 4096, '宽度要被缩回面板写的尺寸');
-  assert.equal(meta.height, 2304);
-  const body = JSON.parse(calls[0].init.body);
-  assert.equal(body.generationConfig.imageConfig.aspectRatio, '16:9');
-  assert.equal(body.generationConfig.imageConfig.imageSize, '4K');
-});
-
-// 候选数量与种子：Vertex 一次只回一个候选（传 candidateCount 会 400），但 seed 是
-// 合法字段。面板上两个输入框都在，行为必须一致——能发的发出去，做不到的说清楚。
-test('generate forwards the seed and admits when only one candidate is possible', async () => {
-  const png = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#888888' } }).png().toBuffer();
-  const calls = [];
-  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(png.toString('base64')); };
-  const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY });
-
-  const job = await provider.submit({ operation: 'generate', prompt: '一只白猫', size: '1024*1024', n: 3, seed: 1234 });
-
-  assert.equal(calls.length, 1, 'candidateCount 传了就 400，只能发一次');
-  const body = JSON.parse(calls[0].init.body);
-  assert.equal(body.generationConfig.seed, 1234, '种子要真的发出去，否则输入框是摆设');
-  assert.equal(body.generationConfig.candidateCount, undefined, '不能传 candidateCount');
-  assert.match(job.notice, /一次只出一张/, '只出一张时必须说出来');
 });
 
 // ── 连不上 ≠ 等太久 ─────────────────────────────────────────────────────────
@@ -491,7 +426,8 @@ test('a DNS failure is reported as unreachable, not as a slow model', async () =
     throw error;
   };
   const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
-  await assert.rejects(provider.submit({ operation: 'generate', prompt: 'x', size: '1024*1024', n: 1 }), (error) => {
+  const { png } = await canvasWithBottomStrip();
+  await assert.rejects(provider.submit({ operation: 'editWhole', prompt: 'x', image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') } }), (error) => {
     assert.equal(error.code, 'VERTEX_UNREACHABLE');
     assert.doesNotMatch(error.message, /秒内没有返回/, '连不上的请求不能报成超时');
     assert.match(error.message, /ENOTFOUND/);
@@ -510,7 +446,8 @@ test('a deterministic connect failure is not retried', async () => {
     throw error;
   };
   const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
-  await assert.rejects(provider.submit({ operation: 'generate', prompt: 'x', size: '1024*1024', n: 1 }));
+  const { png } = await canvasWithBottomStrip();
+  await assert.rejects(provider.submit({ operation: 'editWhole', prompt: 'x', image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') } }));
   assert.equal(attempts, 1, '代理端口没开就不是抖动，重试没有意义');
 });
 
@@ -528,7 +465,8 @@ test('a proxy handshake abort is classified as connect, not as a wait timeout', 
     return vertexReply((await sharp({ create: { width: 32, height: 32, channels: 3, background: '#fff' } }).png().toBuffer()).toString('base64'));
   };
   const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
-  await provider.submit({ operation: 'generate', prompt: 'x', size: '1024*1024', n: 1 });
+  const { png } = await canvasWithBottomStrip();
+  await provider.submit({ operation: 'editWhole', prompt: 'x', image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') } });
   assert.equal(attempts, 2, '握手超时属于抖动，要再试一次');
 });
 
@@ -543,7 +481,8 @@ test('a real wait timeout reports the seconds it actually waited', async () => {
     });
   };
   const provider = createVertexProvider({ fetchImpl, baseUrl: BASE, apiKey: KEY, model: 'gemini-3.1-flash-image', requestTimeoutMs: 120 });
-  await assert.rejects(provider.submit({ operation: 'generate', prompt: 'x', size: '1024*1024', n: 1 }), (error) => {
+  const { png } = await canvasWithBottomStrip();
+  await assert.rejects(provider.submit({ operation: 'editWhole', prompt: 'x', image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') } }), (error) => {
     assert.equal(error.code, 'VERTEX_TIMEOUT');
     assert.match(error.message, /0 秒内没有回话|秒内没有回话/);
     return true;
@@ -609,4 +548,563 @@ test('upscale pads an off-ratio canvas and crops the padding back without scalin
   // 从 x = 50×2 = 100 处裁回来，比例与原画布一致。
   assert.equal(meta.width, 1800);
   assert.equal(meta.height, 1600);
+});
+
+// ── Gemini API（native）与 Vertex 是两套路径 ────────────────────────────────
+// generativelanguage 的模型段就是 /models/{id}；只有 Vertex 才需要
+// /publishers/google/models/。2026-12-11 真机实测：NB3 在这条 /models 路径上
+// 工作正常，而用它拼 publishers 路径会 404。
+test('Gemini API 地址拼 /models/{id}，Vertex 地址保持 publishers 路径', () => {
+  const genai = 'https://generativelanguage.googleapis.com/v1beta';
+  assert.equal(
+    vertexGenerateUrl(genai, 'gemini-nano-banana-3'),
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent'
+  );
+  // 少写版本号也要能收敛成 /v1beta（不是 /v1）
+  assert.equal(
+    vertexGenerateUrl('https://generativelanguage.googleapis.com', 'gemini-nano-banana-3'),
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent'
+  );
+  // Vertex 侧一个字都不变
+  assert.equal(
+    vertexGenerateUrl(BASE, 'gemini-3.1-flash-image'),
+    'https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.1-flash-image:generateContent'
+  );
+});
+
+test('NB3 在内置清单里，Gemini API 渠道默认用它，Vertex 渠道保持原默认', () => {
+  assert.ok(IMAGE_MODELS.includes('gemini-nano-banana-3'));
+  const native = createVertexProvider({ baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKey: KEY });
+  assert.equal(native.model, 'gemini-nano-banana-3');
+  // Vertex 侧老用户没有 NB3 权限，不能因为清单更新就把默认模型换掉
+  const vertex = createVertexProvider({ baseUrl: BASE, apiKey: KEY });
+  assert.equal(vertex.model, 'gemini-3.1-flash-image');
+});
+
+// 连通测试走同一条 URL 规则：探针打错路径，会把「地址填错」误报成「Key 不对」。
+test('Gemini API 渠道的连通测试打 /models 路径，不发 publishers', async () => {
+  let seen = '';
+  const probe = createChannelProbe({
+    fetchImpl: async (url) => { seen = String(url); return { ok: true, status: 200, text: async () => '{}' }; }
+  });
+  const result = await probe({ baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKey: KEY, model: 'gemini-nano-banana-3' });
+  assert.equal(result.ok, true);
+  assert.match(seen, /\/v1beta\/models\/[^/]+:generateContent$/);
+  assert.equal(seen.includes('publishers'), false);
+});
+
+// ── T5：NB3 的选区编辑走二进制遮罩 ──────────────────────────────────────────
+// 旧做法是「选区 + 30% 上下文整块重画再贴回」：选区外那圈上下文会被轻微重画，
+// 用户在照片上能看到一圈方框印子。NB3 支持 BASE_IMAGE / MASK 二进制遮罩后，
+// 改成「只让模型改白区」，并用遮罩做羽化混合，遮罩外逐字节不变。
+// 2026-12-11 真机实测：imageMetadata 被接受，遮罩外逐像素差 0.3/255。
+
+const NATIVE = 'https://generativelanguage.googleapis.com/v1beta';
+
+async function maskEditScene({ transparentCanvas = false } = {}) {
+  const W = 512;
+  const H = 704;
+  const pixels = Buffer.alloc(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      pixels[i] = 30; pixels[i + 1] = 40; pixels[i + 2] = 50;
+      // 画布带透明区时（扩图后常见），遮罩编辑仍然要能发出去：
+      // 官方要求「底图必须完全不透明」，透明像素会被 400 拒掉。
+      pixels[i + 3] = transparentCanvas && x < 40 ? 0 : 255;
+    }
+  }
+  const png = await sharp(pixels, { raw: { width: W, height: H, channels: 4 } }).png().toBuffer();
+  const mask = await sharp({ create: { width: W, height: H, channels: 3, background: '#000000' } })
+    .composite([{ input: await sharp({ create: { width: 200, height: 200, channels: 3, background: '#ffffff' } }).png().toBuffer(), left: 100, top: 100 }])
+    .png().toBuffer();
+  return { W, H, png, mask };
+}
+
+test('NB3 的选区编辑发 BASE_IMAGE / MASK 元数据，且不再传 imageConfig 与种子', async () => {
+  const { png, mask } = await maskEditScene();
+  const calls = [];
+  const red = await sharp({ create: { width: 320, height: 320, channels: 3, background: '#ff0000' } }).png().toBuffer();
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(red.toString('base64')); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY });
+
+  await provider.submit({
+    operation: 'editMasked',
+    prompt: '把这块换成一盏黄铜落地灯',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') },
+    mask: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + mask.toString('base64') }
+  });
+
+  assert.equal(calls.length, 1);
+  const body = JSON.parse(calls[0].init.body);
+  const parts = body.contents[0].parts;
+  assert.equal(parts[0].imageMetadata.referenceType, 'BASE_IMAGE');
+  assert.equal(parts[1].imageMetadata.referenceType, 'MASK');
+  assert.equal(parts[2].text, '把这块换成一盏黄铜落地灯');
+  // 遮罩编辑的输出尺寸由底图决定，传档位/比例/种子都可能被 400 拒掉（种子对 NB3 必炸）
+  assert.equal(body.generationConfig.imageConfig, undefined);
+  assert.equal(body.generationConfig.seed, undefined);
+  // 遮罩必须是纯黑白：灰度灰边会被模型当成半透明选区
+  const sentMask = await sharp(Buffer.from(parts[1].inlineData.data, 'base64')).greyscale().raw().toBuffer();
+  const values = new Set(sentMask);
+  assert.deepEqual([...values].sort((a, b) => a - b), [0, 255]);
+  // 官方要求底图完全不透明
+  const { data: baseRaw, info } = await sharp(Buffer.from(parts[0].inlineData.data, 'base64')).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  let transparency = 0;
+  for (let i = 3; i < baseRaw.length; i += info.channels) if (baseRaw[i] < 255) transparency++;
+  assert.equal(transparency, 0, '带透明像素的底图会被官方 400 拒掉，必须先压平');
+});
+
+// 真机 2026-12-11：用户在 800×800 上框满整张画布点「溶图」，遮罩全白、描述框又空着，
+// 模型把整幅重画了一遍——产品被换成另一台长得像的，五个道具和窗影全没了。
+// 全白遮罩在语义上已经不是「改选区」而是「重画整张」，那不是这个操作能做的事；
+// 而且必须拦在发请求之前，别让用户为一次「整图重绘」付钱。
+test('全白遮罩在发请求之前就被拒绝，并指名该用哪个模式', async () => {
+  const { W, H, png } = await maskEditScene();
+  const white = await sharp({ create: { width: W, height: H, channels: 3, background: '#ffffff' } }).png().toBuffer();
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply('AAAA'); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY });
+
+  await assert.rejects(provider.submit({
+    operation: 'editMasked',
+    prompt: '午后左侧窗光，产品下方一层柔和接触阴影',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') },
+    mask: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + white.toString('base64') }
+  }), { code: 'WHOLE_CANVAS_SELECTION' });
+  assert.equal(calls.length, 0, '拦在 call() 之前：这次一个请求都不该发出去');
+});
+
+// 门槛不能把「框得很满但还留了一圈桌面」误伤掉，也不能对老模型的矩形路径网开一面：
+// 没有遮罩能力的模型按选区矩形算面积，同样会发生整幅重画。
+test('选框占比超过九成才算整图重绘，九成以下照常放行', async () => {
+  const { W, H, png } = await maskEditScene();
+  const red = await sharp({ create: { width: 320, height: 320, channels: 3, background: '#ff0000' } }).png().toBuffer();
+
+  async function run(whiteHeight) {
+    const mask = await sharp({ create: { width: W, height: H, channels: 3, background: '#000000' } })
+      .composite([{ input: await sharp({ create: { width: W, height: whiteHeight, channels: 3, background: '#ffffff' } }).png().toBuffer(), left: 0, top: 0 }])
+      .png().toBuffer();
+    const calls = [];
+    const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(red.toString('base64')); };
+    // 老模型：没有 MASK 能力，只能走「选区矩形 + 30% 上下文」
+    const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
+    return provider.submit({
+      operation: 'editMasked',
+      prompt: '午后左侧窗光',
+      image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') },
+      mask: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + mask.toString('base64') }
+    }).then(() => ({ ok: true, sent: calls.length }), (error) => ({ ok: false, code: error.code, sent: calls.length }));
+  }
+
+  const wide = await run(Math.round(H * 0.95));
+  assert.equal(wide.ok, false);
+  assert.equal(wide.code, 'WHOLE_CANVAS_SELECTION');
+  assert.equal(wide.sent, 0);
+
+  const local = await run(Math.round(H * 0.8));
+  assert.equal(local.ok, true, '八成画面仍当正常选区编辑，不打扰');
+  assert.equal(local.sent, 1);
+});
+
+// 质量档（v1.23，面板参数行里的「快速 / 标准 / 精细」）。
+// 字段位置只有一种写法成立，探针实测过：
+//   generationConfig.thinkingConfig.thinkingLevel = MINIMAL / MEDIUM / HIGH  → 200
+//   generationConfig.thinkingLevel（平铺）                                   → 400 Unknown name
+//   thinkingLevel = LOW                                                      → 400 Thinking level LOW is not supported
+// 所以这里断言的是「恰好包在 thinkingConfig 里」且「映射成大写」，
+// 不是「body 里出现了 high 这个词」——后者换个位置也能过，等于没验。
+test('质量档落成 generationConfig.thinkingConfig.thinkingLevel，大小写按枚举映射', async () => {
+  const { png, mask } = await maskEditScene();
+  const red = await sharp({ create: { width: 320, height: 320, channels: 3, background: '#ff0000' } }).png().toBuffer();
+
+  async function bodyFor(quality, operation) {
+    const calls = [];
+    const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(red.toString('base64')); };
+    const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY });
+    await provider.submit({
+      operation: operation || 'editMasked',
+      prompt: '把这块换成一盏黄铜落地灯',
+      image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') },
+      mask: operation === 'editWhole' ? undefined : { kind: 'encoded', dataUrl: 'data:image/png;base64,' + mask.toString('base64') },
+      ...(quality === undefined ? {} : { quality })
+    });
+    return JSON.parse(calls[0].init.body);
+  }
+
+  const high = await bodyFor('high');
+  assert.deepEqual(high.generationConfig.thinkingConfig, { thinkingLevel: 'HIGH' });
+  assert.equal(high.generationConfig.thinkingLevel, undefined, '平铺写法会被 400 拒掉（Unknown name）');
+
+  assert.deepEqual((await bodyFor('minimal')).generationConfig.thinkingConfig, { thinkingLevel: 'MINIMAL' });
+  assert.deepEqual((await bodyFor('MEDIUM', 'editWhole')).generationConfig.thinkingConfig, { thinkingLevel: 'MEDIUM' });
+
+  // 不传质量档 = 不发这个字段。硬塞一个 MEDIUM 会让「用户没选」和「用户选了标准」变成同一件事。
+  assert.equal((await bodyFor(undefined)).generationConfig.thinkingConfig, undefined);
+});
+
+// 旧模型（NB2 / NB Pro）不支持 thinkingLevel：传了不是被忽略，是 400。
+// 面板并不知道当前模型是哪个，所以把旋钮关掉的责任在 provider——它同时还要在
+// notice 里说清楚，否则用户看着「精细」档位却拿到标准质量，会以为旋钮坏了。
+test('旧模型不发送质量档，并在 notice 里说明本次按默认质量出图', async () => {
+  const { png } = await maskEditScene();
+  const red = await sharp({ create: { width: 320, height: 320, channels: 3, background: '#ff0000' } }).png().toBuffer();
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(red.toString('base64')); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
+
+  const result = await provider.submit({
+    operation: 'editWhole',
+    prompt: '改成黄昏的光',
+    quality: 'high',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') }
+  });
+
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(body.generationConfig.thinkingConfig, undefined);
+  assert.match(String(result.notice || ''), /质量/);
+});
+
+test('遮罩编辑的结果：画布尺寸不变，遮罩外逐字节一致，遮罩内换成模型结果', async () => {
+  const { W, H, png, mask } = await maskEditScene();
+  const red = await sharp({ create: { width: 320, height: 320, channels: 3, background: '#ff0000' } }).png().toBuffer();
+  const provider = createVertexProvider({
+    fetchImpl: async () => vertexReply(red.toString('base64')),
+    baseUrl: NATIVE,
+    apiKey: KEY
+  });
+
+  const submitted = await provider.submit({
+    operation: 'editMasked',
+    prompt: '换成红色',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') },
+    mask: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + mask.toString('base64') }
+  });
+  const out = await provider.download((await provider.poll(submitted.taskId)).resultUrls[0]);
+  const before = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const after = await sharp(out).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  assert.equal(after.info.width, W);
+  assert.equal(after.info.height, H);
+
+  const px = (buf, x, y) => {
+    const i = (y * W + x) * buf.info.channels;
+    return [buf.data[i], buf.data[i + 1], buf.data[i + 2], buf.data[i + 3]];
+  };
+  // 遮罩外的取样点：四角与选区边上 10px 处
+  for (const [x, y] of [[5, 5], [500, 20], [20, 700], [490, 690], [90, 200], [310, 200], [200, 90], [200, 310]]) {
+    assert.deepEqual(px(after, x, y), px(before, x, y), `(${x},${y}) 在选区外，必须逐字节不变`);
+  }
+  assert.deepEqual(px(after, 200, 200).slice(0, 3), [255, 0, 0], '选区内应当换成模型画的内容');
+});
+
+test('全黑遮罩在发请求前就被拒，不会白花一次钱', async () => {
+  const { W, H, png } = await maskEditScene();
+  const black = await sharp({ create: { width: W, height: H, channels: 3, background: '#000000' } }).png().toBuffer();
+  let called = 0;
+  const provider = createVertexProvider({
+    fetchImpl: async () => { called++; return vertexReply(''); },
+    baseUrl: NATIVE,
+    apiKey: KEY
+  });
+  await assert.rejects(provider.submit({
+    operation: 'editMasked',
+    prompt: 'x',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') },
+    mask: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + black.toString('base64') }
+  }), (error) => {
+    assert.equal(error.code, 'MASK_EMPTY');
+    return true;
+  });
+  assert.equal(called, 0);
+});
+
+test('旧模型没有遮罩能力，仍然走裁剪重绘那条路', async () => {
+  const { png, mask } = await maskEditScene();
+  const calls = [];
+  const red = await sharp({ create: { width: 320, height: 320, channels: 3, background: '#ff0000' } }).png().toBuffer();
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(red.toString('base64')); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
+  await provider.submit({
+    operation: 'editMasked',
+    prompt: 'x',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') },
+    mask: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + mask.toString('base64') }
+  });
+  const body = JSON.parse(calls[0].init.body);
+  // 旧路只有一个底图 + 提示词，没有 MASK 段
+  assert.equal(body.contents[0].parts.length, 2);
+  assert.equal(body.contents[0].parts[0].imageMetadata, undefined);
+  assert.ok(body.generationConfig.imageConfig.aspectRatio, '旧路仍然按档位出图');
+});
+
+test('能力表按模型区分：NB3 有遮罩与直通放大，旧模型没有', () => {
+  const { capsFor, MODEL_CAPS } = require('../src/providers/vertex');
+  assert.equal(capsFor('gemini-nano-banana-3').mask, true);
+  assert.equal(capsFor('gemini-nano-banana-3').upscale, true);
+  assert.equal(capsFor('gemini-nano-banana-3').seed, false);
+  assert.equal(capsFor('gemini-3.1-flash-image').mask, false);
+  assert.equal(capsFor('gemini-3.1-flash-image').upscale, false);
+  assert.equal(capsFor('gemini-3.1-flash-image').seed, true);
+  // 不认识的模型按保守处理：不开新能力，避免把未知模型打出 400
+  assert.equal(capsFor('some-unknown-image-model').mask, false);
+  assert.equal(capsFor('some-unknown-image-model').upscale, false);
+  assert.ok(MODEL_CAPS['gemini-nano-banana-3']);
+});
+
+// ── T6：NB3 的放大走 task=UPSCALE ─────────────────────────────────────────
+// 旧做法是「提示词 + AI 重绘」：构图大致保住，但小字和 LOGO 会被重画一遍，
+// 面板文案自己都写着「可能与原图不同」。NB3 有直通升采样，参数是
+// imageConfig.task = "UPSCALE" + imageSize，**不接受任何文本**（非空 text part 直接 400）。
+
+async function upscaleScene(width = 1024, height = 768) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+    <rect width="${width}" height="${height}" fill="#2b2b2b"/>
+    <rect x="${width * 0.1}" y="${height * 0.2}" width="${width * 0.5}" height="${height * 0.1}" fill="#e9a33f"/>
+    <text x="${width * 0.1}" y="${height * 0.75}" font-size="${Math.round(height * 0.16)}" fill="#ffffff">LOGO 2026</text>
+  </svg>`;
+  return sharp(Buffer.from(svg)).png().toBuffer();
+}
+
+test('NB3 的放大只发 task=UPSCALE，不拼提示词、不补画布', async () => {
+  const png = await upscaleScene();
+  const calls = [];
+  const up = await sharp({ create: { width: 2048, height: 1536, channels: 3, background: '#2b2b2b' } }).png().toBuffer();
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(up.toString('base64')); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY });
+
+  const job = await provider.submit({
+    operation: 'upscale',
+    tier: '2K',
+    prompt: '请把这张图放大',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') }
+  });
+
+  const body = JSON.parse(calls[0].init.body);
+  assert.deepEqual(body.generationConfig.imageConfig, { task: 'UPSCALE', imageSize: '2K' });
+  // 任何非空文本都会被 400 拒掉——放大不靠提示词
+  assert.equal(body.contents[0].parts.length, 1);
+  assert.equal(body.contents[0].parts[0].text, undefined);
+  // 送进去的就是原图本身（不补边），尺寸必须和画布一致
+  const sent = await sharp(Buffer.from(body.contents[0].parts[0].inlineData.data, 'base64')).metadata();
+  assert.equal(sent.width, 1024);
+  assert.equal(sent.height, 768);
+
+  const out = await provider.download((await provider.poll(job.taskId)).resultUrls[0]);
+  const meta = await sharp(out).metadata();
+  assert.equal(meta.width, 2048, '放大结果不能被缩回画布尺寸');
+  assert.equal(meta.height, 1536);
+  assert.match(job.notice, /直通放大|保持不变/);
+});
+
+test('放大默认 4K 档，且不会传 1K', async () => {
+  const png = await upscaleScene();
+  const calls = [];
+  const up = await sharp({ create: { width: 4096, height: 3072, channels: 3, background: '#2b2b2b' } }).png().toBuffer();
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(up.toString('base64')); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY });
+  await provider.submit({
+    operation: 'upscale',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') }
+  });
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(body.generationConfig.imageConfig.imageSize, '4K');
+});
+
+test('放大回图的宽高比跑偏时按原比例校正', async () => {
+  const png = await upscaleScene();
+  // 4:3 的输入，模型回了一张 2048x1600（约 1.28）——直接当结果会让用户的画布变形
+  const off = await sharp({ create: { width: 2048, height: 1600, channels: 3, background: '#2b2b2b' } }).png().toBuffer();
+  const provider = createVertexProvider({
+    fetchImpl: async () => vertexReply(off.toString('base64')),
+    baseUrl: NATIVE,
+    apiKey: KEY
+  });
+  const job = await provider.submit({
+    operation: 'upscale',
+    tier: '2K',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') }
+  });
+  const meta = await sharp(await provider.download((await provider.poll(job.taskId)).resultUrls[0])).metadata();
+  assert.equal(meta.width, 2048);
+  assert.equal(meta.height, 1536, '必须回到 4:3');
+});
+
+test('原图已经达到所选档位时明确说明这一档不会放大', async () => {
+  const png = await upscaleScene(4096, 2160);
+  const same = await sharp({ create: { width: 4096, height: 2160, channels: 3, background: '#2b2b2b' } }).png().toBuffer();
+  const provider = createVertexProvider({
+    fetchImpl: async () => vertexReply(same.toString('base64')),
+    baseUrl: NATIVE,
+    apiKey: KEY
+  });
+  const job = await provider.submit({
+    operation: 'upscale',
+    tier: '2K',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') }
+  });
+  assert.match(job.notice, /已经|不会放大/);
+});
+
+test('旧模型没有 UPSCALE 任务，仍然按提示词重绘，且结果回到画布尺寸', async () => {
+  const png = await upscaleScene();
+  const calls = [];
+  const up = await sharp({ create: { width: 2048, height: 1536, channels: 3, background: '#2b2b2b' } }).png().toBuffer();
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(up.toString('base64')); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY, model: 'gemini-3.1-flash-image' });
+  const job = await provider.submit({
+    operation: 'upscale',
+    tier: '2K',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') }
+  });
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(body.generationConfig.imageConfig.task, undefined, '旧模型传 task 会被 400');
+  assert.ok(body.contents[0].parts.some((part) => typeof part.text === 'string'), '旧路靠提示词重绘');
+  void job;
+});
+
+// ── 成本要带上真实档位（v1.23 / T7）─────────────────────────────────────
+// 只报 model 不报 tier，cost.js 只能按 1K 算：4K 放大于是报成 ¥0.23。
+// 档位是 provider 唯一知道的事实（它才是拼 imageConfig.imageSize 的那一方），
+// 所以这一项必须由这里上报，不能让 cost.js 去反推。
+test('直通放大把用户选的档位一起报进 cost', async () => {
+  const png = await sharp({ create: { width: 1024, height: 768, channels: 3, background: '#335577' } }).png().toBuffer();
+  const red = await sharp({ create: { width: 2048, height: 1536, channels: 3, background: '#ff0000' } }).png().toBuffer();
+  async function costFor(tier) {
+    const fetchImpl = async () => vertexReply(red.toString('base64'));
+    const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY });
+    const result = await provider.submit({
+      operation: 'upscale',
+      tier,
+      image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') }
+    });
+    return result.cost;
+  }
+
+  assert.equal((await costFor('4K')).tier, '4K');
+  assert.equal((await costFor('2K')).tier, '2K');
+  // 模型名必须是 NB3 才能在计价表里命中档位价；报一个空 model 会退回兜底价。
+  assert.equal((await costFor('4K')).model, 'gemini-nano-banana-3');
+});
+
+test('重绘类操作报的档位与请求里 imageConfig.imageSize 一致', async () => {
+  const { png } = await maskEditScene();
+  const red = await sharp({ create: { width: 320, height: 320, channels: 3, background: '#ff0000' } }).png().toBuffer();
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(red.toString('base64')); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY });
+
+  const result = await provider.submit({
+    operation: 'editWhole',
+    prompt: '改成黄昏的光',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + png.toString('base64') }
+  });
+
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(result.cost.tier, body.generationConfig.imageConfig.imageSize,
+    '报的档位必须就是这次真正请求的档位，否则算出来的钱是另一档的');
+});
+
+// ── Wave 2：抠图与拆层（T12）──────────────────────────────────────────────
+// 抠图靠 `imageConfig.background = "TRANSPARENT"`（2026-12-11 真机验过：
+// 透明像素 95.8%，是真 alpha PNG，不是「白底抠图」）。它和遮罩编辑是两条路：
+// 遮罩是「只改这块」，抠图是「整张图重新出一版透明底的」。
+test('抠图请求带 background=TRANSPARENT，并把 alpha 原样交回', async () => {
+  // 底图：不透明；返回图：中间一块有像素、四周全透明——就是抠图该有的样子。
+  const src = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#334455' } }).png().toBuffer();
+  const rgba = Buffer.alloc(512 * 512 * 4, 0);
+  for (let y = 128; y < 384; y++) {
+    for (let x = 128; x < 384; x++) {
+      const i = (y * 512 + x) * 4;
+      rgba[i] = 200; rgba[i + 1] = 120; rgba[i + 2] = 60; rgba[i + 3] = 255;
+    }
+  }
+  const cut = await sharp(rgba, { raw: { width: 512, height: 512, channels: 4 } }).png().toBuffer();
+
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push({ url: String(url), init }); return vertexReply(cut.toString('base64')); };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY, model: 'gemini-nano-banana-3' });
+
+  const job = await provider.submit({
+    operation: 'cutout',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + src.toString('base64') }
+  });
+
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(body.generationConfig.imageConfig.background, 'TRANSPARENT');
+  assert.match(body.contents[0].parts[1].text, /透明/, '提示词要写「背景完全透明」这个目标状态');
+  assert.equal(job.cost.imageCount, 1);
+
+  const urls = (await provider.poll(job.taskId)).resultUrls;
+  assert.equal(urls.length, 1);
+  const out = await provider.download(urls[0]);
+  const meta = await sharp(out).metadata();
+  assert.equal(meta.width, 1024, '结果必须回到画布尺寸');
+  assert.equal(meta.height, 1024);
+  assert.equal(meta.hasAlpha, true, '抠图结果必须带 alpha 通道');
+  const px = await sharp(out).raw().toBuffer({ resolveWithObject: true });
+  const alphaAt = (x, y) => px.data[(y * px.info.width + x) * px.info.channels + 3];
+  assert.equal(alphaAt(0, 0), 0, '角落应当是透明的');
+  assert.equal(alphaAt(512, 512), 255, '主体区域应当是不透明的');
+});
+
+test('旧模型不支持透明底时明确拒绝，而不是交一张白底图', async () => {
+  const src = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#334455' } }).png().toBuffer();
+  const calls = [];
+  const provider = createVertexProvider({
+    fetchImpl: async (url, init) => { calls.push(String(url)); return vertexReply(''); },
+    baseUrl: NATIVE, apiKey: KEY, model: 'gemini-3.1-flash-image'
+  });
+  await assert.rejects(
+    () => provider.submit({ operation: 'cutout', image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + src.toString('base64') } }),
+    (error) => {
+      assert.equal(error.code, 'UNSUPPORTED_OPERATION');
+      assert.match(error.message, /Nano Banana 3/);
+      return true;
+    }
+  );
+  assert.equal(calls.length, 0, '拒绝必须发生在付费请求之前');
+});
+
+test('拆层按层数发 N 次请求，一次交回 N 张透明底图并计 N 张的钱', async () => {
+  const src = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#445566' } }).png().toBuffer();
+  // 每层给一块不同位置的透明底图，好验证「第 i 张确实是第 i 次请求的结果」
+  const layerShot = async (i) => {
+    const rgba = Buffer.alloc(256 * 256 * 4, 0);
+    for (let y = 40 * i + 10; y < 40 * i + 50; y++) {
+      for (let x = 10; x < 100; x++) {
+        const at = (y * 256 + x) * 4;
+        rgba[at] = 60 + i * 40; rgba[at + 1] = 90; rgba[at + 2] = 120; rgba[at + 3] = 255;
+      }
+    }
+    return sharp(rgba, { raw: { width: 256, height: 256, channels: 4 } }).png().toBuffer();
+  };
+  const prompts = [];
+  let next = 0;
+  const fetchImpl = async (url, init) => {
+    prompts.push(JSON.parse(init.body).contents[0].parts[1].text);
+    return vertexReply((await layerShot(next++)).toString('base64'));
+  };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY, model: 'gemini-nano-banana-3' });
+
+  const job = await provider.submit({
+    operation: 'decompose',
+    layers: 3,
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + src.toString('base64') }
+  });
+
+  assert.equal(prompts.length, 3, '三层就是三次请求');
+  assert.match(prompts[0], /背景/);
+  assert.match(prompts[1], /中景/);
+  assert.match(prompts[2], /前景主体/);
+  assert.equal(job.cost.imageCount, 3, '按张数计费：三层 = 三张');
+
+  const urls = (await provider.poll(job.taskId)).resultUrls;
+  assert.equal(urls.length, 3);
+  const alphas = [];
+  for (const url of urls) {
+    const out = await provider.download(url);
+    const px = await sharp(out).raw().toBuffer({ resolveWithObject: true });
+    alphas.push(px.data[3]);
+  }
+  assert.deepEqual(alphas, [0, 0, 0], '每层的四角都应当是透明的（背景层也不例外：它是「只画背景」）');
 });

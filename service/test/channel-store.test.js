@@ -21,13 +21,40 @@ function tempDir() {
 
 const GEMINI_BLOCK = { baseUrl: 'https://aiplatform.googleapis.com/v1', model: 'gemini-3.1-flash-image', apiKey: 'sk-gemini', sizeMode: 'tier' };
 
+// ── 协议徽章：describe().protocol 的三值 ────────────────────────────────────
+// 设置页组标题旁那枚徽章（Gemini API / Vertex AI / 兼容中转）读的就是这里，
+// 面板不自己猜。三种地址对应三条真实路径，混一条就是 404/401：
+//   generativelanguage → /v1beta/models/{id}:generateContent（native）
+//   aiplatform         → /v1/publishers/google/models/{id}（vertex）
+//   其余中转站          → OpenAI 兼容 /images/edits（openai）
+// 历史坑：generativelanguage 曾被算成 vertex（两者共同的地址判定顺序写反了），
+// 界面写「Vertex」、实际打 Gemini API。这条测试就是钉住那个顺序。
+test('protocol 先判 native 再判 vertex，徽章才不会把 Gemini 直连说成 Vertex', async () => {
+  const stone = (baseUrl) => createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore() });
+  async function protocolFor(baseUrl) {
+    const store = stone(baseUrl);
+    await store.save({ gemini: { ...GEMINI_BLOCK, baseUrl } });
+    return (await store.describe()).gemini.protocol;
+  }
+
+  assert.equal(await protocolFor('https://generativelanguage.googleapis.com'), 'native');
+  assert.equal(await protocolFor('https://generativelanguage.googleapis.com/v1beta'), 'native');
+  assert.equal(await protocolFor('https://aiplatform.googleapis.com/v1'), 'vertex');
+  assert.equal(await protocolFor('https://ai.comfly.org/v1'), 'openai');
+});
+
 // ── 路由：按操作分配渠道，不再全局选一个 ─────────────────────────────────
 test('nothing has been saved: 固定路由已经定好，两个渠道都还没配', async () => {
   const store = createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore() });
   const view = await store.describe();
   assert.equal(view.gemini.hasKey, false);
   assert.equal(view.bfl.hasKey, false);
-  assert.deepEqual(view.routes, { editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl', upscale: 'gemini', generate: 'gemini' });
+  // 路由表必须覆盖契约里的每一条操作（2026-12-11 补 cutout / decompose：
+  // 之前 describe() 手抄四条，T12 加了操作却漏了视图，面板靠「缺键默认 gemini」蒙对）。
+  assert.deepEqual(view.routes, {
+    editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl',
+    upscale: 'gemini', cutout: 'gemini', decompose: 'gemini'
+  });
   assert.equal((await store.resolve('editMasked')).route, 'gemini');
   assert.equal((await store.resolve('editWhole')).route, 'gemini');
   assert.equal((await store.resolve('expand')).route, 'bfl');
@@ -78,19 +105,24 @@ test('resolveChannel 能拿到「不在这条路由上」的渠道，供大照�
   assert.equal(bfl.apiKey, 'bfl-key');
 });
 
-test('文生图渠道可以单独切换，不影响另外两条路由', async () => {
-  const store = createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore() });
+// v1.23：没有「可切换的那条路由」了。旧面板还会发 generate，理解成「想换渠道」也不行——
+// 它现在既不动路由，也不会被存进配置。这条测试钉住「发了也没用，而且不报错」。
+test('旧面板发来的 generate 不再影响任何路由，也不会被存下来', async () => {
+  const dir = tempDir();
+  const store = createChannelStore({ dir, gemini: fakeStore(), bfl: fakeStore() });
   await store.save({ bfl: { apiKey: 'bfl-key' } });
 
   await store.save({ generate: 'bfl' });
-  assert.equal((await store.describe()).routes.generate, 'bfl');
-  assert.equal((await store.resolve('generate')).kind, 'bfl');
-  // 固定路由不受 generate 影响
+  const view = await store.describe();
+  assert.equal(view.routes.generate, undefined);
+  assert.equal(view.routes.editMasked, 'gemini');
+  assert.equal(view.routes.expand, 'bfl');
+  // 四条固定路由一条都不该被「想换渠道」的旧请求带跑
   assert.equal((await store.resolve('editMasked')).route, 'gemini');
   assert.equal((await store.resolve('expand')).route, 'bfl');
-
-  await store.save({ generate: 'gemini' });
-  assert.equal((await store.resolve('generate')).route, 'gemini');
+  assert.equal((await store.resolve('upscale')).route, 'gemini');
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'channel.json'), 'utf8'));
+  assert.equal(Object.prototype.hasOwnProperty.call(saved, 'generate'), false);
 });
 
 // ── 保存与凭据 ──────────────────────────────────────────────────────────
@@ -177,19 +209,21 @@ test('a channel pinned by the environment file is read-only from the panel', asy
   await assert.rejects(() => store.save({ gemini: GEMINI_BLOCK }), (error) => error.code === 'CHANNEL_LOCKED');
 });
 
-test('锁定 Gemini 时仍可保存 FLUX 凭据和切换文生图渠道', async () => {
+// 锁定只锁 Gemini 那一块：BFL 凭据该能改，扩图才能换 Key。
+// （以前这里还顺带验「切文生图路由」，那条路 v1.23 已经不存在了。）
+test('锁定 Gemini 时仍可保存 FLUX 凭据，且固定路由不受影响', async () => {
   const env = { STUDIO_PROVIDER: 'openai', STUDIO_LOCK_PROVIDER: '1', STUDIO_BASE_URL: 'https://pinned.example.com/v1', STUDIO_API_KEY: 'sk-env', STUDIO_MODEL: 'gemini-3.1-flash-image' };
   const store = createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore(), env });
-  await store.save({ bfl: { apiKey: 'bfl-key', model: 'flux-pro-1.1' }, generate: 'bfl' });
+  await store.save({ bfl: { apiKey: 'bfl-key', model: 'flux-pro-1.1' } });
 
   const view = await store.describe();
   assert.equal(view.locked, true, 'Gemini 仍然锁着');
   assert.equal(view.gemini.baseUrl, 'https://pinned.example.com/v1', 'env 值没被写坏');
   assert.equal(view.bfl.hasKey, true);
-  assert.equal(view.routes.generate, 'bfl');
   assert.equal(view.routes.expand, 'bfl', '固定路由不受影响');
+  assert.equal(view.routes.upscale, 'gemini');
 
-  await assert.rejects(() => store.save({ generate: 'gemini', gemini: GEMINI_BLOCK }), (error) => error.code === 'CHANNEL_LOCKED');
+  await assert.rejects(() => store.save({ gemini: GEMINI_BLOCK }), (error) => error.code === 'CHANNEL_LOCKED');
 });
 
 test('provider aliases from the environment file are recognised', () => {
@@ -242,19 +276,23 @@ test('v1 配置会被迁移：openai 块成为 gemini，aliyun 块被丢弃', ()
     bfl: { model: 'flux-2-pro-preview' }
   };
   const next = migrate(legacy);
-  assert.equal(next.version, 2);
+  assert.equal(next.version, 4);
   assert.deepEqual(next.gemini.openai, undefined);
   assert.equal(next.gemini.baseUrl, 'https://relay.example.com/v1');
   assert.equal(next.gemini.name, '我的中转站');
   assert.equal(next.bfl.model, 'flux-2-pro-preview');
-  assert.equal(next.generate, 'gemini');
+  assert.equal(Object.prototype.hasOwnProperty.call(next, 'generate'), false, 'v3 不再存文生图路由');
   assert.equal(Object.prototype.hasOwnProperty.call(next, 'aliyun'), false, 'aliyun 块必须被丢掉');
   assert.equal(Object.prototype.hasOwnProperty.call(next, 'kind'), false, 'kind 已经不再有意义');
 });
 
-test('v1 里 kind=bfl 的用户升级后，文生图仍然是 BFL', () => {
+// v1 里 kind=bfl 只说明「当年文生图用的是 BFL」。v3 不再有这个概念，
+// 所以只搬 bfl 凭据块——扩图本来就走它，行为不变。
+test('v1 里 kind=bfl 的用户升级后只留凭据，不再有文生图字段', () => {
   const next = migrate({ kind: 'bfl', bfl: { model: 'flux-pro-1.1' } });
-  assert.equal(next.generate, 'bfl');
+  assert.equal(next.version, 4);
+  assert.equal(next.bfl.model, 'flux-pro-1.1');
+  assert.equal(Object.prototype.hasOwnProperty.call(next, 'generate'), false);
 });
 
 test('v1 里 kind=aliyun 的用户升级后不会静默变成别的渠道', async () => {
@@ -281,7 +319,7 @@ test('迁移结果会写回磁盘：aliyun 块不再留在配置里', async () =
   const store = createChannelStore({ dir, gemini: fakeStore(), bfl: fakeStore() });
   await store.describe();
   const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'channel.json'), 'utf8'));
-  assert.equal(onDisk.version, 2);
+  assert.equal(onDisk.version, 4);
   assert.equal(Object.prototype.hasOwnProperty.call(onDisk, 'aliyun'), false);
   // 旧 openai 块就是现在的 gemini 块，一个字都不能丢——那是用户测通过的配置。
   assert.equal(onDisk.gemini.model, 'gemini-3.1-flash-image');
@@ -409,7 +447,7 @@ test('readiness 按操作判断，缺什么就说缺什么', async () => {
 test('describe 一次回两块配置和路由表，面板切 tab 才能立刻回填', async () => {
   const store = createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore() });
   const view = await store.describe();
-  assert.equal(view.version, 2);
+  assert.equal(view.version, 4);
   for (const key of ['gemini', 'bfl']) {
     assert.ok(view[key], '缺少 ' + key + ' 块');
     assert.equal(typeof view[key].hasKey, 'boolean');
@@ -442,4 +480,101 @@ test('凭据脚本的白名单覆盖代码里用到的每一个凭据槽', () =>
       '凭据脚本不认识 ' + target + '：代码里在用它，但 ValidatePattern 白名单只有 ' + names.join(' / ')
     );
   }
+});
+
+// ── v3：配置里不再有「文生图用哪个」（T3 / v1.23）────────────────────────
+// 生成下线后，`generate` 这个字段已经没有任何消费方：路由表由 FIXED_ROUTES 决定，
+// 契约层也拒掉 generate。留在配置里只会让下一个改动照着旧形状写。
+test('配置形状升到 v3：不再存「文生图用哪个」，路由表也不再回 generate', async () => {
+  const dir = tempDir();
+  const store = createChannelStore({ dir, gemini: fakeStore(), bfl: fakeStore() });
+  const view = await store.describe();
+
+  assert.equal(view.version, 4);
+  assert.deepEqual(Object.keys(view.routes).sort(), ['cutout', 'decompose', 'editMasked', 'editWhole', 'expand', 'upscale']);
+  assert.equal(view.gemini.sizeMode, undefined, '尺寸模式属于文生图，不该再回给面板');
+
+  await store.save({ gemini: { ...GEMINI_BLOCK } });
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'channel.json'), 'utf8'));
+  assert.equal(saved.version, 4);
+  assert.equal(Object.prototype.hasOwnProperty.call(saved, 'generate'), false, 'generate 必须从磁盘上消失');
+});
+
+test('v2 配置迁移到 v3：generate 被清掉，凭据与内部字段原样保留', () => {
+  const next = migrate({
+    version: 2,
+    generate: 'bfl',
+    gemini: { baseUrl: 'https://aiplatform.googleapis.com/v1', model: 'gemini-3.1-flash-image', sizeMode: 'tier' },
+    bfl: { baseUrl: 'https://api.bfl.ai', model: 'flux-pro-1.1' }
+  });
+  assert.equal(next.version, 4);
+  assert.equal(Object.prototype.hasOwnProperty.call(next, 'generate'), false);
+  // bfl.model 仍留在配置里：BFL 探针把它当「用户填的模型名」回显。
+  // sizeMode 则彻底不存了——它由模型名推导（sizeModeFor）。
+  assert.equal(next.gemini.sizeMode, undefined, 'v4 起尺寸拼法由模型推导，不再存');
+  assert.equal(next.bfl.model, 'flux-pro-1.1');
+});
+
+// 兜底改成显式报错：以前未登记的 key 会按 saved.generate 猜一个渠道，
+// 猜错就是「静默送到另一家、还照常扣费」，这是这个项目最怕的失败方式。
+test('未登记的操作不再按 generate 兜底，而是明确报错', async () => {
+  const store = createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore() });
+  await assert.rejects(() => store.resolve('generate'), (error) => error.code === 'INVALID_OPERATION');
+  await assert.rejects(() => store.resolve('blend'), (error) => error.code === 'INVALID_OPERATION');
+});
+
+// ── v4：尺寸拼法由模型推导（T1b）──────────────────────────────────────────
+// 它从来不是用户选项：旧面板在「选中模型」时把它顺手写进配置
+// （channel-view 的 MODELS 每项自带 sizeMode：gemini-*-image / nano-banana → tier）。
+// 控件删掉之后，继续存一份就成了没人能改、却会改变请求形状的字段——
+// 用户点一次保存就可能把它悄悄换成另一个值，这是最难查的失败方式。
+test('尺寸拼法不再存盘，也不再出现在对外视图里', async () => {
+  const dir = tempDir();
+  const store = createChannelStore({ dir, gemini: fakeStore(), bfl: fakeStore() });
+  await store.save({ gemini: { ...GEMINI_BLOCK, sizeMode: 'pixels' } });
+
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'channel.json'), 'utf8'));
+  assert.equal(saved.version, 4);
+  assert.equal(saved.gemini.sizeMode, undefined, '面板发过来的 sizeMode 也不该被存下来');
+
+  const view = await store.describe();
+  assert.equal(view.gemini.sizeMode, undefined, '对外视图不暴露（面板没有这个控件）');
+});
+
+test('档位拼法跟着模型走：Gemini 图像模型用档位，gpt-image 用像素尺寸', async () => {
+  const dir = tempDir();
+  const store = createChannelStore({ dir, gemini: fakeStore(), bfl: fakeStore() });
+
+  for (const model of ['gemini-nano-banana-3', 'nano-banana-pro', 'gemini-3.1-flash-image']) {
+    await store.save({ gemini: { ...GEMINI_BLOCK, model } });
+    assert.equal((await store.resolve('editMasked')).sizeMode, 'tier', model + ' 应该走档位');
+  }
+
+  await store.save({ gemini: { ...GEMINI_BLOCK, model: 'gpt-image-2.6-flare' } });
+  assert.equal((await store.resolve('editMasked')).sizeMode, 'pixels', 'gpt-image 只认像素 size');
+});
+
+// STUDIO_SIZE_MODE 仍然是逃生口：自建中转把 gemini 模型包成只认 size="..." 时用它。
+test('STUDIO_SIZE_MODE 可以覆盖推导结果', async () => {
+  const store = createChannelStore({
+    dir: tempDir(),
+    gemini: fakeStore(),
+    bfl: fakeStore(),
+    env: { STUDIO_PROVIDER: 'openai', STUDIO_BASE_URL: 'https://relay.example.com/v1', STUDIO_MODEL: 'gemini-3.1-flash-image', STUDIO_SIZE_MODE: 'pixels' }
+  });
+  assert.equal((await store.resolve('editMasked')).sizeMode, 'pixels');
+});
+
+// 路由表的键集合必须**等于**契约的操作清单。这条是给后来加操作的人兜底的：
+// T12 加 cutout / decompose 时 describe() 漏了两条，而面板那句「缺键默认 gemini」
+// 恰好蒙对（这两条本来就该走 Gemini），于是 315 条全绿也没抓出来——「碰巧对」不是覆盖。
+test('路由表覆盖契约里的每一条操作，加操作忘了改视图会红', async () => {
+  const { OPERATIONS } = require('../src/contract');
+  const store = createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore() });
+  const view = await store.describe();
+  assert.deepEqual(
+    Object.keys(view.routes).sort(),
+    Array.from(OPERATIONS).sort(),
+    'describe().routes 与 contract.OPERATIONS 必须一一对应'
+  );
 });

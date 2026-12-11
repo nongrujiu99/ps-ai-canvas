@@ -75,9 +75,17 @@ function createHost({ app, imaging, core, action, constants }) {
     if (!raw || !(raw.data instanceof Uint8Array) || raw.data.length !== raw.width * raw.height * 4) throw problem('RESULT_INVALID', '结果像素无效。');
     return imaging.createImageDataFromBuffer(raw.data, { width: raw.width, height: raw.height, components: 4, colorSpace: 'RGB', colorProfile: profile || 'sRGB IEC61966-2.1' });
   }
+  const LABELS = {
+    expand: '扩图', editWhole: '整图重绘', editMasked: '选区编辑', cutout: '抠图', decompose: '分层'
+  };
+  function layerNameOf(operation, index) {
+    const base = 'AI 图像工坊 ' + (LABELS[operation] || '生成');
+    // 拆层会有 N 个同名图层，加序号才能在图层面板里一眼分清前后顺序。
+    return index === undefined ? base : base + ' ' + (index + 1);
+  }
   async function place(raw, target, capture) {
     const operation = capture && capture.context.operation;
-    const name = operation === 'expand' ? 'AI 图像工坊 扩图' : operation === 'editWhole' ? 'AI 图像工坊 整图重绘' : operation === 'editMasked' ? 'AI 图像工坊 选区编辑' : 'AI 图像工坊 生成';
+    const name = layerNameOf(operation);
     const layer = await target.createPixelLayer({ name: name });
     try {
       const pixels = await imageData(raw, capture && capture.context.colorProfile);
@@ -127,6 +135,43 @@ function createHost({ app, imaging, core, action, constants }) {
       throw problem(capture.context.operation === 'expand' ? 'EXPANSION_REVIEW' : 'RESULT_SIZE', '结果尺寸与当前画布不同，将单独打开。');
     return core.executeAsModal(async () => place(raw, guard(capture.context), capture), { commandName: '应用 AI 图像工坊 结果' });
   }
+  // 拆层专用：N 张结果各自成一层，且必须是**一次**历史记录。
+  // 逐张 apply 会让用户连点 N 次撤销才能回到原样，而且中途失败会留下半个图层栈；
+  // 这里在一个 modal 里做完，出错就把已经建的层删干净。
+  async function applyLayers(inputs, capture) {
+    const list = Array.isArray(inputs) ? inputs : [];
+    if (!list.length) throw problem('NO_PREVIEW', '没有可应用的分层结果。');
+    guard(capture.context);
+    return core.executeAsModal(async () => {
+      const target = guard(capture.context);
+      const area = capture.context.workArea || { left: 0, top: 0, right: capture.context.width, bottom: capture.context.height };
+      const created = [];
+      try {
+        for (let index = 0; index < list.length; index++) {
+          const raw = await resolveRaw(list[index]);
+          if (raw.width !== area.right - area.left || raw.height !== area.bottom - area.top)
+            throw problem('RESULT_SIZE', '第 ' + (index + 1) + ' 层尺寸与画布不同，将单独打开。');
+          const layer = await target.createPixelLayer({ name: layerNameOf('decompose', index) });
+          created.push(layer);
+          const pixels = await imageData(raw, capture.context.colorProfile);
+          try { await imaging.putPixels({ documentID: target.id, layerID: layer.id, imageData: pixels, targetBounds: { left: area.left, top: area.top } }); }
+          finally { pixels.dispose(); }
+        }
+        return {
+          documentId: target.id,
+          layers: created.map((layer, index) => ({ layerId: layer.id, layerName: layerNameOf('decompose', index) })),
+          separate: true,
+          merged: false,
+          trimmed: true,
+          operation: 'decompose'
+        };
+      } catch (error) {
+        // 逆序删：后建的层在上，先删它才不会让 Photoshop 频繁重排。
+        for (let i = created.length - 1; i >= 0; i--) { try { created[i].delete(); } catch { /* 已消失就算了 */ } }
+        throw error;
+      }
+    }, { commandName: '应用 AI 图像工坊 分层' });
+  }
   async function openSeparate(input) {
     const raw = await resolveRaw(input);
     return core.executeAsModal(async () => {
@@ -137,7 +182,7 @@ function createHost({ app, imaging, core, action, constants }) {
       } catch (error) { doc.closeWithoutSaving(); throw error; }
     }, { commandName: '打开 AI 图像工坊 结果' });
   }
-  return { inspect, capture, apply, openSeparate };
+  return { inspect, capture, apply, applyLayers, openSeparate };
 }
 
 module.exports = { createHost };

@@ -169,3 +169,43 @@ test('apply accepts a lazy preview and resolves raw pixels itself', async () => 
   const result = await host.apply(preview, capture);
   assert.equal(result.layerId, 55);
 });
+
+// ── applyLayers：拆层一次成 N 层（T12）─────────────────────────────────────
+// 和 CEP 一样的两条硬要求：① 失败时删掉已建的层（不留半个图层栈）；
+// ② 全部在一个 executeAsModal 里完成，用户按一次撤销就能回到原样。
+test('applyLayers 在一个 modal 里创建 N 个带序号的图层', async () => {
+  const s = scene();
+  const host = createHost(s);
+  const capture = await host.capture('decompose');
+  let modals = 0;
+  s.core.executeAsModal = async (fn) => { modals++; return fn(); };
+  let seq = 0;
+  s.doc.createPixelLayer = async (args) => {
+    const layer = { id: 70 + seq, name: args.name, deleted: false, delete() { layer.deleted = true; } };
+    seq++;
+    s.calls.push(['name', args.name]);
+    return layer;
+  };
+  const raw = () => ({ data: Uint8Array.from(Array(16).fill(255)), width: 2, height: 2 });
+  const result = await host.applyLayers([raw(), raw(), raw()], capture);
+
+  assert.equal(modals, 1, '三层必须在同一次 modal 里铺完');
+  assert.equal(result.layers.length, 3);
+  assert.deepEqual(result.layers.map((l) => l.layerName), ['AI 图像工坊 分层 1', 'AI 图像工坊 分层 2', 'AI 图像工坊 分层 3']);
+  assert.equal(result.separate, true);
+});
+
+test('applyLayers 中途失败时把已经建好的层删掉', async () => {
+  const s = scene();
+  const host = createHost(s);
+  const capture = await host.capture('decompose');
+  let seq = 0;
+  const created = [];
+  s.doc.createPixelLayer = async () => { const layer = { id: 70 + seq, delete() { layer.deleted = true; } }; seq++; created.push(layer); return layer; };
+  let puts = 0;
+  s.imaging.putPixels = async () => { puts++; if (puts === 2) throw new Error('Photoshop 忙'); };
+  const raw = () => ({ data: Uint8Array.from(Array(16).fill(255)), width: 2, height: 2 });
+  await assert.rejects(host.applyLayers([raw(), raw(), raw()], capture), /忙/);
+  assert.equal(created.length, 2, '第二层失败时只建了两层');
+  assert.equal(created.filter((layer) => !layer.deleted).length, 0, '建好的层必须删干净，不能留半个图层栈');
+});

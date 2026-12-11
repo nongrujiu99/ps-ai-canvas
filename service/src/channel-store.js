@@ -6,13 +6,15 @@ const path = require('node:path');
 const { createCredentialStore } = require('./credential-store');
 const { problem } = require('./contract');
 const { DEFAULT_ALLOWED_SIZES } = require('./providers/openai-compat');
-const { isVertexBaseUrl } = require('./providers/vertex');
+const { isVertexBaseUrl, isGeminiNativeBaseUrl } = require('./providers/vertex');
 
 // 渠道配置：按「操作」分配渠道，不是全局只选一个。
 //
-//   editMasked / editWhole → Gemini   （openai 兼容协议 + Vertex 地址）
-//   expand                → BFL      （只有它提供参数化 expand 端点）
-//   generate              → 用户在面板里选 Gemini 或 BFL
+//   editMasked / editWhole → Gemini   （Gemini API / Vertex / OpenAI 兼容，按地址判）
+//   upscale                → Gemini   （FLUX 没有「把图变细」的能力）
+//   expand                 → BFL      （只有它提供参数化 expand 端点）
+//
+// v1.23 起文生图下线，所以「四个操作、四条固定路由」，面板里没有任何下拉。
 //
 // 之所以固定前两条路由：选区编辑要的是「语义理解 + 只要那一块」，扩图要的是
 // 「按四边像素延展」的专用端点。换成通用指令式模型，这两件事都会退化成整幅重画。
@@ -26,15 +28,24 @@ const { isVertexBaseUrl } = require('./providers/vertex');
 // Gemini 那条通道，面板改不动（只读回显）。
 
 const OPENAI_ALIASES = new Set(['openai', 'openai-compat', 'compat', 'thirdparty', 'third-party']);
-const CONFIG_VERSION = 2;
+const CONFIG_VERSION = 4;
 
 // 固定路由：不给用户选，因为换渠道一定更差。写在一处，服务端和面板读同一份。
 //
 // 溶图（2026-11-19 回退）不再是独立操作，它就是 editMasked，所以跟着这条路由走，
 // 也跟随 STUDIO_ROUTE_EDIT_MASKED 的实验开关——「和选区编辑一样」包含路由这一层。
-// 新增操作必须在这里登记：不登记的话 routeFor 会按 saved.generate 兜底，
-// 静默走错渠道是这个项目最忌讳的失败方式。
-const FIXED_ROUTES = { editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl', upscale: 'gemini' };
+// v1.23 起文生图下线，这张表就是**全部**路由：没有可切的键。未登记的操作现在直接
+// 报错，不再按 saved.generate 猜一个——猜错就是静默送错渠道、还照常扣费。
+// Wave 2 的两条也在 Gemini：抠图要透明底、拆层要多次改同一张图，FLUX 的
+// fill/expand 两个端点都做不到（expand 只补四边，fill 要 mask 且不产出 alpha）。
+const FIXED_ROUTES = {
+  editMasked: 'gemini',
+  editWhole: 'gemini',
+  expand: 'bfl',
+  upscale: 'gemini',
+  cutout: 'gemini',
+  decompose: 'gemini'
+};
 
 // 溶图实验开关（临时）：STUDIO_ROUTE_EDIT_MASKED=bfl 让「选区编辑」改走 FLUX fill。
 //
@@ -46,8 +57,6 @@ const ROUTE_OVERRIDES = (function readRouteOverrides() {
   const raw = String(process.env.STUDIO_ROUTE_EDIT_MASKED || '').trim().toLowerCase();
   return raw === 'bfl' || raw === 'gemini' ? { editMasked: raw } : {};
 })();
-// 允许用户选的只有文生图。
-const GATED_ROUTES = new Set(['generate']);
 const ROUTE_LABELS = { gemini: 'Gemini', bfl: 'FLUX' };
 
 function dataDir() {
@@ -71,6 +80,23 @@ function cleanName(value) {
     .slice(0, NAME_LIMIT);
 }
 
+// 输出尺寸的拼法：像素（size="1024x1024"）与档位（image_size="4K" + aspect_ratio）。
+//
+// 这**不是**用户选项。旧面板里它跟着模型走（channel-view 的 MODELS 每项自带 sizeMode，
+// 选中模型时顺手写进配置），所以「由模型名推导」与当年的行为是一一对应的。
+// 面板删掉那个控件之后，再存一份就成了没人能改、却会改变请求形状的字段——
+// 用户点一次保存就可能把它悄悄换掉，那是最难查的失败方式。
+//
+// 只有 STUDIO_SIZE_MODE 还能显式覆盖（给自建中转留一个逃生口）。
+// 与面板那份模型清单一一对应：gemini-*-image（含 NB2/NB Pro）与 nano-banana 系用档位，
+// gpt-image 一类只认像素 size。
+const TIER_SIZED_MODEL = /nano-banana|^gemini-[\w.-]*-image/i;
+function sizeModeFor(model, override) {
+  const forced = String(override || '').trim().toLowerCase();
+  if (forced === 'tier' || forced === 'pixels') return forced;
+  return TIER_SIZED_MODEL.test(String(model || '').trim()) ? 'tier' : 'pixels';
+}
+
 // env 里的渠道配置。返回 null 表示「没配第三方」。
 function fromEnv(env = process.env) {
   if (!isOpenAiAlias(env.STUDIO_PROVIDER)) return null;
@@ -81,7 +107,7 @@ function fromEnv(env = process.env) {
     name: cleanName(env.STUDIO_CHANNEL_NAME),
     allowedSizes: String(env.STUDIO_SIZES || '').split(',').map((item) => item.trim()).filter(Boolean),
     maxPixels: Number(env.STUDIO_MAX_PIXELS) > 0 ? Number(env.STUDIO_MAX_PIXELS) : undefined,
-    sizeMode: String(env.STUDIO_SIZE_MODE || '').trim().toLowerCase() === 'tier' ? 'tier' : 'pixels',
+    sizeMode: sizeModeFor(String(env.STUDIO_MODEL || '').trim(), env.STUDIO_SIZE_MODE),
     aspectRatio: String(env.STUDIO_ASPECT_RATIO || '').trim() || undefined,
     sizeParam: String(env.STUDIO_SIZE_PARAM || '').trim() || 'size',
     tierParam: String(env.STUDIO_TIER_PARAM || '').trim() || 'image_size'
@@ -97,12 +123,21 @@ function isLockFlag(env = process.env) {
 }
 
 // 旧配置（v1）：{ kind: 'aliyun'|'openai'|'bfl', openai: {...}, aliyun: {...}, bfl: {...} }
-// 升到 v2：{ version: 2, generate: 'gemini'|'bfl', gemini: {...}, bfl: {...} }
+// v2：{ version: 2, generate: 'gemini'|'bfl', gemini: {...}, bfl: {...} }
+// v3：{ version: 3, gemini: {...}, bfl: {...} }          ← 删掉 generate
+// v4：{ version: 4, gemini: {...}, bfl: {...} }          ← 删掉 gemini.sizeMode
 //
-// 旧 openai 块就是现在的 gemini 块（同一个凭据槽、同一套协议），直接搬。
-// 旧 aliyun 块整块丢弃：业务空间 ID 在新结构里没有对应物，也没有渠道再用它。
+// v3 删 `generate`（文生图下线，没人再读它）。v4 删 `sizeMode`：它本来就不是
+// 用户选项，而是旧面板「选中模型时顺手写进去」的派生值（见 sizeModeFor）。
+// 现在由模型名推导，配置里再存一份只会和模型名分叉。
+//
+// `bfl.model` 仍保留：BFL 探针把它当「用户填的模型名」回显。FLUX 的两个端点
+// 都不读它，但它也不会反过来影响行为，删不删属于 cosmetic。
+//
+// v1 的搬运规则保留：旧 openai 块就是现在的 gemini 块（同一个凭据槽、同一套协议），
+// 旧 aliyun 块整块丢弃（业务空间 ID 在新结构里没有对应物，也没有渠道再用它）。
 // 旧 kind=aliyun 的用户升级后会看到「Gemini 未配置」，必须去设置页填一次——
-// 这是有意为之：百炼已经不在选项里，静默换成任何别的渠道都会在第一次出图时才暴露。
+// 这是有意为之：静默换成任何别的渠道都会在第一次出图时才暴露。
 function migrate(data) {
   if (!data || typeof data !== 'object') return { version: CONFIG_VERSION };
   if (Number(data.version) >= CONFIG_VERSION) return data;
@@ -110,9 +145,14 @@ function migrate(data) {
   const gemini = data.gemini && typeof data.gemini === 'object'
     ? data.gemini
     : (data.openai && typeof data.openai === 'object' ? data.openai : null);
-  if (gemini) next.gemini = gemini;
+  if (gemini) {
+    // v4：sizeMode 不再是配置项（由模型推导，见 sizeModeFor）。
+    // 这里必须**克隆**再删：migrate 的返回值会落盘，直接改 data 会把调用方
+    // 手里那份（以及 v1 的 openai 块）也一起改掉。
+    next.gemini = { ...gemini };
+    delete next.gemini.sizeMode;
+  }
   if (data.bfl && typeof data.bfl === 'object') next.bfl = data.bfl;
-  next.generate = data.generate === 'bfl' || data.kind === 'bfl' ? 'bfl' : 'gemini';
   return next;
 }
 
@@ -166,12 +206,14 @@ function createChannelStore({
     }
   }
 
-  // 某个操作该用哪个渠道。固定路由优先，其余按 saved.generate 走。
-  function routeFor(operation, saved) {
+  // 某个操作该用哪个渠道。路由表是唯一真值，没有兜底分支。
+  // 未登记的 key 直接报错：以前会按 saved.generate 猜一个渠道，猜错就是
+  // 「静默送到另一家、还照常扣费」，这是这个项目最怕的失败方式。
+  function routeFor(operation) {
     const key = String(operation || '');
     if (Object.prototype.hasOwnProperty.call(ROUTE_OVERRIDES, key)) return ROUTE_OVERRIDES[key];
     if (Object.prototype.hasOwnProperty.call(FIXED_ROUTES, key)) return FIXED_ROUTES[key];
-    return saved && saved.generate === 'bfl' ? 'bfl' : 'gemini';
+    throw problem('INVALID_OPERATION', '这个操作没有对应渠道：' + (key || '(未指定)'));
   }
 
   function geminiConfigOf(saved) {
@@ -186,7 +228,7 @@ function createChannelStore({
       baseUrl: String(source.baseUrl || ''),
       model: String(source.model || ''),
       name: cleanName(source.name),
-      sizeMode: source.sizeMode === 'tier' ? 'tier' : 'pixels',
+      sizeMode: sizeModeFor(source.model, null),
       maxPixels: Number(source.maxPixels) > 0 ? Number(source.maxPixels) : undefined,
       aspectRatio: String(source.aspectRatio || '').trim() || undefined,
       allowedSizes: DEFAULT_ALLOWED_SIZES,
@@ -234,7 +276,7 @@ function createChannelStore({
   // 服务端真正拿去建 provider 的配置（含明文 Key，只在进程内流转，不返回给面板）。
   // 必须带 operation：同一个面板里三个操作可能走两个不同渠道。
   async function resolve(operation) {
-    return resolveChannel(routeFor(operation, readSaved()));
+    return resolveChannel(routeFor(operation));
   }
 
   // 给面板看的安全视图：只有「有没有 Key」，没有 Key 本身。
@@ -248,25 +290,28 @@ function createChannelStore({
       version: CONFIG_VERSION,
       locked: Boolean(locked),
       lockedNote: locked ? 'Gemini 渠道已由 openai.env 的 STUDIO_LOCK_PROVIDER 固定，改这里不会生效。' : '',
-      // 路由表原样回给面板，界面照着它显示「哪个操作用哪个渠道」，
-      // 避免前端自己再写一份路由规则（两份规则一定会分叉）。
-      routes: {
-        editMasked: routeFor('editMasked', saved),
-        editWhole: routeFor('editWhole', saved),
-        expand: routeFor('expand', saved),
-        upscale: routeFor('upscale', saved),
-        generate: routeFor('generate', saved)
-      },
+      // 路由表**从 FIXED_ROUTES 派生**，不在这里再抄一遍。曾经手抄四条，T12 给
+      // FIXED_ROUTES 加了 cutout / decompose 却漏了这里，于是 describe() 少两条；
+      // 面板那句「缺键就按 gemini」恰好蒙对（这两条本来就走 gemini），所以没报错。
+      // 蒙对不是设计——派生之后，加操作不用再记得改两处。
+      routes: Object.keys(FIXED_ROUTES).reduce(function (acc, key) {
+        acc[key] = routeFor(key);
+        return acc;
+      }, {}),
       routeLabels: ROUTE_LABELS,
       gemini: {
         baseUrl: geminiConfig.baseUrl,
-        // 面板按协议换模型预设：Vertex 的模型名和中转站的清单不是一回事，
-        // 混在一起列会让人选到一个必然 404 的名字。
-        protocol: isVertexBaseUrl(geminiConfig.baseUrl) ? 'vertex' : 'openai',
+        // 面板按协议换模型预设、并在设置页组标题旁显示一枚协议徽章。
+        // 三值必须分开：generativelanguage 走 /v1beta/models/{id}，aiplatform 走
+        // /v1/publishers/google/models/{id}，中转站走 OpenAI 兼容 /images/edits。
+        // 以前 generativelanguage 也被算成 vertex（两者共同的地址判定），结果是
+        // 设置页写着 Vertex、实际打的是 Gemini API——徽章必须说真话，所以这里先判 native。
+        protocol: isGeminiNativeBaseUrl(geminiConfig.baseUrl)
+          ? 'native'
+          : (isVertexBaseUrl(geminiConfig.baseUrl) ? 'vertex' : 'openai'),
         model: geminiConfig.model,
         // 显示名称只影响顶部那一行怎么称呼这个渠道，不参与任何请求。
         name: geminiConfig.name,
-        sizeMode: geminiConfig.sizeMode,
         maxPixels: geminiConfig.maxPixels || 0,
         hasKey: Boolean(locked ? locked.apiKey : geminiCredential)
       },
@@ -300,7 +345,7 @@ function createChannelStore({
     // Vertex Express Mode 的探针用的是内置的固定模型，跟用户选的生图模型无关，
     // 所以这种情况下不该拿「还没选模型」拦住连通测试——地址和 Key 先验了再说。
     if (!model && !isBfl && !isVertexBaseUrl(baseUrl)) throw problem('INVALID_CHANNEL', '请先选择模型。');
-    return { kind: isBfl ? 'bfl' : 'openai', baseUrl, model, apiKey, sizeMode: block.sizeMode === 'tier' ? 'tier' : 'pixels' };
+    return { kind: isBfl ? 'bfl' : 'openai', baseUrl, model, apiKey, sizeMode: sizeModeFor(model, null) };
   }
 
   // 校验并保存 Gemini 那一块。允许只改地址/模型而不重填 Key。
@@ -318,7 +363,7 @@ function createChannelStore({
       model,
       // 留空就回落成默认的「Gemini」，所以空字符串照存，不写 undefined。
       name: cleanName(block.name),
-      sizeMode: block.sizeMode === 'tier' ? 'tier' : 'pixels',
+      // 尺寸拼法不存：它由模型推导（sizeModeFor），存一份只会和模型名分叉。
       // 面板没有「送图像素上限」这个字段。没传就沿用已保存的值，
       // 否则用户改一下模型就被悄悄重置成默认，大图被降采样还不报错。
       maxPixels: Number(block.maxPixels) > 0
@@ -344,20 +389,14 @@ function createChannelStore({
   async function save(input) {
     const payload = input && typeof input === 'object' ? input : {};
     const saved = readSaved();
-    // 文生图渠道：显式传了就用传的，没传保持原样。
-    // 旧面板（只有 kind、没有 generate）保存 BFL 时视为「想全用 BFL」，把 generate 一起带过去。
-    const pickedGenerate = payload.generate === 'bfl' ? 'bfl'
-      : payload.generate === 'gemini' ? 'gemini'
-        : (payload.kind === 'bfl' ? 'bfl' : (saved.generate === 'bfl' ? 'bfl' : 'gemini'));
+    // v3 起配置里只剩两块凭据：路由全部固定，没有任何「选哪个渠道」的字段可存。
     const next = {
       version: CONFIG_VERSION,
-      // 只存「文生图用哪个」。其余两条是固定路由，写进配置只会让人以为能改。
-      generate: pickedGenerate,
       gemini: saved.gemini || {},
       bfl: saved.bfl || {}
     };
 
-    // 新形态：{ gemini: {...}, bfl: {...}, generate }
+    // 新形态：{ gemini: {...}, bfl: {...} }
     const geminiBlock = payload.gemini && typeof payload.gemini === 'object' ? payload.gemini : null;
     const bflBlock = payload.bfl && typeof payload.bfl === 'object' ? payload.bfl : null;
     // 旧形态（尚未更新的面板副本）：{ kind, baseUrl, apiKey, model, ... }
@@ -402,5 +441,5 @@ function createChannelStore({
 
 module.exports = {
   createChannelStore, fromEnv, isOpenAiAlias, dataDir, cleanName,
-  OPENAI_ALIASES, FIXED_ROUTES, GATED_ROUTES, ROUTE_LABELS, CONFIG_VERSION, migrate
+  OPENAI_ALIASES, FIXED_ROUTES, ROUTE_LABELS, CONFIG_VERSION, migrate
 };

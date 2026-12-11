@@ -88,9 +88,15 @@
     var busy = ['submitting', 'running'].indexOf(state.status) >= 0;
     ensurePlaceholder().classList.toggle('hidden', !busy);
     renderHistoryBar(state);
+    // 分层是「一组」结果：点哪张卡都是把 N 层一起铺上去，所以卡片上不给「应用」，
+    // 改在下面一个「应用全部 N 层」。别的模式仍然一张卡一个「应用」。
+    var grouped = state.mode === 'decompose';
+    var applyAll = $('apply-all');
+    if (applyAll) applyAll.classList.toggle('hidden', !(grouped && state.status === 'preview'));
     if (state.status !== 'preview') { box.classList.add('hidden'); return; }
     box.classList.remove('hidden');
     var items = state.previews;
+    if (grouped && $('apply-all-btn')) $('apply-all-btn').textContent = '应用全部 ' + items.length + ' 层';
     // 单张候选改成整宽（样式里按 data-count 切列数），否则图只占半边、还小得像缩略图。
     box.setAttribute('data-count', items.length);
     while (previewCards.length > items.length) box.removeChild(previewCards.pop().el);
@@ -113,6 +119,7 @@
       }
       card.badge.textContent = (i < 9 ? '0' : '') + (i + 1);
       card.img.src = previewSrc(items[i]);
+      card.use.classList.toggle('hidden', grouped);
       // 用 onclick 而不是 addEventListener：卡片是复用的，addEventListener 会越叠越多。
       card.use.onclick = (function (index) { return function () { controller.accept(index).catch(showError); }; }(i));
       card.img.onclick = (function (index) { return function () { updateCardFocus(index); openViewer(index); }; }(i));
@@ -226,21 +233,42 @@
     for (var i = 0; i < rows.length; i++) if (!rows[i].classList.contains('hidden')) anyShown = true;
     $('advanced').classList.toggle('hidden', !anyShown);
   }
+  // 参数行同理：扩图走 FLUX，既没有质量档也没有档位，留一行空壳比不显示更糟。
+  function hideEmptyParamRow() {
+    var row = $('param-row');
+    if (!row) return;
+    var items = row.querySelectorAll('label');
+    var anyShown = false;
+    for (var i = 0; i < items.length; i++) if (!items[i].classList.contains('hidden')) anyShown = true;
+    row.classList.toggle('hidden', !anyShown);
+  }
   function modeChanged(mode) {
     controller.setMode(mode);
-    // 换了模式，上次推导出来的倍率就不作数了：不清掉的话，切到「生成」再切回
+    // 换了模式，上次推导出来的倍率就不作数了：不清掉的话，切到别的模式再切回
     // 「扩图」，框里还留着上一张画布的读数，看着像刚算出来的。
     setScalesDerived(false);
     var buttons = document.querySelectorAll('.mode');
     for (var i = 0; i < buttons.length; i++) buttons[i].classList.toggle('active', buttons[i].getAttribute('data-mode') === mode);
     $('expand-directions').classList.toggle('hidden', mode !== 'expand');
     $('whole-row').classList.toggle('hidden', mode !== 'edit');
-    $('size-row').classList.toggle('hidden', mode !== 'generate');
-    // 放大只有两个参数：档位（常显在参数行）和一句「结果会新建文档」的说明。
-    // 说明必须常显——同一张图，「重绘放大」和「插值放大」的差别全在这句话里。
+    // 质量档只有编辑与溶图有：放大走 UPSCALE（忽略思考等级），扩图走 FLUX。
+    $('quality-row').classList.toggle('hidden', mode !== 'edit' && mode !== 'blend');
     $('upscale-row').classList.toggle('hidden', mode !== 'upscale');
     $('upscale-note').classList.toggle('hidden', mode !== 'upscale');
-    $('strength-row').classList.toggle('hidden', mode !== 'edit' || !$('whole').checked);
+    // 层数只有分层有：抠图永远出一张，编辑/溶图/扩图/放大都不问张数。
+    // 抠图模式下三个参数项全藏起来，参数行由 hideEmptyParamRow() 整块收起。
+    // 三处都判一下节点存在：安装目录是源码副本，main.js 更新了而 index.html 还是旧的
+    // （漏了手工复制）时，一个 null.classList 会让整个 modeChanged 中断，全模式切换失灵。
+    if ($('layers-row')) $('layers-row').classList.toggle('hidden', mode !== 'decompose');
+    // 两条说明条各自只在对应模式出现：它们说的是「结果落在哪、原图层怎么办」，
+    // 而这正是抠图与分层最容易让人担心的地方（会不会把原图盖掉）。
+    if ($('cutout-note')) $('cutout-note').classList.toggle('hidden', mode !== 'cutout');
+    if ($('decompose-note')) $('decompose-note').classList.toggle('hidden', mode !== 'decompose');
+    // 放大不吃任何文本（非空 text part 直接 400），所以描述框整块藏起来：
+    // 摆一个「写了也没用」的输入框，比藏起来更糟。
+    var hidePrompt = mode === 'upscale';
+    $('prompt-head').classList.toggle('hidden', hidePrompt);
+    $('prompt').classList.toggle('hidden', hidePrompt);
     // 提示词模板行（溶图 / 选区编辑共用）：标签按模式换，内容按模式换。
     // 它是这两个模式唯一的「可选参数」，所以常显在描述框下方、不进「更多选项」——
     // 折叠起来等于每次都要多点一下才能换个风格。
@@ -253,23 +281,28 @@
       // 内置已经没有了，presetText() 常常是空串——空串就不动，别把「没内容」写进去。
       if (kind === 'blend' && !$('prompt').value.trim() && presetText()) $('prompt').value = presetText();
     }
-    // 三个短参数已提到常显的参数行，这层只剩条件项。CEP 的「生成」模式一个条件项都不出现，
-    // 留一个点开是空的 ＋，比直接不显示更容易让人以为面板坏了。
+    // 参数行与折叠区都只在有可见项时才出现，空壳比缺一块更容易让人以为面板坏了。
+    hideEmptyParamRow();
     hideEmptyAdvanced();
-    $('prompt-hint').textContent = mode === 'generate' || (mode === 'edit' && $('whole').checked) ? '必填' : '可留空';
+    // 溶图也必须是「必填」：留空时服务端只能兜一句「按提示词修改这张图」，模型自由发挥
+    // （真机 2026-12-11 空描述 + 框满画布，产品被整台重画）。描述框长得一模一样，
+    // 灰字 placeholder 又容易被当成已填，所以标签必须如实说。
+    $('prompt-hint').textContent = (mode === 'edit' && $('whole').checked) || mode === 'blend' ? '必填' : '可留空';
     // 扩图这一栏的措辞很要紧：写「右边加一盏台灯」它就会真的画一盏新的，右边立刻多出东西。
     // 提示里那句「只写材质和光线、别列物体」放在描述框下面的说明里（跟着输入框一起可见），
     // 占位符只留一个短例子——长句会整个被截断，还占满输入区。
     $('prompt').placeholder = mode === 'expand'
       ? '扩图：只写延伸区域的材质与光线（如：海边日落余晖、深色木地板延续），避免列新物体'
-      : mode === 'generate'
-        ? '文生图：输入画面主体、构图与艺术风格（如：极简陶瓷花瓶，柔和摄影光）'
-        : mode === 'blend'
-          // 溶图没有内置模板了，这一栏必须自己写：说清光从哪来、影子落在哪。
-          ? '溶图：写光从哪来、影子落在哪（如：午后左侧窗光，产品下方一层柔和接触阴影）'
-          : mode === 'upscale'
-            // 提示词在这里是「补一句愿望」，不是必填项：留空就用默认那段「保住构图、补细节」。
-            ? '放大：可留空。想强调什么就写一句（如：保留衣服上的字），模型只会尽力而为'
+      : mode === 'blend'
+        // 溶图没有内置模板了，这一栏必须自己写：说清光从哪来、影子落在哪。
+        ? '溶图：写光从哪来、影子落在哪（如：午后左侧窗光，产品下方一层柔和接触阴影）'
+        : mode === 'cutout'
+          // 抠图有内置提示词（contract 的 DEFAULT_CUTOUT_PROMPT），留空就是标准抠图；
+          // 只有想缩小保留范围时才需要写，所以例子是「只保留…」而不是「抠出…」。
+          ? '抠图：留空直接抠主体；要限定保留范围才写（如：只保留中间的产品，不要桌面和背景墙）'
+          : mode === 'decompose'
+            // 分层同理：留空按画面自动分层，写一句只是补「谁在前谁在后」。
+            ? '分层：留空自动分层；可补一句谁在前谁在后（如：前景是左边的人，背景是城市夜景）'
             : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
     // 切换模式后按选区状态重新评估按钮——用户很可能在没有选区时切到「选区编辑」。
     updateRunButton();
@@ -285,8 +318,11 @@
     if (mode === 'blend' && !presetPick.manual && !prompt.trim()) prompt = presetText();
     return {
       mode: mode, prompt: prompt, whole: $('whole').checked,
-      strength: $('strength').value, n: Number($('count').value), size: $('size').value, seed: $('seed').value,
+      // 质量档是 thinkingLevel 的真实映射（快速/标准/精细），只有编辑与溶图会带出去。
+      quality: $('quality').value,
       tier: $('upscale-tier') ? $('upscale-tier').value : undefined,
+      // 层数只在分层模式带出去；其他模式面板不出声，controller 那边也按 4 兜底。
+      layers: $('layers') ? Number($('layers').value) : undefined,
       scales: { top: Number($('top').value), right: Number($('right').value), bottom: Number($('bottom').value), left: Number($('left').value) }
     };
   }
@@ -296,8 +332,7 @@
   function blendPresets() {
     return typeof StudioBlendPresets !== 'undefined' ? StudioBlendPresets : null;
   }
-  // 哪些模式带模板行。扩图 / 文生图不加：扩图的提示词只说材质与光线、生成是一次性的
-  // 完整描述，两者都很难复用，存成模板反而误导。
+  // 哪些模式带模板行。扩图不加：它的提示词只说材质与光线，很难复用，存成模板反而误导。
   function presetKind(mode) {
     if (mode === 'blend') return 'blend';
     if (mode === 'edit') return 'edit';
@@ -528,7 +563,7 @@
     var info = StudioChannelView.providerSummary(lastChannelView, controller.state().mode);
     setProviderLine(info.label, info.detail, info.tone);
     $('provider').title = info.text + '　点击查看或修改';
-    $('settings-status').textContent = info.tone === 'ok' ? '本地服务已连接。' : '已连接本地服务，但生成渠道还没配全。';
+    $('settings-status').textContent = info.tone === 'ok' ? '本地服务已连接。' : '已连接本地服务，但图像渠道还没配全。';
   }
 
   function refreshProvider() {
@@ -636,6 +671,11 @@
     }).catch(showError);
   });
   $('cancel').addEventListener('click', function () { controller.cancel().catch(showError); });
+  // 分层只有一个「应用」动作：一次把 N 层铺上去、一条历史记录。参数 0 只是占位，
+  // accept() 在 decompose 分支里根本不看它（它铺的是 state.previews 全部）。
+  if ($('apply-all-btn')) $('apply-all-btn').addEventListener('click', function () {
+    controller.accept(0).catch(showError);
+  });
   // 文档状态只能靠 evalScript 去问 Photoshop，没有可用的变更事件。所以轮询要保留，
   // 但把频率降下来、且只在面板可见并空闲时刷新：原来 5 秒一次无条件往返，
   // 面板整天挂着就整天在做无意义的 evalScript。回到面板时也会立刻刷一次，

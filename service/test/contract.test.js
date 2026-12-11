@@ -33,22 +33,15 @@ test('manual transparent-border expansion may supply a mask instead of slider sc
   assert.throws(() => validateJob({ operation: 'expand', image, mask, scales: { top: 1, right: 1.4, bottom: 1, left: 1 } }), { code: 'UNSUPPORTED_OPTION' });
 });
 
-test('generation requires a description and candidate count stays between one and four', () => {
-  assert.throws(() => validateJob({ operation: 'generate', prompt: '' }), { code: 'PROMPT_REQUIRED' });
-  assert.equal(validateJob({ operation: 'generate', prompt: '白色陶瓷花瓶', size: '1024*1024', n: 4 }).n, 4);
-  assert.throws(() => validateJob({ operation: 'generate', prompt: '花瓶', n: 0 }), { code: 'INVALID_COUNT' });
-  assert.throws(() => validateJob({ operation: 'generate', prompt: '花瓶', n: 5 }), { code: 'INVALID_COUNT' });
-});
-
-test('generation rejects unsupported dimensions before a paid request', () => {
-  // 4K 是上限：Gemini 的 imageSize 有这一档，面板也在给，所以契约必须放行。
-  assert.equal(validateJob({ operation: 'generate', prompt: '花瓶', size: '4096*4096' }).size, '4096*4096');
-  assert.equal(validateJob({ operation: 'generate', prompt: '花瓶', size: '4096*2304' }).size, '4096*2304');
-  // 越过 4K 仍然要在付费请求前拦下，别把尺寸问题留给上游报错。
-  assert.throws(() => validateJob({ operation: 'generate', prompt: '花瓶', size: '6144*6144' }), { code: 'INVALID_SIZE' });
-  assert.throws(() => validateJob({ operation: 'generate', prompt: '花瓶', size: '1024*64' }), { code: 'INVALID_SIZE' });
-  assert.throws(() => validateJob({ operation: 'generate', prompt: '花瓶', size: 'abc' }), { code: 'INVALID_SIZE' });
-  assert.equal(validateJob({ operation: 'generate', prompt: '花瓶', size: '1280*720' }).size, '1280*720');
+// 文生图 2026-12-11 下线：面板只留 编辑/溶图/扩图/放大。
+// 旧面板还会发 generate，必须明确拒绝——静默改成别的操作会让用户以为点了生成、
+// 实际做了别的事；也不能先计费再报错。错误码必须是 INVALID_OPERATION，
+// 而不是被「需要当前图像」抢先拦成 IMAGE_REQUIRED（那会误导人去查底图）。
+test('generate is no longer an operation and must be rejected explicitly', () => {
+  assert.throws(() => validateJob({ operation: 'generate', prompt: '白色陶瓷花瓶' }), { code: 'INVALID_OPERATION' });
+  assert.throws(() => validateJob({ operation: 'generate', prompt: '花瓶', size: '1024*1024' }), { code: 'INVALID_OPERATION' });
+  assert.throws(() => validateJob({ operation: 'generate', prompt: '花瓶', strength: 0.5, n: 4 }), { code: 'INVALID_OPERATION' });
+  assert.throws(() => validateJob({ operation: 'generate' }), { code: 'INVALID_OPERATION' });
 });
 
 test('invalid operation and missing source fail before a provider can be called', () => {
@@ -77,4 +70,57 @@ test('upscale accepts a canvas, defaults to 4K and rejects geometry options', ()
   assert.throws(() => validateJob({ operation: 'upscale', image, scales: { top: 1.2, right: 1, bottom: 1, left: 1 } }), { code: 'UNSUPPORTED_OPTION' });
   assert.throws(() => validateJob({ operation: 'upscale', image, strength: 0.6 }), { code: 'UNSUPPORTED_OPTION' });
   assert.throws(() => validateJob({ operation: 'upscale', prompt: '放大' }), { code: 'IMAGE_REQUIRED' });
+});
+
+// 质量档（v1.23）：面板参数行里的「快速 / 标准 / 精细」。
+// 它落到 provider 的 generationConfig.thinkingConfig.thinkingLevel 上，
+// 是真接通的旋钮（实测 MINIMAL 8.7s / MEDIUM 9.9s / HIGH 14.4s）。
+// 但只有「让模型改现有画面」的两个操作有意义：放大走 UPSCALE 会忽略思考等级，
+// 扩图走 FLUX 完全没有这个概念——收了却不生效比拒掉更糟。
+test('quality belongs to masked edit and whole repaint only', () => {
+  assert.equal(validateJob({ operation: 'editMasked', image, mask, prompt: '换成花瓶', quality: 'high' }).quality, 'high');
+  assert.equal(validateJob({ operation: 'editWhole', image, prompt: '改成黄昏', quality: 'minimal' }).quality, 'minimal');
+  // 大小写与前后空格不该让请求失败：面板只会发小写，但旧副本/手发请求别 502。
+  assert.equal(validateJob({ operation: 'editWhole', image, prompt: '改成黄昏', quality: ' HIGH ' }).quality, 'high');
+  // 不传就是没这个字段，而不是硬塞一个默认值——默认值属于面板，不属于契约。
+  assert.equal('quality' in validateJob({ operation: 'editWhole', image, prompt: '改成黄昏' }), false);
+  assert.throws(() => validateJob({ operation: 'editWhole', image, prompt: '改成黄昏', quality: 'low' }), { code: 'INVALID_QUALITY' });
+  assert.throws(() => validateJob({ operation: 'upscale', image, quality: 'high' }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'expand', image, scales: { top: 1, right: 1.4, bottom: 1, left: 1 }, quality: 'high' }), { code: 'UNSUPPORTED_OPTION' });
+});
+
+// ── Wave 2：抠图与拆层（T12）──────────────────────────────────────────────
+// 抠图是「把主体从背景里分离」，不需要选区，也不需要任何可调参数；
+// 拆层是「把画面拆成 3~6 个可单独调整的图层」，唯一参数是层数。
+test('抠图只吃底图：选区、倍率、档位、修改幅度一律拒绝', () => {
+  const job = validateJob({ operation: 'cutout', image, prompt: '' });
+  assert.equal(job.operation, 'cutout');
+  assert.match(job.prompt, /透明/, '留空时必须给一句「背景透明」的默认描述');
+  assert.equal(job.mask, undefined);
+  assert.equal(job.n, 1);
+
+  assert.throws(() => validateJob({ operation: 'cutout', image, mask }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'cutout', image, scales: { top: 1, right: 1.4, bottom: 1, left: 1 } }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'cutout', image, tier: '4K' }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'cutout', image, strength: 0.5 }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'cutout' }), { code: 'IMAGE_REQUIRED' });
+});
+
+test('拆层的层数只在 3~6 之间，且一定有默认值', () => {
+  assert.equal(validateJob({ operation: 'decompose', image }).layers, 4, '不传就按 4 层');
+  assert.equal(validateJob({ operation: 'decompose', image, layers: 3 }).layers, 3);
+  assert.equal(validateJob({ operation: 'decompose', image, layers: '6' }).layers, 6, '表单里的字符串也是数字');
+  // 2 层等于「主体 + 背景」，和抠图重复；7 层以上模型给不出真正的独立内容，
+  // 只会把同一块画面拆成几张相似的图，用户付了 7 张的钱。
+  assert.throws(() => validateJob({ operation: 'decompose', image, layers: 2 }), { code: 'INVALID_LAYERS' });
+  assert.throws(() => validateJob({ operation: 'decompose', image, layers: 7 }), { code: 'INVALID_LAYERS' });
+  assert.throws(() => validateJob({ operation: 'decompose', image, layers: '很多' }), { code: 'INVALID_LAYERS' });
+});
+
+test('拆层不接受选区与档位：它们是「整个画面」的操作', () => {
+  assert.throws(() => validateJob({ operation: 'decompose', image, mask }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'decompose', image, tier: '2K' }), { code: 'UNSUPPORTED_OPTION' });
+  // 质量档目前只给编辑/溶图：拆层与抠图的界面没有这个旋钮，收下就成了「假旋钮」。
+  assert.throws(() => validateJob({ operation: 'decompose', image, quality: 'high' }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'cutout', image, quality: 'high' }), { code: 'UNSUPPORTED_OPTION' });
 });

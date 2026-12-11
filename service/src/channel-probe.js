@@ -2,8 +2,8 @@
 
 const https = require('node:https');
 const { normalizeBaseUrl } = require('./providers/openai-compat');
-const { isVertexChannel, vertexGenerateUrl, PROBE_MODEL: VERTEX_PROBE_MODEL, isForeignKey, classifyNetError, connectHint } = require('./providers/vertex');
-const { isBflChannel, bflRoot, DEFAULT_TEXT_MODEL: BFL_DEFAULT_MODEL } = require('./providers/bfl');
+const { isVertexChannel, isGeminiNativeBaseUrl, vertexGenerateUrl, PROBE_MODEL: VERTEX_PROBE_MODEL, isForeignKey, classifyNetError, connectHint } = require('./providers/vertex');
+const { isBflChannel, bflRoot } = require('./providers/bfl');
 const { createNodeFetch } = require('./providers/node-fetch');
 const { problem } = require('./contract');
 
@@ -138,11 +138,15 @@ function bareId(id) {
 // Express Mode 根本不给列表，模型清单只能内置，面板会把这层说清楚。
 async function probeVertex(draft, { fetchImpl, timeoutMs }) {
   const started = Date.now();
-  // 地址是 Vertex、Key 是别家的：发过去必然是 401，而 Google 的英文原文
+  const native = isGeminiNativeBaseUrl(draft.baseUrl);
+  // 报错要把「连的是哪个域名」说出来：native 和 Vertex 的地址填法完全不同，
+  // 一句笼统的「连不上」会让人去改错的那一项。
+  const host = (() => { try { return new URL(draft.baseUrl).hostname; } catch { return 'Google 的接口'; } })();
+  // 地址是 Google 的直连、Key 是别家的：发过去必然是 401，而 Google 的英文原文
   // 只会说「API keys are not supported」，看不出该改哪一项。先在这里说清楚。
   if (isForeignKey(draft.apiKey)) {
     throw problem('CHANNEL_TEST_FAILED',
-      '这个地址是 Vertex AI，但 Key 看起来不是 Google 的（Vertex 的 Key 以 AQ. 开头，'
+      '这个地址是 Google 的直连接口，但 Key 看起来不是 Google 的（AI Studio 的 Key 以 AQ. 或 AIza 开头，'
       + '中转站的 Key 通常是 sk- 开头）。请确认服务地址与 Key 来自同一家：换 Key，或把地址改成中转站地址。');
   }
   let url;
@@ -177,15 +181,18 @@ async function probeVertex(draft, { fetchImpl, timeoutMs }) {
     if (kind === 'wait-timeout') {
       throw problem('CHANNEL_TEST_FAILED', `测试超时：${Math.round(timeoutMs / 1000)} 秒内没有响应。到 Google 的线路可能不通，或者需要挂代理。`);
     }
-    throw problem('CHANNEL_TEST_FAILED', `连不上 aiplatform.googleapis.com${code ? '（' + code + '）' : ''}：${connectHint(code)}`);
+    throw problem('CHANNEL_TEST_FAILED', `连不上 ${host}${code ? '（' + code + '）' : ''}：${connectHint(code)}`);
   }
   const latencyMs = Date.now() - started;
 
   if (response.status === 401 || response.status === 403) {
-    throw problem('CHANNEL_TEST_FAILED', `Key 被拒绝（HTTP ${response.status}）：Express Mode 的 AQ. Key 只能用 x-goog-api-key 传；确认没把别家的 Key 填进来，也没把它当成 OAuth 令牌用。`);
+    throw problem('CHANNEL_TEST_FAILED', `Key 被拒绝（HTTP ${response.status}）：只能通过 x-goog-api-key 传；确认没把别家的 Key 填进来，也没把它当成 OAuth 令牌用。`);
   }
   if (response.status === 404) {
-    throw problem('CHANNEL_TEST_FAILED', `地址路径不对（HTTP 404）：Vertex 上没有 ${VERTEX_PROBE_MODEL}。服务地址应该填 https://aiplatform.googleapis.com/v1（带 /projects/…/locations/… 的写法也可以）。`);
+    const hint = native
+      ? '服务地址应该填 https://generativelanguage.googleapis.com/v1beta'
+      : '服务地址应该填 https://aiplatform.googleapis.com/v1（带 /projects/…/locations/… 的写法也可以）';
+    throw problem('CHANNEL_TEST_FAILED', `地址路径不对（HTTP 404）：${host} 上没有 ${VERTEX_PROBE_MODEL}。${hint}。`);
   }
   if (response.status === 429) {
     throw problem('CHANNEL_TEST_FAILED', 'HTTP 429：地址和 Key 是通的，但配额/频率被限了。稍等一会儿再测。');
@@ -301,7 +308,8 @@ async function probeBfl(draft, { fetchImpl, timeoutMs }) {
   return {
     ok: true,
     status: response.status,
-    model: draft.model || BFL_DEFAULT_MODEL,
+    // FLUX 只剩扩图，没有模型可选；这里回显用户填过的名字（可能为空），不编一个默认值。
+    model: draft.model || '',
     // BFL 也不给模型列表，和 Vertex 一样只能如实说「核不了」。
     modelFound: null,
     modelCount: 0,

@@ -60,16 +60,57 @@ test('blend without a product selection refuses before spending a request', asyn
   const { calls, host, service } = fake();
   service.inspect = async () => ({ selectionKind: 'none' });
   const controller = createController({ host, service, wait: async () => {} });
-  await assert.rejects(controller.run({ mode: 'blend', prompt: '' }), { code: 'NO_SELECTION' });
+  // 提示词必须给：现在是必填（留空会被 PROMPT_REQUIRED 挡在更前面），
+  // 这条用例要验的是「没选区也拦住」，两件事不能混成一条。
+  await assert.rejects(controller.run({ mode: 'blend', prompt: '补接触阴影' }), { code: 'NO_SELECTION' });
   assert.equal(calls.filter((x) => x[0] === 'start').length, 0);
 });
 
-test('generation and whole repaint require a user description', async () => {
+// 真机 2026-12-11：溶图描述框空着提交（placeholder 是灰字，容易被当成已填），
+// 服务端只能兜一句「按提示词修改这张图」，模型于是自由重画——用户看到「产品不见了」。
+// 溶图与选区编辑唯一的差别就是这句提示词，空着交钱等于买了一张没要求的图。
+test('blend refuses an empty description, while plain edit still allows it', async () => {
   const { calls, host, service } = fake();
   const controller = createController({ host, service, wait: async () => {} });
-  await assert.rejects(controller.run({ mode: 'generate', prompt: '' }), { code: 'PROMPT_REQUIRED' });
+  controller.setMode('blend');
+  await assert.rejects(controller.run({ prompt: '   ' }), { code: 'PROMPT_REQUIRED' });
+  assert.equal(calls.length, 0, '拦在抓图之前，连 capture 都不该发生');
+  // 选区编辑留空仍合法：它走的是「自然补全」，这是有意义的默认行为。
+  const edit = fake();
+  const editController = createController({ host: edit.host, service: edit.service, wait: async () => {} });
+  await editController.run({ mode: 'edit', prompt: '' });
+  assert.equal(edit.calls.filter((x) => x[0] === 'start').length, 1);
+});
+
+test('whole repaint requires a user description, and the retired generate mode is refused outright', async () => {
+  const { calls, host, service } = fake();
+  const controller = createController({ host, service, wait: async () => {} });
   await assert.rejects(controller.run({ mode: 'edit', whole: true, prompt: '' }), { code: 'PROMPT_REQUIRED' });
+  // 文生图已下线（v1.23）：旧副本再传 generate 必须当场拒绝，不能悄悄按选区编辑跑一遍——
+  // 那会拿用户的钱画一张他没要求的图。注意要走不到 capture，也就不会产生付费请求。
+  await assert.rejects(controller.run({ mode: 'generate', prompt: '花瓶' }), { code: 'INVALID_MODE' });
   assert.equal(calls.length, 0);
+});
+
+test('质量档跟着 editMasked / editWhole 走，放大与扩图不带这个字段', async () => {
+  const { calls, host, service } = fake();
+  const controller = createController({ host, service, wait: async () => {} });
+  await controller.run({ mode: 'edit', prompt: '', quality: 'high' });
+  assert.equal(calls[1][1].quality, 'high', '精细档要原样带给服务端');
+
+  // 放大走 task=UPSCALE，服务端忽略思考等级；带上去只会让「面板有旋钮」变成谎话。
+  const up = fake();
+  const upController = createController({ host: up.host, service: up.service, wait: async () => {} });
+  await upController.run({ mode: 'upscale', prompt: '', tier: '2K', quality: 'high' });
+  const upJob = up.calls.find((call) => call[0] === 'start')[1];
+  assert.equal(upJob.quality, undefined);
+
+  // 扩图走 FLUX，同样没有这个概念。
+  const ex = expandFake({ selectionKind: 'none' });
+  const exController = createController({ host: ex.host, service: ex.service, wait: async () => {} });
+  await exController.run({ mode: 'expand', prompt: '', quality: 'high', scales: { top: 1, right: 1.4, bottom: 1, left: 1 } });
+  const exJob = ex.calls.find((call) => call[0] === 'start')[1];
+  assert.equal(exJob.quality, undefined);
 });
 
 test('a failed job shows the reason the service sent, not a generic line', async () => {
@@ -149,14 +190,17 @@ test('an upstream outage falls back to a hint that tells the user to retry', asy
   );
 });
 
-test('extra candidates need confirmation and a failed network call leaves controls ready', async () => {
+test('re-running after a preview asks for confirmation, and a failed network call leaves controls ready', async () => {
   const { calls, host, service } = fake();
   const controller = createController({ host, service, wait: async () => {}, confirmCost: () => false });
-  await assert.rejects(controller.run({ mode: 'generate', prompt: '花瓶', n: 2 }), { code: 'COST_DECLINED' });
+  await controller.run({ mode: 'edit', prompt: '' });
+  assert.equal(controller.state().status, 'preview');
+  // 「候选数量」随文生图下线后，唯一还会再花一次钱的入口就是「拿着已有结果再跑一遍」。
+  await assert.rejects(controller.run({ mode: 'edit', prompt: '' }), { code: 'COST_DECLINED' });
   service.start = async () => { throw new Error('offline'); };
-  await assert.rejects(controller.run({ mode: 'generate', prompt: '花瓶' }), /offline/);
-  assert.equal(controller.state().status, 'error');
-  assert.equal(calls.length, 0);
+  const fresh = createController({ host, service, wait: async () => {} });
+  await assert.rejects(fresh.run({ mode: 'edit', prompt: '' }), /offline/);
+  assert.equal(fresh.state().status, 'error');
 });
 
 test('accepting a changed document opens the chosen result separately', async () => {
@@ -212,7 +256,7 @@ test('stopping a running job keeps late poll results out of the preview', async 
   let finishPoll;
   service.get = () => new Promise((resolve) => { finishPoll = resolve; });
   const controller = createController({ host, service, wait: async () => {} });
-  const running = controller.run({ mode: 'generate', prompt: '花瓶' });
+  const running = controller.run({ mode: 'edit', prompt: '' });
   while (!finishPoll) await new Promise((resolve) => setImmediate(resolve));
   await controller.cancel();
   finishPoll({ status: 'succeeded', resultCount: 1 });
@@ -462,4 +506,101 @@ test('upscale captures the whole canvas, skips inspect and opens a new document'
   await controller.accept(0);
   assert.ok(calls.some((c) => c[0] === 'openSeparate'), '必须新建文档');
   assert.equal(calls.filter((c) => c[0] === 'apply').length, 0, '绝不能走贴回');
+});
+
+// ── 抠图 / 分层（v1.24，Wave 2）──────────────────────────────
+// 这两个都是「整张画面」的操作：不需要选区，抓到空 mask 时必须留在自己的分支里。
+// 落到下面那句 `if (!capture.mask)` 就会按扩图提交，而扩图是 FLUX（按四边像素算钱），
+// 用户点的是抠图、付的是扩图。放大当初踩过同一个坑，这里逐条钉住。
+test('抠图抓整画布、不做 inspect，没有遮罩也不许落成扩图', async () => {
+  const calls = [];
+  const host = {
+    capture: async (operation) => { calls.push(['capture', operation]); return { image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, mask: null, context: { documentId: 1 } }; },
+    apply: async () => ({ layerId: 5 }),
+    dispose: () => calls.push(['dispose'])
+  };
+  const service = {
+    inspect: async () => { calls.push(['inspect']); return {}; },
+    start: async (job) => { calls.push(['start', job]); return { jobId: 'job-1' }; },
+    get: async () => ({ status: 'succeeded', resultCount: 1 }),
+    result: async () => 'data:image/png;base64,AA=='
+  };
+  const controller = createController({ host, service, wait: async () => {} });
+  controller.setMode('cutout');
+  await controller.run({ mode: 'cutout', prompt: '', quality: 'high' });
+
+  assert.deepEqual(calls[0], ['capture', 'cutout']);
+  assert.equal(calls.filter((c) => c[0] === 'inspect').length, 0, '抠图不 inspect：它不看选区也不看透明边');
+  const job = calls.find((c) => c[0] === 'start')[1];
+  assert.equal(job.operation, 'cutout');
+  assert.equal(job.mask, undefined, '抠图不接受遮罩');
+  assert.equal(job.scales, undefined, '抠图不接受倍率');
+  assert.equal(job.tier, undefined, '抠图没有输出档位');
+  assert.equal(job.quality, undefined, '抠图不做整图重绘，质量档不适用');
+  assert.ok(controller.state().capture, '抠图结果要贴回原文档，capture 必须留着');
+});
+
+test('分层的层数落在 3~6，越界或没给都按 4 提交', async () => {
+  const calls = [];
+  const host = { capture: async (operation) => { calls.push(['capture', operation]); return { image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, mask: null, context: { documentId: 1 } }; }, apply: async () => ({}) };
+  const service = { inspect: async () => ({}), start: async (job) => { calls.push(['start', job]); return { jobId: 'job-1' }; }, get: async () => ({ status: 'succeeded', resultCount: 1 }), result: async () => 'data:image/png;base64,AA==' };
+  const controller = createController({ host, service, wait: async () => {} });
+  controller.setMode('decompose');
+
+  await controller.run({ mode: 'decompose', prompt: '', layers: '5' });
+  assert.deepEqual(calls[0], ['capture', 'decompose']);
+  assert.equal(calls.find((c) => c[0] === 'start')[1].layers, 5, '面板给的是字符串，服务端只认整数');
+
+  calls.length = 0;
+  await controller.run({ mode: 'decompose', prompt: '', layers: 9 });
+  assert.equal(calls.find((c) => c[0] === 'start')[1].layers, 4, '超出上限不能原样送出去');
+
+  calls.length = 0;
+  await controller.run({ mode: 'decompose', prompt: '' });
+  assert.equal(calls.find((c) => c[0] === 'start')[1].layers, 4, '没给层数就是默认 4 层');
+});
+
+// 拆层是「一组」结果：应用必须一次铺完、只留一条历史记录，
+// 否则用户要按 N 次撤销，中途失败还会留半个图层栈。
+test('分层应用时一次铺成 N 层，不走单层贴回', async () => {
+  const calls = [];
+  const previews = ['data:image/png;base64,BG', 'data:image/png;base64,MID', 'data:image/png;base64,FG'];
+  const host = {
+    capture: async () => ({ image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, mask: null, context: { documentId: 1 } }),
+    apply: async () => { calls.push(['apply']); return {}; },
+    openSeparate: async () => { calls.push(['openSeparate']); return {}; },
+    applyLayers: async (list, capture) => { calls.push(['applyLayers', list.length, !!capture]); return { layers: [{}, {}, {}] }; },
+    dispose: () => calls.push(['dispose'])
+  };
+  let n = 0;
+  const service = { inspect: async () => ({}), start: async () => ({ jobId: 'job-1' }), get: async () => ({ status: 'succeeded', resultCount: 3 }), result: async () => previews[n++ % 3] };
+  const controller = createController({ host, service, wait: async () => {} });
+  controller.setMode('decompose');
+  await controller.run({ mode: 'decompose', prompt: '', layers: 3 });
+  assert.equal(controller.state().previews.length, 3, 'N 张结果都要取回来');
+
+  await controller.accept(0);
+  assert.deepEqual(calls.find((c) => c[0] === 'applyLayers'), ['applyLayers', 3, true], '一次把 3 层一起交给宿主');
+  assert.equal(calls.filter((c) => c[0] === 'apply').length, 0, '绝不能只贴第一层');
+  assert.equal(calls.filter((c) => c[0] === 'openSeparate').length, 0);
+  assert.equal(controller.state().status, 'applied');
+  assert.match(controller.state().message, /3 个图层/);
+  assert.match(controller.state().message, /一次撤销/);
+  assert.equal(controller.state().historyCount, 0, '应用后历史清空（capture 已被 dispose）');
+});
+
+// 安装目录是源码副本，面板更新了而 host 侧没更新时（没有 applyLayers）必须明确拒绝：
+// 悄悄贴第一层比报错更糟——用户已经按 N 张付过钱。
+test('宿主不会铺多层时明确拒绝，不悄悄只贴第一层', async () => {
+  const calls = [];
+  const host = {
+    capture: async () => ({ image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, mask: null, context: { documentId: 1 } }),
+    apply: async () => { calls.push(['apply']); return {}; }
+  };
+  const service = { inspect: async () => ({}), start: async () => ({ jobId: 'job-1' }), get: async () => ({ status: 'succeeded', resultCount: 4 }), result: async () => 'data:image/png;base64,AA==' };
+  const controller = createController({ host, service, wait: async () => {} });
+  controller.setMode('decompose');
+  await controller.run({ mode: 'decompose', prompt: '', layers: 4 });
+  await assert.rejects(controller.accept(0), { code: 'HOST_TOO_OLD' });
+  assert.equal(calls.filter((c) => c[0] === 'apply').length, 0);
 });

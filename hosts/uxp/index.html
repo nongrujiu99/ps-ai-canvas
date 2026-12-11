@@ -23,7 +23,7 @@
       </button>
     </header>
 
-    <button id="provider" class="provider" type="button" title="点击查看或修改生成渠道">
+    <button id="provider" class="provider" type="button" title="点击查看或修改图像渠道">
       <span id="provider-label" class="provider-label">本地服务</span>
       <span id="provider-chip" class="provider-chip">正在检查…</span>
       <span class="provider-go" aria-hidden="true">›</span>
@@ -34,11 +34,13 @@
       <button class="mode" data-mode="blend">溶图</button>
       <button class="mode" data-mode="expand">扩图</button>
       <button class="mode" data-mode="upscale">放大</button>
-      <button class="mode" data-mode="generate">生成</button>
+      <button class="mode" data-mode="cutout">抠图</button>
+      <button class="mode" data-mode="decompose">分层</button>
     </nav>
 
     <section class="work">
-      <div class="field-head">
+      <!-- 放大模式整块隐藏（v1.23）：UPSCALE 拒绝任何文本，摆一个写了没用的框比藏起来更糟。 -->
+      <div id="prompt-head" class="field-head">
         <label for="prompt">画面描述</label>
         <span id="prompt-hint" class="hint-chip">可留空</span>
       </div>
@@ -52,9 +54,10 @@
       </div>
 
       <!-- 放大：结果单独开一个新文档，当前文档一个像素都不动。
-           这句提示必须常显在模式里——同一张图，「重绘放大」和「插值放大」的差别
-           全在这里，不写清楚就会被当成「把图变大一点」。 -->
-      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br>这是 AI 重绘放大：构图保持，纹理、小字与 LOGO 可能与原图不同。</div>
+           v1.23 换了 task=UPSCALE，只补纹理，所以文案从「可能与原图不同」改成「保持不变」。 -->
+      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br>细节增强：构图、文字与 LOGO 保持不变，只补纹理。</div>
+      <div id="cutout-note" class="note hidden">结果是透明底 PNG，单独成一个图层，原图层不动。</div>
+      <div id="decompose-note" class="note hidden">按层数一层一张透明底 PNG，按张数计费；原图层不动，一次撤销即可还原。</div>
 
       <div id="expand-directions" class="directions hidden">
         <div class="note" id="scale-note">倍率按画布透明边自动推算（1 = 不扩）。<br>描述只写材质和光线，别列物体。</div>
@@ -66,18 +69,19 @@
         </div>
       </div>
 
-      <div class="param-row">
-        <label for="count"><span>候选数量</span><select id="count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
-        <label for="seed"><span>随机种子</span><input id="seed" type="number" min="0" max="2147483647" placeholder="留空" title="留空为随机"></label>
-        <label id="size-row" class="wide hidden" for="size"><span>输出尺寸</span><select id="size"><optgroup label="方形 1:1"><option value="1024*1024">1024 × 1024</option><option value="2048*2048">2048 × 2048</option><option value="4096*4096">4096 × 4096</option></optgroup><optgroup label="横 4:3"><option value="1024*768">1024 × 768</option><option value="2048*1536">2048 × 1536</option><option value="4096*3072">4096 × 3072</option></optgroup><optgroup label="竖 3:4"><option value="768*1024">768 × 1024</option><option value="1536*2048">1536 × 2048</option><option value="3072*4096">3072 × 4096</option></optgroup><optgroup label="宽银幕 16:9"><option value="1024*576">1024 × 576</option><option value="2048*1152">2048 × 1152</option><option value="4096*2304">4096 × 2304</option></optgroup><optgroup label="竖屏 9:16"><option value="576*1024">576 × 1024</option><option value="1152*2048">1152 × 2048</option><option value="2304*4096">2304 × 4096</option></optgroup><optgroup label="照片 3:2"><option value="1024*683">1024 × 683</option><option value="2048*1365">2048 × 1365</option><option value="4096*2731">4096 × 2731</option></optgroup></select></label>
+      <!-- 参数行：常显「每次都要看一眼」的量。质量档只对编辑/溶图有意义（UPSCALE 忽略思考等级），
+           输出档位只在放大出现。两项都不可见时（扩图走 FLUX）整块收起，由 main.js 判。 -->
+      <div id="param-row" class="param-row">
+        <!-- 三档是真接通的：thinkingLevel MINIMAL / MEDIUM / HIGH，实测 8.7s / 9.9s / 14.4s。 -->
+        <label id="quality-row" for="quality"><span>质量</span><select id="quality"><option value="minimal">快速</option><option value="medium" selected>标准</option><option value="high">精细</option></select></label>
         <!-- 档位不叫「2 倍 / 4 倍」：模型对倍数只是「约」，实测 4:3 的 4K 回来是 3.32×。 -->
         <label id="upscale-row" class="wide hidden" for="upscale-tier"><span>输出档位</span><select id="upscale-tier"><option value="4K">4K · 约4800</option><option value="2K">2K · 约2400</option></select></label>
+        <label id="layers-row" class="hidden" for="layers"><span>层数</span><select id="layers"><option value="3">3 层</option><option value="4" selected>4 层</option><option value="5">5 层</option><option value="6">6 层</option></select></label>
       </div>
       <details id="advanced">
         <summary>更多选项</summary>
         <div class="advanced-fields">
           <label id="whole-row" for="whole"><input id="whole" type="checkbox"><span>整张画面重绘</span></label>
-          <label id="strength-row" class="hidden" for="strength"><span>修改幅度</span><input id="strength" type="range" min="0" max="1" step="0.05" value="0.5"></label>
           <label for="cost-confirm"><input id="cost-confirm" type="checkbox"><span>额外请求不再确认</span></label>
         </div>
       </details>
@@ -96,6 +100,13 @@
     </div>
 
     <section id="previews" class="previews hidden" aria-label="生成结果"></section>
+
+    <!-- 分层是「一组」结果：卡片上逐个点「应用」会让人以为每次只贴一层，
+         实际点哪张都是全部（N 层一次铺完）。所以这个模式不给每张卡配按钮，
+         只在卡片下方留一个整宽按钮，文案跟着张数走。 -->
+    <div id="apply-all" class="apply-all hidden">
+      <button id="apply-all-btn" type="button">应用全部分层</button>
+    </div>
 
     <!-- 结果预览：点候选图（或右上角放大键）进入。两层图叠放 + 一条竖线滑块，
          左边原图、右边生成后；纯生成没有底稿时退化成单图大图。覆盖层的定位方式
@@ -134,33 +145,29 @@
 
       <div class="group">
         <div class="group-head">
-          <h3>生成渠道</h3>
+          <h3>图像渠道</h3>
+          <!-- 协议徽章（native / vertex / openai）：只显示当前生效的接入方式，不可点。 -->
+          <span id="protocol-chip" class="provider-chip hidden">Gemini API</span>
           <span id="channel-lock" class="lock hidden">由配置文件锁定</span>
         </div>
-        <!-- 先选「生成」走哪条，再填两块凭据：路由常显、不在 tab 里，切 tab 不会改这里。 -->
-        <div class="channel-body">
-          <label for="generate-channel">文生图渠道<select id="generate-channel"><option value="gemini">Gemini</option><option value="bfl">FLUX</option></select></label>
-          <p class="hint">只决定「生成」用哪条；选区编辑与整图重绘固定 Gemini，扩图固定 FLUX。下面两块只填凭据。</p>
-        </div>
+        <!-- v1.23：没有「文生图渠道」路由下拉。生成已下线，四条路由全固定（服务端 FIXED_ROUTES），
+             这里只填两块凭据。 -->
         <div class="segmented" data-count="2" role="group" aria-label="渠道凭据">
           <button id="channel-openai-tab" class="seg active" data-channel="gemini">Gemini</button>
           <button id="channel-bfl-tab" class="seg" data-channel="bfl">FLUX</button>
         </div>
         <div id="channel-openai" class="channel-body">
-          <label for="base-url">服务地址<input id="base-url" autocomplete="off" placeholder="https://xxx.com/v1"></label>
+          <label for="base-url">服务地址<input id="base-url" autocomplete="off" placeholder="https://generativelanguage.googleapis.com"></label>
           <label for="openai-key">API Key<input id="openai-key" type="password" autocomplete="off" placeholder="输入后保存，不在面板回显"></label>
           <label for="openai-model">Gemini 模型<select id="openai-model"></select></label>
           <label id="openai-model-custom-wrap" class="hidden" for="openai-model-custom">自定义模型名<input id="openai-model-custom" autocomplete="off" placeholder="渠道文档里的模型 ID"></label>
-          <label for="openai-size-mode">尺寸模式<select id="openai-size-mode"><option value="pixels">像素尺寸（gpt-image 系）</option><option value="tier">档位 1K/2K/4K（Gemini 系）</option></select></label>
           <label for="channel-name">显示名称 · 可留空<input id="channel-name" autocomplete="off" placeholder="默认显示「Gemini」"></label>
         </div>
         <div id="channel-bfl" class="channel-body hidden">
           <label for="bfl-key">API Key<input id="bfl-key" type="password" autocomplete="off" placeholder="bfl_ 开头，输入后保存，不在面板回显"></label>
-          <label for="bfl-model">FLUX 文生图模型<select id="bfl-model"></select></label>
-          <label id="bfl-model-custom-wrap" class="hidden" for="bfl-model-custom">自定义模型名<input id="bfl-model-custom" autocomplete="off" placeholder="BFL 文档里的模型 ID"></label>
-          <p class="hint">这个模型只用于「生成」；扩图走 FLUX 的参数化端点，不读它。</p>
-          <label for="bfl-name">显示名称 · 可留空<input id="bfl-name" autocomplete="off" placeholder="默认显示「FLUX」"></label>
           <label for="bfl-base-url">服务地址 · 留空用官方<input id="bfl-base-url" autocomplete="off" placeholder="https://api.bfl.ai"></label>
+          <p class="hint">FLUX 只用于扩图，走参数化的 expand 端点，没有模型可选。</p>
+          <label for="bfl-name">显示名称 · 可留空<input id="bfl-name" autocomplete="off" placeholder="默认显示「FLUX」"></label>
         </div>
         <div class="channel-actions">
           <button id="save-channel" class="primary">保存</button>

@@ -127,12 +127,14 @@
       <span class="provider-go" aria-hidden="true">›</span>
     </button>
 
+    <!-- 六格 · 每格两个字（v1.24 加了「抠图」「分层」）：280px 下每格 39px，单行不换行 -->
     <nav class="modes" aria-label="操作模式">
       <button class="mode active">编辑</button>
       <button class="mode">溶图</button>
       <button class="mode">扩图</button>
       <button class="mode">放大</button>
-      <button class="mode">生成</button>
+      <button class="mode">抠图</button>
+      <button class="mode">分层</button>
     </nav>
   </section>
 
@@ -165,17 +167,20 @@
       </div>
     </div>
 
+    <!-- 参数行（v1.24）：质量档常显在编辑/溶图，输出档位只在放大，层数只在分层。
+         三项都不可见时（扩图走 FLUX、抠图只出一张）整块由 JS 收起，这里给的是并排时的样子。 -->
     <div class="param-row">
-      <label><span>候选数量</span><select><option>2 张</option><option>1 张</option></select></label>
-      <label><span>随机种子</span><input type="number" placeholder="留空" title="留空为随机"></label>
-      <label class="wide"><span>输出尺寸</span><select><option>1024 × 1024</option><option>2048 × 1536</option></select></label>
+      <label><span>质量</span><select><option>快速</option><option selected>标准</option><option>精细</option></select></label>
+      <label class="wide"><span>输出档位</span><select><option>4K · 约4800</option><option>2K · 约2400</option></select></label>
+      <label><span>层数</span><select><option>3 层</option><option selected>4 层</option><option>5 层</option><option>6 层</option></select></label>
     </div>
+    <div class="note">真实面板里这一行最多只有一项：编辑 / 溶图 → 质量，放大 → 输出档位，分层 → 层数；
+      抠图与扩图三项都不可见，整块由 JS 收起（不留空壳）。</div>
 
     <details open>
       <summary>更多选项</summary>
       <div class="advanced-fields">
         <label><input type="checkbox" checked><span>整张画面重绘</span></label>
-        <label><span>修改幅度</span><input type="range" min="0" max="1" step="0.05" value="0.6"></label>
         <label><input type="checkbox"><span>额外请求不再确认</span></label>
       </div>
     </details>
@@ -186,8 +191,8 @@
     </div>
 
     <p class="status">正在提交任务 · 已等待 8 秒</p>
-    <p class="status ok">预览已就绪 · 2 张候选</p>
-    <p class="status warn">输出尺寸 1280 × 720，与画布比例不一致</p>
+    <p class="status ok">预览已就绪</p>
+    <p class="status warn">这张放大会把 4K 的图缩到 2K 档，反而更小</p>
     <p class="status error">选区内没有可编辑像素，请重新框选</p>
   </section>
 
@@ -205,6 +210,11 @@
         <div style="height:130px;background:var(--preview-bg);display:flex;align-items:center;justify-content:center;color:var(--text-mute);font-size:11px">候选图 2</div>
         <button>应用候选</button>
       </div>
+    </div>
+    <!-- 分层专属：N 层是一个动作，卡片上逐个「应用」会误导，所以只在下方给一个整宽按钮。
+         别的模式保持 .hidden，卡片按钮照旧。 -->
+    <div class="apply-all">
+      <button type="button">应用全部 4 层</button>
     </div>
     <div class="preview-placeholder">
       <div class="ph-ring"></div>
@@ -252,22 +262,21 @@
       </div>
       <div class="group">
         <div class="group-head">
-          <h3>生成渠道</h3>
+          <h3>图像渠道</h3>
+          <!-- 协议徽章：读服务端 describe().protocol（native / vertex / openai），不可点 -->
+          <span class="provider-chip">Gemini API</span>
           <span class="lock">由配置文件锁定</span>
         </div>
-        <!-- 路由常显在最前：先决定「生成」用哪条，再填下面两块凭据。 -->
-        <div class="channel-body">
-          <label>文生图渠道<select><option>Gemini</option><option>FLUX</option></select></label>
-          <p class="hint">只决定「生成」用哪条；选区编辑与整图重绘固定 Gemini，扩图固定 FLUX。下面两块只填凭据。</p>
-        </div>
+        <!-- v1.23 起没有路由下拉：四条路由全固定，这里只填两块凭据。 -->
         <div class="segmented" data-count="2" role="group" aria-label="渠道凭据">
           <button class="seg active">Gemini</button>
           <button class="seg">FLUX</button>
         </div>
         <div class="channel-body">
-          <label>服务地址<input placeholder="https://xxx.com/v1"></label>
+          <label>服务地址<input placeholder="https://generativelanguage.googleapis.com"></label>
           <label>API Key<input type="password" placeholder="输入后保存，不在面板回显"></label>
-          <label>Gemini 模型<select><option>gemini-3.1-flash-image（推荐）</option></select></label>
+          <label>Gemini 模型<select><option>Nano Banana 3（推荐）</option></select></label>
+          <label>显示名称 · 可留空<input placeholder="默认显示「Gemini」"></label>
         </div>
         <div class="channel-actions">
           <button class="primary">保存</button>

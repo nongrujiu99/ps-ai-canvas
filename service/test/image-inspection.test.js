@@ -182,3 +182,144 @@ test('延伸区接着原图的水平结构走，接缝处没有台阶', async ()
   // 远处的颜色也不能跑偏（趋势按 band 饱和，不会无限斜坡）
   assert.ok(Math.abs(luma(255, 30) - luma(190, 30)) < 25);
 });
+
+// ── T4：二进制遮罩编辑的素材准备 ──────────────────────────────────────────
+// 官方（NB3 遮罩编辑）要求：遮罩必须与底图同尺寸、无损 PNG、纯黑白（白=改，黑=留），
+// 全黑直接 400；整块区域封顶 2K（≈4.2MP）。这些条件在本地就先满足，别等付费请求报错。
+
+async function softMask(width, height, box) {
+  // 模拟 Photoshop 选框的抗锯齿边缘：边界一圈是中间灰，而不是干净的 0/255
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+    <rect width="${width}" height="${height}" fill="#000"/>
+    <rect x="${box.left}" y="${box.top}" width="${box.right - box.left}" height="${box.bottom - box.top}"
+      fill="#fff" filter="url(#f)"/>
+  </svg>`.replace('filter="url(#f)"', '');
+  return sharp(Buffer.from(svg)).greyscale().png().toBuffer();
+}
+
+test('binaryMaskPng 把抗锯齿灰边收敛成纯黑白，尺寸与底图一致', async () => {
+  const { binaryMaskPng } = require('../src/image-inspection');
+  const width = 600;
+  const height = 600;
+  // 三个灰度块：0（未选）、128（边界半透明）、255（选中）
+  const gray = Buffer.alloc(width * height);
+  for (let y = 100; y < 300; y++) {
+    for (let x = 100; x < 300; x++) {
+      gray[y * width + x] = x < 110 ? 128 : 255;
+    }
+  }
+  const png = await sharp(gray, { raw: { width, height, channels: 1 } }).png().toBuffer();
+  const result = await binaryMaskPng(png, width, height);
+  const { data, info } = await sharp(result.png).greyscale().raw().toBuffer({ resolveWithObject: true });
+  assert.equal(info.width, width);
+  assert.equal(info.height, height);
+  const values = new Set(data);
+  assert.deepEqual([...values].sort((a, b) => a - b), [0, 255], '只允许出现 0 和 255');
+  // 边界那一圈 128 按「选中」处理（>=128），与 inspectImage 的判定保持一致
+  assert.equal(data[200 * width + 105], 255);
+  assert.equal(data[200 * width + 95], 0);
+  assert.ok(result.whitePixels > 0);
+});
+
+test('全黑的遮罩在本地就被拒，不会白跑一次付费请求', async () => {
+  const { binaryMaskPng } = require('../src/image-inspection');
+  const png = await sharp(Buffer.alloc(600 * 600), { raw: { width: 600, height: 600, channels: 1 } }).png().toBuffer();
+  await assert.rejects(binaryMaskPng(png, 600, 600), (error) => {
+    assert.equal(error.code, 'MASK_EMPTY');
+    assert.match(error.message, /选区/);
+    return true;
+  });
+});
+
+test('遮罩尺寸与底图不一致时给出明确原因', async () => {
+  const { binaryMaskPng } = require('../src/image-inspection');
+  const png = await sharp(Buffer.alloc(600 * 600, 255), { raw: { width: 600, height: 600, channels: 1 } }).png().toBuffer();
+  await assert.rejects(binaryMaskPng(png, 800, 800), (error) => {
+    assert.equal(error.code, 'MASK_DIMENSIONS');
+    return true;
+  });
+});
+
+test('二值遮罩的软边不影响选区包围盒判定', async () => {
+  const { binaryMaskPng } = require('../src/image-inspection');
+  const png = await softMask(600, 600, { left: 120, top: 140, right: 420, bottom: 380 });
+  const result = await binaryMaskPng(png, 600, 600);
+  const info = await inspectImage(
+    await image(600, 600, { left: 0, top: 0, right: 600, bottom: 600 }),
+    result.png
+  );
+  assert.equal(info.selectionKind, 'inside');
+  assert.deepEqual(info.selectionBounds, { left: 120, top: 140, right: 420, bottom: 380 });
+});
+
+// ── 取景规划：选区 + 上下文，封在 2K 内 ────────────────────────────────────
+test('画布在 2K 以内时，取景就是选区加 30% 上下文，不做任何缩放', async () => {
+  const { planMaskFrame } = require('../src/image-inspection');
+  const frame = planMaskFrame({ width: 2048, height: 2048 }, { left: 600, top: 600, right: 1400, bottom: 1400 });
+  assert.equal(frame.scale, 1);
+  assert.deepEqual(frame.region, { left: 360, top: 360, right: 1640, bottom: 1640 });
+  assert.equal(frame.send.width, 1280);
+  assert.equal(frame.send.height, 1280);
+});
+
+test('超过 4.2MP 的取景必须降采样，且不超过官方上限', async () => {
+  const { planMaskFrame, MASK_MAX_PIXELS } = require('../src/image-inspection');
+  const frame = planMaskFrame({ width: 6000, height: 4000 }, { left: 0, top: 0, right: 6000, bottom: 4000 });
+  assert.ok(frame.send.width * frame.send.height <= MASK_MAX_PIXELS,
+    `送出去 ${frame.send.width}x${frame.send.height} 超过 ${MASK_MAX_PIXELS}`);
+  assert.ok(frame.scale < 0.5, '整张 6000x4000 送不进去，必须缩');
+  // 比例不能因为缩放而变
+  assert.ok(Math.abs(frame.send.width / frame.send.height - 1.5) < 0.01);
+});
+
+test('小选区在大画布上不放大取景，而是多给一点上下文把短边补到 512', async () => {
+  const { planMaskFrame } = require('../src/image-inspection');
+  const frame = planMaskFrame({ width: 4000, height: 3000 }, { left: 1800, top: 1400, right: 1900, bottom: 1500 });
+  assert.equal(frame.scale, 1, '画布本体够大，不该上采样');
+  const w = frame.region.right - frame.region.left;
+  const h = frame.region.bottom - frame.region.top;
+  assert.ok(Math.min(w, h) >= 512, `取景 ${w}x${h} 的短边不足 512`);
+  assert.ok(w * h <= 4194304);
+});
+
+test('画布本身小于 512 时只能整体上采样到下限', async () => {
+  const { planMaskFrame, MASK_MIN_SIDE } = require('../src/image-inspection');
+  const frame = planMaskFrame({ width: 400, height: 300 }, { left: 100, top: 100, right: 300, bottom: 200 });
+  assert.ok(frame.scale > 1);
+  assert.ok(Math.min(frame.send.width, frame.send.height) >= MASK_MIN_SIDE,
+    `送出去 ${frame.send.width}x${frame.send.height} 的短边不足 ${MASK_MIN_SIDE}`);
+  assert.ok(frame.scale <= 4, '上采样封顶 4 倍，避免放大成一片糊');
+});
+
+// ── 羽化混合：只把选区那一块换成模型结果 ──────────────────────────────────
+test('混合时遮罩外的像素逐字节不变，遮罩内换成模型结果', async () => {
+  const { blendMaskRegion } = require('../src/image-inspection');
+  const width = 600;
+  const height = 600;
+  const before = await image(width, height, { left: 0, top: 0, right: width, bottom: height });
+  const region = { left: 200, top: 200, right: 400, bottom: 400 };
+  const green = await sharp({ create: { width: 200, height: 200, channels: 3, background: '#00ff00' } }).png().toBuffer();
+  const maskPng = await softMask(width, height, { left: 250, top: 250, right: 350, bottom: 350 });
+
+  const blended = await blendMaskRegion(before, green, maskPng, region);
+  const a = await sharp(before).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const b = await sharp(blended).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const px = (buf, x, y) => {
+    const i = (y * width + x) * buf.info.channels;
+    return [buf.data[i], buf.data[i + 1], buf.data[i + 2], buf.data[i + 3]];
+  };
+
+  // 取景框之外：逐字节完全一致（不是「大致没变」）
+  for (const [x, y] of [[10, 10], [199, 300], [400, 300], [300, 199], [500, 500]]) {
+    assert.deepEqual(px(b, x, y), px(a, x, y), `(${x},${y}) 在取景框外，必须原样`);
+  }
+  // 遮罩正中：换成绿色
+  assert.deepEqual(px(b, 300, 300).slice(0, 3), [0, 255, 0]);
+  // 遮罩外但在取景框内：只允许羽化过渡的那几像素变，远一点必须原样
+  const near = px(b, 240, 300);
+  const orig = px(a, 240, 300);
+  assert.ok(Math.abs(near[0] - orig[0]) <= 2 && Math.abs(near[1] - orig[1]) <= 2,
+    `遮罩外 10px 处不该被染色：${near} vs ${orig}`);
+  // alpha 保持原样（不因为混合把不透明区变透明）
+  assert.equal(px(b, 300, 300)[3], 255);
+});

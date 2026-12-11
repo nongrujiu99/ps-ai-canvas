@@ -1,6 +1,13 @@
 'use strict';
 
-const OPERATIONS = new Set(['editMasked', 'editWhole', 'expand', 'upscale', 'generate']);
+// 文生图（generate）2026-12-11 下线：插件的定位是「在 Photoshop 里改现有画面」，
+// 凭空生成一张图不属于这个场景，入口点击率也撑不起一条独立渠道路由。
+// 面板只留 编辑 / 溶图 / 扩图 / 放大。旧面板若还发 generate，会在 OPERATIONS
+// 这里被明确拒绝——不静默改操作，也不先计费再报错。
+// Wave 2（2026-12-11）加两个「整张画面」操作：
+//   cutout    把主体抠出来，背景变透明（PNG + alpha），贴回后原图层保留、结果单独成层
+//   decompose 把画面拆成 3~6 层，每层一张带透明底的图，一次计 N 张
+const OPERATIONS = new Set(['editMasked', 'editWhole', 'expand', 'upscale', 'cutout', 'decompose']);
 const DEFAULT_FILL_PROMPT = '自然补全选中区域，延续周围的背景、光线与纹理。';
 // 默认扩图提示词：明确「保持原图场景与材质类型」。
 // 之前只写「延续背景、光线与材质」，模型容易把桌面、墙面这类平整表面
@@ -17,6 +24,46 @@ const DEFAULT_UPSCALE_PROMPT = '在更高分辨率上重建这张图：保持构
 // 它和「选区编辑」走完全相同的链路，区别只剩提示词，而提示词属于前端
 // （hosts/shared/blend-presets.js 的模板表），不需要服务端认识这个概念。
 // 旧面板若还发 kind:'blend'，会在 OPERATIONS 这里被明确拒绝——不静默改操作。
+
+// 质量档：面板上的「快速 / 标准 / 精细」三个词，映射到 Gemini 的 thinkingLevel。
+// 这张表是**唯一真值**，provider 只认这里产出的三个小写词，不自己再判一遍。
+// 2026-12-11 真机实测：三档都返回 200，耗时 8.7s / 9.9s / 14.4s，思考 token 316 / 748 / 2065。
+// 取值写错（如 low / high 大小写混写）要在这里拦住——模型那边只会回一句
+// 「Thinking level X is not supported」，用户看不懂。
+const QUALITY_LEVELS = new Set(['minimal', 'medium', 'high']);
+
+// 抠图的默认描述。必须写「主体保留、背景全透明」这个**目标状态**：
+// 只写「抠图」模型会给你一张带白底的图（它不认为「抠」是个输出格式）。
+// 边缘那句是实测补的——毛发和半透明材质是抠图最容易糊掉的地方。
+const DEFAULT_CUTOUT_PROMPT = '把画面主体完整保留下来，背景变成完全透明；'
+  + '主体边缘保持自然，发丝、绒毛、半透明材质都不要出现白边或锯齿。';
+
+// 拆层的层数范围。2 层等于「主体 + 背景」，和抠图重复；7 层以上模型只会把同一块
+// 画面拆成几张相似的图，用户付了 7 张的钱却拿到 7 张差不多的东西。
+const LAYER_MIN = 3;
+const LAYER_MAX = 6;
+const DEFAULT_LAYERS = 4;
+// 按「由远到近」排：背景 → 中景 → 前景主体 → 细节 → 文字 → 光效。
+// 层数少时取前 N 条，所以 3 层永远是「背景 / 中景 / 主体」这套最稳的切法。
+const LAYER_NAMES = [
+  '背景（天空、墙面、地面等大面积的底）',
+  '中景（环境与次要物体）',
+  '前景主体（画面最主要的人或物）',
+  '主体的细节（阴影、反光、高光、材质）',
+  '文字与标识',
+  '光效与粒子（灯晕、雾、尘埃）'
+];
+
+function decomposePrompt(index, total, userText) {
+  const name = LAYER_NAMES[index] || ('第 ' + (index + 1) + ' 层');
+  const context = String(userText || '').trim();
+  return '这是把同一张画面拆成 ' + total + ' 个可单独调整的图层（由远到近）中的第 '
+    + (index + 1) + ' 层。'
+    + (context ? '画面内容：' + context + '。' : '')
+    + '只输出这一层：' + name + '。'
+    + '其余区域必须完全透明，画布尺寸与构图位置和原图一致；'
+    + '不要移动、缩放、复制或重画其它层的内容。';
+}
 
 function problem(code, message) {
   const error = new Error(message);
@@ -45,7 +92,7 @@ function validateJob(input) {
     throw problem('INVALID_OPERATION', '不支持的图像操作。');
   }
   const operation = input.operation;
-  if (operation !== 'generate' && !input.image) {
+  if (!input.image) {
     throw problem('IMAGE_REQUIRED', '需要当前图像。');
   }
   if (operation === 'editMasked' && !input.mask) {
@@ -54,6 +101,11 @@ function validateJob(input) {
 
   // 放大只认「整画布 + 档位」两件事。选区、倍率、修改幅度在这里一律拒绝，
   // 而不是静默忽略——收了却不生效，用户会以为那些参数起了作用。
+  // 档位只属于放大。别的操作传了必须明确拒绝——收了却不生效，用户会以为
+  // 「我选了 4K」这件事已经生效，实际拿到的还是 1K。
+  if (input.tier !== undefined && operation !== 'upscale') {
+    throw problem('UNSUPPORTED_OPTION', '只有放大有输出档位。');
+  }
   let tier;
   if (operation === 'upscale') {
     if (input.mask || input.scales || input.strength !== undefined) {
@@ -63,18 +115,51 @@ function validateJob(input) {
     if (tier !== '2K' && tier !== '4K') throw problem('INVALID_TIER', '输出档位只能是 2K 或 4K。');
   }
 
-  const n = input.n === undefined ? 1 : input.n;
-  if (!Number.isInteger(n) || n < 1 || n > 4) {
-    throw problem('INVALID_COUNT', '候选数量必须为 1 到 4。');
+  // 质量档只属于「让模型改现有画面」的两个操作：放大走 UPSCALE（忽略思考等级，
+  // 传了也不生效，属于假旋钮）、扩图走 FLUX（没有这个概念）。
+  // 与其收下再丢掉，不如明确拒绝——这个项目最忌讳「收了却不生效」。
+  let quality;
+  if (input.quality !== undefined) {
+    if (operation !== 'editMasked' && operation !== 'editWhole') {
+      throw problem('UNSUPPORTED_OPTION', '只有选区编辑与整张重绘有质量档。');
+    }
+    quality = String(input.quality).trim().toLowerCase();
+    if (!QUALITY_LEVELS.has(quality)) {
+      throw problem('INVALID_QUALITY', '质量档只能是 minimal / medium / high。');
+    }
   }
 
+  // 抠图 / 拆层是「整张画面」的操作：选区、倍率、修改幅度在这里都没有意义。
+  // 与其收下再忽略，不如明确拒绝——这是这个项目一贯的口径。
+  if ((operation === 'cutout' || operation === 'decompose')
+    && (input.mask || input.scales || input.strength !== undefined)) {
+    throw problem('UNSUPPORTED_OPTION', '这个操作不需要选区、倍率和修改幅度。');
+  }
+
+  let layers;
+  if (input.layers !== undefined) {
+    if (operation !== 'decompose') throw problem('UNSUPPORTED_OPTION', '只有拆层有层数。');
+    const value = Number(input.layers);
+    if (!Number.isInteger(value) || value < LAYER_MIN || value > LAYER_MAX) {
+      throw problem('INVALID_LAYERS', '层数只能是 ' + LAYER_MIN + ' 到 ' + LAYER_MAX + ' 之间的整数。');
+    }
+    layers = value;
+  }
+
+  // 候选数量随文生图一起下线：现在每个操作都只出 1 张（Gemini 的 generateContent
+  // 一次也只回一个候选），n 恒为 1。旧面板还会带 n=2~4，这里收下但不生效——
+  // 不报错，因为报了也给不出第二种选择；面板侧已把这一项删掉。
+  // 拆层的 N 张是 N 个**层**，不是 N 个候选，所以走 layers，不走 n。
+  const n = 1;
+
   let prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-  if (!prompt && (operation === 'generate' || operation === 'editWhole')) {
+  if (!prompt && operation === 'editWhole') {
     throw problem('PROMPT_REQUIRED', '请先输入画面描述。');
   }
   if (!prompt && operation === 'editMasked') prompt = DEFAULT_FILL_PROMPT;
   if (!prompt && operation === 'expand') prompt = DEFAULT_EXPAND_PROMPT;
   if (!prompt && operation === 'upscale') prompt = DEFAULT_UPSCALE_PROMPT;
+  if (!prompt && operation === 'cutout') prompt = DEFAULT_CUTOUT_PROMPT;
 
   if (input.strength !== undefined && operation !== 'editWhole') {
     throw problem('UNSUPPORTED_OPTION', '此操作不支持修改幅度。');
@@ -107,24 +192,6 @@ function validateJob(input) {
     throw problem('INVALID_SEED', '随机种子无效。');
   }
 
-  let size;
-  if (operation === 'generate') {
-    size = input.size === undefined ? '1024*1024' : input.size;
-    const match = typeof size === 'string' && /^(\d+)\*(\d+)$/.exec(size);
-    const width = match ? Number(match[1]) : 0;
-    const height = match ? Number(match[2]) : 0;
-    // 上限是 4K（长边 4096，约 16.7MP）：Gemini 的 imageSize 本来就有 4K 档，面板也
-    // 放了 4096 这一档。原来封在 2048²（4.19MP）是按中转站的尺寸能力定的，等于把 4K
-    // 挡在契约外面——面板就算给了选项，也只会收到一句「超出模型支持范围」。
-    const pixels = width * height;
-    const badRatio = width > 0 && height > 0
-      && Math.max(width, height) / Math.min(width, height) > 8;
-    if (!['1K', '2K', '4K'].includes(size)
-      && (!match || pixels < 768 * 768 || pixels > 4096 * 4096 || badRatio)) {
-      throw problem('INVALID_SIZE', '生成尺寸超出模型支持范围。');
-    }
-  }
-
   // 只解析一次：原来在展开对象里连调了两次 canvasBoundsOf，同一份工作做了两遍。
   const bounds = operation === 'expand' ? canvasBoundsOf(input.canvasBounds) : undefined;
 
@@ -132,15 +199,29 @@ function validateJob(input) {
     operation,
     prompt,
     n,
-    ...(operation === 'generate' ? { size } : {}),
     ...(operation === 'editMasked' ? { image: input.image, mask: input.mask } : {}),
     ...(operation === 'editWhole' ? { image: input.image, strength: input.strength === undefined ? 0.5 : input.strength } : {}),
     ...(operation === 'expand' ? { image: input.image, ...(scales ? { scales } : { mask: input.mask }), ...(bounds ? { canvasBounds: bounds } : {}) } : {}),
     ...(operation === 'upscale' ? { image: input.image, tier } : {}),
+    ...(operation === 'cutout' ? { image: input.image } : {}),
+    ...(operation === 'decompose' ? { image: input.image, layers: layers === undefined ? DEFAULT_LAYERS : layers } : {}),
     ...(input.seed === undefined ? {} : { seed: input.seed }),
+    ...(quality === undefined ? {} : { quality }),
   };
 }
 
 // DEFAULT_EXPAND_PROMPT 一起导出：BFL 那条线要区分「用户自己写的」和
 // 「框架兜底的中文默认句」——后者对英文模型是负分，不该发出去。
-module.exports = { validateJob, problem, DEFAULT_EXPAND_PROMPT, DEFAULT_FILL_PROMPT, DEFAULT_UPSCALE_PROMPT };
+module.exports = {
+  validateJob,
+  problem,
+  // 导出操作清单，好让「路由表 / 面板模式 / provider 分派」都用它自查：
+  // 加一条操作时，漏改任何一处都会在测试里直接红，而不是等到面板上表现为「点了没反应」。
+  OPERATIONS,
+  decomposePrompt,
+  DEFAULT_EXPAND_PROMPT,
+  DEFAULT_FILL_PROMPT,
+  DEFAULT_UPSCALE_PROMPT,
+  DEFAULT_CUTOUT_PROMPT,
+  LAYER_NAMES
+};

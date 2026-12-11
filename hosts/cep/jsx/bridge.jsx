@@ -487,8 +487,11 @@ Studio.apply = function (resultPath, snapshot, maskPath) {
         // 只比较「文档身份 + 画布尺寸」。历史记录 id 不能用：光是取消选区、
         // 切图层都会新增一条历史，拿它做校验会让等待期间的一切操作都变成「文档已变」，
         // 结果被迫另开新文档——这正是之前反复「跳到新画布」的原因之一。
-        if (current.documentId !== snapshot.documentId || current.width !== snapshot.width || current.height !== snapshot.height)
-            Studio.fail('STALE_DOCUMENT', '文档在等待期间被关闭或改变了尺寸，结果将单独打开。');
+        // 「切了文档」和「改了画布」要分开说，否则用户会去改画布大小（真机 2026-12-11 撞到）。
+        if (current.documentId !== snapshot.documentId)
+            Studio.fail('STALE_DOCUMENT', '这批结果属于另一个文档，请回到生成它的那个文档再点应用。');
+        if (current.width !== snapshot.width || current.height !== snapshot.height)
+            Studio.fail('STALE_DOCUMENT', '画布尺寸在等待期间变了（改过画布大小或裁切过），结果没法对齐，请重新生成。');
         var resultFile = File(resultPath);
         if (!resultFile.exists) Studio.fail('RESULT_MISSING', '生成结果文件不存在。');
         // 必须赶在 app.open 之前记录历史状态：打开结果文档后它就变成了前台文档，
@@ -508,7 +511,9 @@ Studio.apply = function (resultPath, snapshot, maskPath) {
             source = app.open(resultFile);
             // 同样要先取好：后面可能把前台切回原文档，届时再读 source.activeLayer 会报同一个错。
             var sourceLayer = source.activeLayer;
-            if (snapshot.operation === 'editMasked' || snapshot.operation === 'editWhole') {
+            // 这四个操作的结果都必须是整张画布（拆层也是每层一张整画布）。
+            // 扩图单独走画布尺寸逻辑，放大走 openSeparate，都不在这里。
+            if (snapshot.operation === 'editMasked' || snapshot.operation === 'editWhole' || snapshot.operation === 'cutout' || snapshot.operation === 'decompose') {
                 var area = snapshot.workArea || { left: 0, top: 0, right: current.width, bottom: current.height };
                 if (Math.round(source.width.as('px')) !== area.right - area.left || Math.round(source.height.as('px')) !== area.bottom - area.top)
                     Studio.fail('RESULT_SIZE', '结果尺寸与原文档不同，结果将单独打开。');
@@ -563,7 +568,9 @@ Studio.apply = function (resultPath, snapshot, maskPath) {
                 // 溶图在 v1.17 起与选区编辑同一条链路（快照里也是 editMasked），
                 // 图层名不再单独区分——多一个分支只会让「这两个到底差在哪」更难解释。
                 layer.name = snapshot.operation === 'editWhole' ? 'AI 图像工坊 整图重绘'
-                    : snapshot.operation === 'generate' ? 'AI 图像工坊 生成' : 'AI 图像工坊 选区编辑';
+                    : snapshot.operation === 'cutout' ? 'AI 图像工坊 抠图'
+                        : snapshot.operation === 'decompose' ? 'AI 图像工坊 分层'
+                            : 'AI 图像工坊 选区编辑';
                 if (snapshot.operation === 'editMasked') {
                     // 用抓图时读到的选区坐标重建选区，不再从遮罩文件加载。
                     // 遮罩文件已彻底移除：以前把它存成灰度 PNG 再 app.open 读回，
@@ -603,6 +610,76 @@ Studio.apply = function (resultPath, snapshot, maskPath) {
             // 无论成功失败都要关掉临时打开的结果文档并把焦点还给原文档，
             // 否则出错时那张结果图会一直留在界面上，看起来就像「新建了画布」。
             if (source && source !== target) { try { source.close(SaveOptions.DONOTSAVECHANGES); } catch (_) {} }
+            app.activeDocument = target;
+        }
+    });
+};
+
+// 拆层专用：N 张结果各自成一层，且必须是**一次**历史记录（Ctrl+Z 一下回到原样）。
+// 逐张调用 apply 会让用户撤销 N 次，中途失败还会留下半个图层栈；
+// 这里在一个 try 里做完，出错就把已经建的层删干净。
+Studio.applyLayers = function (resultPaths, snapshot) {
+    return Studio.safe(function () {
+        if (!app.documents.length) Studio.fail('STALE_DOCUMENT', '原文档已关闭，结果将单独打开。');
+        var target = app.activeDocument;
+        var current = Studio.context(target);
+        // 同一个道理：「在另一个文档上点了应用」和「画布被改过」是两件事，混成一句，
+        // 用户就去量画布了。这两个失败都不该静默另开文档——那会让人以为分层只出了一张。
+        if (current.documentId !== snapshot.documentId)
+            Studio.fail('STALE_DOCUMENT', '这批结果属于另一个文档，请回到生成它的那个文档再点应用。');
+        if (current.width !== snapshot.width || current.height !== snapshot.height)
+            Studio.fail('STALE_DOCUMENT', '画布尺寸在等待期间变了（改过画布大小或裁切过），结果没法对齐，请重新生成。');
+
+        var paths = resultPaths || [];
+        if (!paths.length) Studio.fail('NO_PREVIEW', '没有可应用的分层结果。');
+        var created = [];
+        var opened = [];
+        var priorHistory = null;
+        try { priorHistory = target.activeHistoryState; } catch (_) { priorHistory = null; }
+        try {
+            for (var i = 0; i < paths.length; i++) {
+                var file = File(paths[i]);
+                if (!file.exists) Studio.fail('RESULT_MISSING', '第 ' + (i + 1) + ' 层的结果文件不存在。');
+                var source = app.open(file);
+                opened.push(source);
+                var sourceLayer = source.activeLayer;
+                var w = Math.round(source.width.as('px'));
+                var h = Math.round(source.height.as('px'));
+                if (Math.abs(w - current.width) > 2 || Math.abs(h - current.height) > 2) {
+                    source.close(SaveOptions.DONOTSAVECHANGES);
+                    Studio.fail('RESULT_SIZE', '第 ' + (i + 1) + ' 层尺寸与画布不同，结果将单独打开。');
+                }
+                // **不要在复制之前把 target 切回前台**：PS 的跨文档复制图层只认
+                // 「最前面的文档」当来源，先 app.activeDocument = target 再 duplicate，
+                // 会直接抛「您只能从最前面的文档复制图层。」（真机 2026-12-11 撞到）。
+                // 源文档是 app.open 刚打开的，本来就是前台，duplicate(target) 就够了。
+                var layer = sourceLayer.duplicate(target, ElementPlacement.PLACEATBEGINNING);
+                // duplicate 一成功就立刻把焦点还给 target —— **再动这一层**。
+                // 真机 2026-12-11 第二次撞（第 657 行 `layer.name`）：跨文档复制要求
+                // 来源在前台，而给图层改名要求「这层所属的文档」在前台，两条规则压在同
+                // 一处，顺序反了就是「请求的动作要求目标文档是最前面的文档。」。
+                // apply() 一直是这么写的（duplicate 紧跟一行 activeDocument = target），
+                // applyLayers 抄漏了，表现在画面上就是「报了错、一个图层都没有」。
+                app.activeDocument = target;
+                layer.name = 'AI 图像工坊 分层 ' + (i + 1);
+                created.push(layer);
+                // 此时 source 已经退到后台，close 不会把焦点带走；万一这个版本不让关
+                // 后台文档，也不能因此丢掉已经铺好的层——留给 finally 再关一次。
+                try { source.close(SaveOptions.DONOTSAVECHANGES); } catch (_) {}
+                app.activeDocument = target;
+            }
+            app.activeDocument = target;
+            var layers = [];
+            for (var j = 0; j < created.length; j++) layers.push({ layerId: created[j].id, layerName: created[j].name });
+            return { documentId: target.id, layers: layers, separate: true, merged: false, trimmed: true, operation: 'decompose' };
+        } catch (error) {
+            app.activeDocument = target;
+            // 先删已建的层；历史记录也回退一次，兜住 PS 在 duplicate 时顺手加的历史。
+            for (var k = created.length - 1; k >= 0; k--) { try { created[k].remove(); } catch (_) {} }
+            if (priorHistory) { try { target.activeHistoryState = priorHistory; } catch (_) {} }
+            throw error;
+        } finally {
+            for (var m = 0; m < opened.length; m++) { try { if (opened[m] !== target) opened[m].close(SaveOptions.DONOTSAVECHANGES); } catch (_) {} }
             app.activeDocument = target;
         }
     });

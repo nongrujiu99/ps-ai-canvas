@@ -159,16 +159,16 @@ h1{font-size:14px;line-height:1.25;margin:0;font-weight:600;letter-spacing:.01em
 
 /* ── 模式：分段控件，当前项底部一道琥珀 ───────────────────────
  * 用 inset 阴影画指示条，不额外加元素、不做定位运算，圆角内也不会露头。 */
-/* 四段模式：选区编辑 / 溶图 / 扩图 / 生成。
- * 列数写死成 4 而不是 data-count：模式个数是结构，不是运行时状态——
- * 用属性切换会让「加到第五个模式却忘了改属性」变成静默的两行布局。
- * 280px 宽下容器内可用 272px、扣掉 3 处 2px 缝，每格约 66px；
- * 「选区编辑」四个汉字 50px + 左右内边距 4px，仍然放得下，所以不降字号。 */
-/* 五格：编辑 / 溶图 / 扩图 / 放大 / 生成。280px 视口下每格约 47px，
-   12.5px 的中文字只能放 3 个，所以按钮文案统一用两个字（不是「选区编辑」）。
-   想再加第六个模式之前先算这件事：四字文案在这里一定会换行、把导航顶成两行。 */
-.modes{display:grid;grid-template-columns:repeat(5,1fr);grid-gap:2px;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:3px;margin-bottom:16px}
-.mode{border:0;border-radius:7px;background:transparent;color:var(--text-dim);padding:8px 2px;cursor:pointer;font:inherit;font-size:12.5px;min-height:32px;transition:background .12s,color .12s}
+/* 六格：编辑 / 溶图 / 扩图 / 放大 / 抠图 / 分层（v1.24，Wave 2）。
+ * 列数写死成 6 而不是 data-count：模式个数是结构，不是运行时状态——
+ * 用属性切换会让「加到第六个模式却忘了改属性」变成静默的两行布局。
+ * 280px 宽下（面板最窄的真实宽度）量到的数：`.modes` 内宽 250px，每格 **39px**、单行不换行，
+ * 12px 的两个汉字约 24px，加上左右各 2px 内边距还剩 11px。字号从 12.5 降到 12 就够。
+ * **再加模式必须同时改列数、减字或换排布**：列数是写死的 repeat(6,1fr)，
+ * 只加按钮不会多出一列，第 7 个会掉进隐式行变成两行；即便把列数改成 7，
+ * 每格也只剩 33px（余量 5px），两个字已经贴边。 */
+.modes{display:grid;grid-template-columns:repeat(6,1fr);grid-gap:2px;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:3px;margin-bottom:16px}
+.mode{border:0;border-radius:7px;background:transparent;color:var(--text-dim);padding:8px 2px;cursor:pointer;font:inherit;font-size:12px;min-height:32px;transition:background .12s,color .12s}
 .mode:hover{color:var(--text-bright)}
 .mode.active{background:var(--surface-3);color:var(--text-bright);font-weight:600;box-shadow:inset 0 -2px 0 0 var(--accent)}
 
@@ -254,13 +254,13 @@ details[open] summary{color:var(--text)}
 .advanced-fields input[type=checkbox]:checked::after{content:'';position:absolute;left:4px;top:1px;width:4px;height:8px;border:solid var(--accent-text);border-width:0 2px 2px 0;transform:rotate(42deg)}
 .advanced-fields label#whole-row{justify-content:flex-start}
 
-/* ── 参数行：三个短参数并排、常显 ─────────────────────────────
- * 候选数量 / 随机种子 / 输出尺寸 原来一人一行塞在「更多选项」里，每次生成都得先展开。
- * 可它们是每次都要看的量，不是「偶尔调一次」的高级项，所以提到外面排成一行：
- * 标签在上、控件在下，行高从三行压到一行。
+/* ── 参数行：短参数并排、常显 ─────────────────────────────────
+ * 质量（编辑/溶图）与输出档位（放大）都是「每次都要看一眼」的量，不是偶尔调一次的高级项，
+ * 所以放在描述框下方的常显区：标签在上、控件在下，行高从三行压到一行。
+ * 之前的候选数量 / 随机种子 / 输出尺寸随文生图一起删了——它们只服务那个已不存在的操作。
  *
- * 用 flex 不用 grid：输出尺寸只在「生成」模式出现，它一隐藏，另外两个自动各占一半；
- * 换成 grid 会留下一个空格子。间距用子项右外边距 + 容器负边距，不用 gap（CEP 61 不支持）。 */
+ * 用 flex 不用 grid：某一项在当前模式下隐藏时，剩下的自动均分，不留空格子；
+ * 一项都不可见时（扩图）整块由 main.js 收起。间距用子项右外边距 + 容器负边距，不用 gap（CEP 61 不支持）。 */
 .param-row{display:flex;align-items:flex-start;margin:14px -6px 0 0}
 .param-row label{flex:1 1 0;min-width:0;margin-right:6px}
 .param-row label.wide{flex-grow:1.6}
@@ -319,6 +319,13 @@ details[open] summary{color:var(--text)}
 .preview button{width:100%;border:0;border-top:1px solid var(--line);background:var(--surface-3);color:var(--text);padding:8px;cursor:pointer;font:inherit;font-size:11.5px;letter-spacing:.04em;transition:background .12s,color .12s}
 .preview button:hover{background:var(--accent);color:var(--accent-text)}
 
+/* 分层的一次性应用（v1.24）：铺 N 层是**一个**动作，卡片上逐个「应用」会让人
+   以为每次只贴一层（实际点哪张都是全部）。所以这个模式只留一个横跨整行的按钮，
+   配色与卡片底部按钮一致，不新造样式。 */
+.apply-all{margin-top:8px}
+.apply-all button{width:100%;padding:8px;border:1px solid var(--line);border-radius:9px;background:var(--surface-3);color:var(--text);font:inherit;font-size:11.5px;letter-spacing:.04em;cursor:pointer;transition:background .12s,color .12s}
+.apply-all button:hover{background:var(--accent);color:var(--accent-text)}
+
 /* 生成中的占位：让用户看到「图会出现在这里」，而不是盯着空白猜有没有反应。
    扫描线只是气氛，prefers-reduced-motion 下全局会关掉动画，退化成静态框。 */
 .preview-placeholder{margin-top:16px;height:190px;border:1px solid var(--line);border-radius:9px;background:var(--preview-bg);position:relative;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center}
@@ -368,7 +375,7 @@ details[open] summary{color:var(--text)}
 .viewer-note{margin-top:11px}
 
 /* ── 设置页 ─────────────────────────────────────────────────
- * 只分两组：生成渠道（用户来这里的真实目的）、本地服务（平时不用管）。
+ * 只分两组：图像渠道（用户来这里的真实目的）、本地服务（平时不用管）。
  * 原来是一段三句话的说明 + 一个整宽的「启动本地服务」按钮占据首屏，渠道设置被推到下面。
  * 现在说明压成一句放在渠道表单底部（Key 存哪，是信任问题，得留着）。
  * 不用 inset:0 —— 那是 Chromium 87+ 的简写，老 CEP 会把整条规则丢掉，设置页会缩成内容宽。 */

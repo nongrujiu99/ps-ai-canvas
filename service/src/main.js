@@ -33,9 +33,13 @@ function noteExpand(line) {
 // 渠道是按**操作**分配的，不是全局一个：
 //   选区编辑 / 整图重绘 → Gemini
 //   扩图               → FLUX（BFL）
-//   文生图             → 用户在面板里选
+//   放大               → Gemini
 //
-// Gemini 走 OpenAI 兼容协议，地址填 Vertex 时自动切到 :generateContent 那套。
+// 文生图（generate）已于 2026-12-11 下线：插件的定位是「改现有画面」，
+// 凭空生成不属于这个场景。旧面板发过来会在契约层被 INVALID_OPERATION 拒绝。
+//
+// Gemini 走 OpenAI 兼容协议，地址填 Vertex 或 generativelanguage 时自动切到
+// :generateContent 那套（两者的模型路径不同，见 providers/vertex.js）。
 //
 //   STUDIO_PROVIDER=openai
 //   STUDIO_BASE_URL=https://api.example.com/v1
@@ -195,7 +199,7 @@ function start() {
     if (!view) {
       process.stdout.write('Routes: 无法读取渠道配置\n');
     } else {
-      const line = ['editMasked', 'editWhole', 'expand', 'upscale', 'generate']
+      const line = ['editMasked', 'editWhole', 'expand', 'upscale']
         .map((operation) => operation + '→' + (ROUTE_LABELS[view.routes[operation]] || view.routes[operation]))
         .join('  ');
       process.stdout.write(`Routes: ${line}\n`);

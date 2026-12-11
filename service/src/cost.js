@@ -47,15 +47,35 @@ function bflCredits(endpoint, pixelCount) {
   return 4; // 默认按 1.1 Pro
 }
 
+// 按输出档位定价的模型（v1.23）。NB3 的价随出图分辨率变，不是每张一个价：
+// 1K / 2K / 4K 分别约 ¥0.23 / ¥0.34 / ¥0.76（计划 §5.1 的验收口径）。
+// 这三档必须分开写：以前 NB3 不在表里，落进 CHANNEL_DEFAULT_USD 的 $0.039（1K 价），
+// 4K 放大也报「约 ¥0.26」——比实际少报近 3 倍。用户是拿这一行判断要不要按下去的。
+//
+// 单位仍是 USD，出口统一乘 USD_CNY 转 ¥；改价只改这张表。
+const TIER_USD = {
+  'gemini-nano-banana-3': { '1k': 0.0343, '2k': 0.0507, '4k': 0.1133 }
+};
+
 // 按渠道给的默认价（模型名没匹配到时的兜底）。
 const CHANNEL_DEFAULT_USD = {
   bfl: 0.04,
   openai: 0.039 // Vertex/Gemini
 };
 
-function perImageUsd(channel, model) {
+// tier 是「输出档位」（1K / 2K / 4K），大小写都收。
+// 没报档位时按 1K 兜底 —— 这是**兜底不是推断**：宁可按最低档说，也不要凭字面猜 4K
+// 把默认预期抬成「每次都很贵」。provider 侧现在每个分支都会报真实档位。
+function tierKey(tier) {
+  const key = String(tier || '').trim().toLowerCase();
+  return key === '2k' || key === '4k' ? key : '1k';
+}
+
+function perImageUsd(channel, model, tier) {
   const key = String(model || '').toLowerCase().trim();
   if (key) {
+    const tiered = TIER_USD[key];
+    if (tiered) return tiered[tierKey(tier)];
     // 最长前缀优先，避免 gemini-3-pro 被 gemini-3 之类的短名抢走。
     const names = Object.keys(PER_IMAGE_USD).sort((a, b) => b.length - a.length);
     for (const name of names) {
@@ -70,8 +90,9 @@ function yuan(usd) {
 }
 
 // cost 对象由 provider 上报：
-//   { channel, model, imageCount, endpoint?, pixels? }
+//   { channel, model, imageCount, endpoint?, pixels?, tier? }
 //   BFL 传 endpoint + pixels 就能按官方单价算出精确 credits；其余渠道按公开价估算。
+//   tier（1K/2K/4K）只有按档位定价的模型（NB3）需要，缺省按 1K 兜底。
 //
 // 返回一行可直接拼进结果提示文字的中文，例如：
 //   "本次消耗 5 credits（约 ¥0.34）"         ← BFL 官方单价，精确
@@ -87,7 +108,7 @@ function describe(cost) {
     return '本次消耗 ' + String(credits) + ' credits（约 ¥' + yuan(usd) + '）';
   }
 
-  const each = perImageUsd(channel, cost.model);
+  const each = perImageUsd(channel, cost.model, cost.tier);
   if (!(each > 0)) return '';
   const usd = each * imageCount;
   // 中转站价格由对方自定，公开价只能是个数量级参考，文案要说清。

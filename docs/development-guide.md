@@ -37,7 +37,7 @@ flowchart TD
     subgraph 本地微服务层 service
         GATEWAY["本地网关 (Node.js >= 20.9)<br>端口 32145 · 凭据隔离存储 (WinCred)"]
         COMPOSE["图像合成引擎<br>Sharp · 接缝消除 · 景深对齐 · 几何重构"]
-        PROVIDERS["渠道适配器 (Providers)<br>固定路由：选区编辑/整图 → Gemini，扩图 → BFL Flux<br>文生图可选 Gemini（OpenAI 兼容 / Vertex）或 BFL"]
+        PROVIDERS["渠道适配器 (Providers)<br>固定路由：选区编辑/整图/放大/抠图/分层 → Gemini，扩图 → BFL Flux<br>面板上没有可切换的路由"]
     end
 
     subgraph 外部 AI 服务
@@ -175,16 +175,18 @@ async function probeChannel({ baseUrl, apiKey, model }) {
 }
 
 /**
- * 提交任务：支持文生图 (text-to-image)、选区重绘 (masked-edit)、扩图 (expand)
+ * 提交任务：支持选区重绘 (editMasked)、整图重绘 (editWhole)、扩图 (expand)、
+ * 放大 (upscale)、抠图 (cutout)、分层 (decompose)；文生图 (generate) 已下线
  */
 async function submitTask(task) {
   // task 包含：
-  // task.mode: 'text-to-image' | 'masked-edit' | 'expand'
-  // task.prompt: 提示词
+  // task.operation: 'editMasked' | 'editWhole' | 'expand' | 'upscale' | 'cutout' | 'decompose'
+  // task.prompt: 提示词（upscale 不收，cutout/decompose 可留空）
   // task.image: 经过几何处理的输入图片（Buffer/Base64）
   // task.mask: 遮罩图像（如有）
-  // task.canvasBounds / expandScales: 扩图几何参数
-  // task.requestedSize: { width, height }
+  // task.canvasBounds / task.scales: 扩图几何参数
+  // task.tier: 输出档位（只属 upscale）
+  // task.layers: 层数 3~6（只属 decompose）
   //
   // 返回任务 ID 或直接返回完成状态：
   // { status: 'SUCCEEDED' | 'PENDING', taskId: '...', resultUrls: [...] }
