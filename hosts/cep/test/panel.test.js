@@ -604,3 +604,55 @@ test('宿主不会铺多层时明确拒绝，不悄悄只贴第一层', async ()
   await assert.rejects(controller.accept(0), { code: 'HOST_TOO_OLD' });
   assert.equal(calls.filter((c) => c[0] === 'apply').length, 0);
 });
+
+// 连点两次生成：按钮在 ensureService() 的等待窗口里还没置灰，第二次点击会再走一遍
+// 抓图 + 提交——那是一次没有提示、也没有二次确认的重复计费。
+// 状态守卫必须挡在 capture 之前，所以这里断言 capture 只发生一次。
+test('连点两次生成只抓一次图、只提交一次，第二次直接 BUSY', async () => {
+  const { calls, host, service } = fake();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const realCapture = host.capture;
+  host.capture = async (operation) => { await gate; return realCapture(operation); };
+  const controller = createController({ host, service, wait: async () => {} });
+
+  const first = controller.run({ mode: 'edit', prompt: '补接触阴影' });
+  await assert.rejects(controller.run({ mode: 'edit', prompt: '补接触阴影' }), { code: 'BUSY' });
+  release();
+  await first;
+
+  assert.equal(calls.filter((x) => x[0] === 'capture').length, 1, '第二次点击不能重新抓图');
+  assert.equal(calls.filter((x) => x[0] === 'start').length, 1, '更不能提交第二次请求（= 第二次计费）');
+});
+
+// 放大两条路（v1.24.3）：面板要把「方式」发出去；超分那条必须把描述清掉。
+// 留着描述发出去，服务端要么 400（UPSCALE 不吃文本），要么替我们丢掉——
+// 两种都不该发生：一个是花钱买报错，一个是「收了不生效」。
+test('放大超分不发描述，重绘才带强度与追加句', async () => {
+  const runOnce = async (input) => {
+    const jobs = [];
+    const host = {
+      capture: async () => ({ image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, mask: null, context: { documentId: 1 } }),
+      dispose: () => {}
+    };
+    const service = {
+      start: async (job) => { jobs.push(job); return { jobId: 'job-1' }; },
+      get: async () => ({ status: 'succeeded', resultCount: 1 }),
+      result: async () => 'data:image/png;base64,AA=='
+    };
+    const controller = createController({ host, service, wait: async () => {} });
+    controller.setMode('upscale');
+    await controller.run(input);
+    return jobs[0];
+  };
+
+  const direct = await runOnce({ mode: 'upscale', prompt: '表单里残留的一句', tier: '4K', upscaleMode: 'direct' });
+  assert.equal(direct.upscaleMode, 'direct');
+  assert.equal(direct.prompt, '', '超分不吃文本，别把残留描述发出去');
+  assert.equal(direct.upscaleStrength, undefined);
+
+  const redraw = await runOnce({ mode: 'upscale', prompt: '清掉压缩块', tier: '4K', upscaleMode: 'redraw', upscaleStrength: 'light' });
+  assert.equal(redraw.upscaleMode, 'redraw');
+  assert.equal(redraw.upscaleStrength, 'light');
+  assert.equal(redraw.prompt, '清掉压缩块', '重绘的描述是追加句，必须带上');
+});

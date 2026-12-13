@@ -413,7 +413,9 @@ test('upscale skips the selection and expansion gates but still keeps an origin 
     assert.equal(seen.job.operation, 'upscale');
     assert.equal(seen.job.tier, '4K');
     assert.equal(seen.job.mask, undefined);
-    assert.match(seen.job.prompt, /分辨率/);
+    // 契约层不带默认句（v1.24.3）：模板由 provider 按增强强度拼，这里为空才是对的。
+    assert.equal(seen.job.prompt, '');
+    assert.equal(seen.job.upscaleMode, undefined, '旧面板不传，行为按 caps 兜底');
     // 面板要靠这张缩小版画对比滑块；没有它，结果卡就只剩一张图。
     assert.ok(Buffer.isBuffer(seen.extra.origin) && seen.extra.origin.length > 0, '必须留下原图预览');
   }, true, { jobManager });

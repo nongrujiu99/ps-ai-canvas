@@ -62,7 +62,11 @@ test('upscale accepts a canvas, defaults to 4K and rejects geometry options', ()
   const job = validateJob({ operation: 'upscale', image, prompt: '' });
   assert.equal(job.operation, 'upscale');
   assert.equal(job.tier, '4K');
-  assert.match(job.prompt, /放大|分辨率/);
+  // 契约**故意不填**放大默认句（v1.24.3）：提示词主体由 upscaleStrength 选模板，
+  // 用户描述只是追加句。若这里先填一句，provider 就分不清「没写」和「写得正好一样」。
+  assert.equal(job.prompt, '');
+  assert.equal(job.upscaleMode, undefined, '没传就留空，由 provider 按 caps 兜底');
+  assert.equal(job.upscaleStrength, undefined);
   assert.equal(job.image, image);
   assert.equal(validateJob({ operation: 'upscale', image, tier: '2K' }).tier, '2K');
   assert.throws(() => validateJob({ operation: 'upscale', image, tier: '1K' }), { code: 'INVALID_TIER' });
@@ -123,4 +127,23 @@ test('拆层不接受选区与档位：它们是「整个画面」的操作', ()
   // 质量档目前只给编辑/溶图：拆层与抠图的界面没有这个旋钮，收下就成了「假旋钮」。
   assert.throws(() => validateJob({ operation: 'decompose', image, quality: 'high' }), { code: 'UNSUPPORTED_OPTION' });
   assert.throws(() => validateJob({ operation: 'cutout', image, quality: 'high' }), { code: 'UNSUPPORTED_OPTION' });
+});
+
+// 放大两条路（v1.24.3）：方式决定走超分还是重绘，强度只属于重绘。
+// 这一组是「收了却不生效」的守门人——每个被拒的组合都对应一种会让用户误判的写法。
+test('upscale 的方式与强度：只属放大、强度只属重绘、非法值明确拒', () => {
+  const direct = validateJob({ operation: 'upscale', image, upscaleMode: 'direct' });
+  assert.equal(direct.upscaleMode, 'direct');
+  assert.equal(direct.upscaleStrength, undefined);
+
+  const redraw = validateJob({ operation: 'upscale', image, upscaleMode: 'redraw', upscaleStrength: 'strong' });
+  assert.equal(redraw.upscaleMode, 'redraw');
+  assert.equal(redraw.upscaleStrength, 'strong');
+
+  // 只给强度不给方式：不知道走哪条路，猜一个就是替用户做决定。
+  assert.throws(() => validateJob({ operation: 'upscale', image, upscaleStrength: 'light' }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'upscale', image, upscaleMode: 'upsample' }), { code: 'INVALID_UPSCALE_MODE' });
+  assert.throws(() => validateJob({ operation: 'upscale', image, upscaleMode: 'redraw', upscaleStrength: 'max' }), { code: 'INVALID_UPSCALE_STRENGTH' });
+  // 别的操作带上这两个字段：收下不生效比报错更糟。
+  assert.throws(() => validateJob({ operation: 'editWhole', image, prompt: 'x', upscaleMode: 'redraw' }), { code: 'UNSUPPORTED_OPTION' });
 });

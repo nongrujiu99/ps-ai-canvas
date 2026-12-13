@@ -175,14 +175,24 @@
         // 结果链接已经过期、或者服务端重启过把任务忘了：那就只能完整重跑一次。
         // 这几种情况是「这条路走不通」，不是「又失败了」，不该把错误甩给用户。
         if (/^(NOT_RECOVERABLE|JOB_NOT_FOUND|RESULT_UNAVAILABLE)$/.test((error && error.code) || '')) {
-          return beginRun(input);
+          return beginRun(input, { forced: true });
         }
         change({ status: 'error', message: error.message || '重新下载失败。', errorCode: (error && error.code) || '' });
         throw error;
       });
     }
-    function beginRun(input) {
+    function beginRun(input, options) {
       input = input || {};
+      // 连点两次生成 = 两次抓图 + 两次付费请求，而界面只在第一次之前置灰按钮：
+      // main.js 是先 await ensureService() 再调 run()，服务启动/探活那几百毫秒里
+      // 按钮还是可点的。所以这层必须按状态挡，不能指望 DOM 的 disabled。
+      // 只挡「真的在跑」的三个状态；preview / error / cancelled 都允许再来一批。
+      // forced 只给 recoverRun 的降级用：那条路已经把状态置成 running，但它是
+      // 「同一次操作换条路继续」，不是用户又点了一次。
+      var forced = options && options.forced;
+      if (!forced && (state.status === 'preparing' || state.status === 'submitting' || state.status === 'running')) {
+        return Promise.reject(issue('BUSY', '上一批还在生成，等它出结果或点「取消」后再试。'));
+      }
       var mode = input.mode || state.mode;
       var whole = mode === 'edit' && !!input.whole;
       var prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
@@ -221,7 +231,15 @@
         activeCapture = capture;
         // 放大最先分流：它既不看选区也不看透明边，走的是「整画布 + 更高分辨率」。
         // 必须写在 !capture.mask 之前——那次判断会把「没有遮罩」一律当成扩图。
-        if (mode === 'upscale') return { capture: capture, operation: 'upscale', tier: input.tier };
+        // 放大：两条路（超分 / 重绘）由面板显式选，服务端按选定的走；没传才由它按模型能力兜底
+        // （1.24.2 及更早的面板不传这两个字段，行为必须一个字不变）。
+        if (mode === 'upscale') return {
+          capture: capture,
+          operation: 'upscale',
+          tier: input.tier,
+          upscaleMode: input.upscaleMode,
+          upscaleStrength: input.upscaleStrength
+        };
         // 抠图/拆层和放大一样，在这里就分流：它们对整张画面作业，
         // 落到下面「!capture.mask 就按扩图处理」里会被误判成扩图。
         if (mode === 'cutout') return { capture: capture, operation: 'cutout' };
@@ -262,6 +280,13 @@
         // 不在这两处就不带这个字段，别让服务端替我们猜。
         if (prepared.operation === 'editMasked' || prepared.operation === 'editWhole') {
           job.quality = input.quality === 'minimal' || input.quality === 'high' ? input.quality : 'medium';
+        }
+        if (prepared.operation === 'upscale') {
+          if (prepared.upscaleMode) job.upscaleMode = prepared.upscaleMode;
+          if (prepared.upscaleStrength) job.upscaleStrength = prepared.upscaleStrength;
+          // 超分不吃任何文本（非空 text part 直接 400）：在这里清掉，别指望服务端替我们
+          // 按模式丢掉它——那等于把一个会被拒的字段发出去再解释。
+          if (prepared.upscaleMode === 'direct') job.prompt = '';
         }
         if (prepared.operation === 'decompose') {
           // 层数只在这里落地：面板的 select 值是字符串，服务端只认整数。

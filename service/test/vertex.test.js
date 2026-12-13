@@ -540,7 +540,11 @@ test('upscale pads an off-ratio canvas and crops the padding back without scalin
   const sent = await sharp(Buffer.from(body.contents[0].parts[0].inlineData.data, 'base64')).metadata();
   assert.equal(sent.width, 1000, '先补到标准比例再送');
   assert.equal(sent.height, 800);
-  assert.equal(body.contents[0].parts[1].text, '补得精细些', '用户写了就用用户的，不叠加默认句');
+  // v1.24.3 起口径反过来：**模板是主体，用户描述是追加句**。
+  // 让用户描述替换模板，等于随手写一句「放大」就把强度档作废，三档立刻变成假的。
+  const text = body.contents[0].parts[1].text;
+  assert.match(text, /在更高分辨率上重建这张图/, '强度模板永远是主体');
+  assert.ok(text.endsWith('补得精细些'), '用户描述追加在末尾，不替换模板');
 
   const out = await provider.download((await provider.poll(submitted.taskId)).resultUrls[0]);
   const meta = await sharp(out).metadata();
@@ -1107,4 +1111,116 @@ test('拆层按层数发 N 次请求，一次交回 N 张透明底图并计 N �
     alphas.push(px.data[3]);
   }
   assert.deepEqual(alphas, [0, 0, 0], '每层的四角都应当是透明的（背景层也不例外：它是「只画背景」）');
+});
+
+test('拆层中途失败时保留已完成的层，并按实际张数计费', async () => {
+  const src = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#445566' } }).png().toBuffer();
+  const blank = await sharp({ create: { width: 256, height: 256, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+    .png().toBuffer();
+  let next = 0;
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const index = next++;
+    calls.push(index);
+    // 第三层被上游拒（400）：前两层已经出图、已经付钱，不能因为第三层把它们一起丢掉。
+    if (index === 2) {
+      return {
+        ok: false, status: 400,
+        text: async () => JSON.stringify({ error: { status: 'INVALID_ARGUMENT', message: 'bad request' } })
+      };
+    }
+    return vertexReply(blank.toString('base64'));
+  };
+  const provider = createVertexProvider({ fetchImpl, baseUrl: NATIVE, apiKey: KEY, model: 'gemini-nano-banana-3' });
+
+  const job = await provider.submit({
+    operation: 'decompose',
+    layers: 3,
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + src.toString('base64') }
+  });
+
+  assert.equal(calls.length, 3, '第三层失败后不应继续请求后面的层（那里已经没有层了）');
+  assert.equal(job.cost.imageCount, 2, '按实际出的张数计费，不是按用户填的层数');
+  assert.match(job.notice, /2\/3/, '提示里必须写清只拆出几层');
+  assert.match(job.notice, /VERTEX_REQUEST_FAILED/, '失败原因要能被用户看见');
+  const urls = (await provider.poll(job.taskId)).resultUrls;
+  assert.equal(urls.length, 2);
+});
+
+test('第一层就失败时照旧整体报错，不交一张空结果', async () => {
+  const src = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#445566' } }).png().toBuffer();
+  const provider = createVertexProvider({
+    fetchImpl: async () => ({ ok: false, status: 400, text: async () => '{"error":{"message":"nope"}}' }),
+    baseUrl: NATIVE, apiKey: KEY, model: 'gemini-nano-banana-3'
+  });
+  await assert.rejects(
+    () => provider.submit({ operation: 'decompose', layers: 4, image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + src.toString('base64') } }),
+    { code: 'VERTEX_REQUEST_FAILED' }
+  );
+});
+
+test('拆层的单请求超时比默认宽（180 秒会在正常耗时内冤杀）', () => {
+  const { DECOMPOSE_TIMEOUT_MS } = require('../src/providers/vertex');
+  const { DEFAULT_REQUEST_TIMEOUT_MS } = require('../src/providers/vertex');
+  assert.ok(DECOMPOSE_TIMEOUT_MS > DEFAULT_REQUEST_TIMEOUT_MS, '整画布重绘的每一层都比「改一处」慢');
+  assert.ok(DECOMPOSE_TIMEOUT_MS >= 300000, '真机 4 层用过 187 秒，300 秒是下限而不是目标');
+});
+
+// 两条路（v1.24.3）：用户选了哪条就走哪条。显式选超分但模型没这能力 → 当场拒绝，
+// **连请求都不发**；静默降级到重绘等于让用户拿「文字不变」的预期去验收一张会被重画的图。
+test('没有超分能力却显式选「超分」：拒绝在发请求之前', async () => {
+  const src = await sharp({ create: { width: 800, height: 800, channels: 3, background: '#223344' } }).png().toBuffer();
+  const calls = [];
+  const provider = createVertexProvider({
+    fetchImpl: async (url, init) => { calls.push(init); return vertexReply(''); },
+    baseUrl: NATIVE, apiKey: KEY, model: 'gemini-3.1-flash-image'
+  });
+  await assert.rejects(
+    () => provider.submit({
+      operation: 'upscale', tier: '2K', upscaleMode: 'direct',
+      image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + src.toString('base64') }
+    }),
+    { code: 'UNSUPPORTED_OPTION' }
+  );
+  assert.equal(calls.length, 0, '拒绝必须发生在花钱之前');
+});
+
+// NB3 也能选重绘（这才是这次改动的目的）：请求体不能带 task=UPSCALE，
+// 强度要同时改「提示词主体」和 thinkingLevel。
+test('NB3 选重绘：走提示词重建，强度改模板与 thinkingLevel', async () => {
+  const src = await sharp({ create: { width: 640, height: 640, channels: 3, background: '#334455' } }).png().toBuffer();
+  const reply = await sharp({ create: { width: 1280, height: 1280, channels: 3, background: '#445566' } }).png().toBuffer();
+  const calls = [];
+  const provider = createVertexProvider({
+    fetchImpl: async (url, init) => { calls.push(init); return vertexReply(reply.toString('base64')); },
+    baseUrl: NATIVE, apiKey: KEY, model: 'gemini-nano-banana-3'
+  });
+
+  const submitted = await provider.submit({
+    operation: 'upscale', tier: '2K', upscaleMode: 'redraw', upscaleStrength: 'strong', prompt: '',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + src.toString('base64') }
+  });
+  const body = JSON.parse(calls[0].body);
+  assert.equal(body.generationConfig.imageConfig.task, undefined, '重绘不是 UPSCALE 任务');
+  assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, 'HIGH', '强档要更久的思考');
+  assert.match(body.contents[0].parts[1].text, /清掉模糊/, '强档的模板要允许清理与补全');
+  assert.match(submitted.notice, /强/, '提示行必须写清走的是强档');
+
+  // 轻档：模板换成「不动文字」，thinking 降到 MINIMAL。
+  calls.length = 0;
+  await provider.submit({
+    operation: 'upscale', tier: '2K', upscaleMode: 'redraw', upscaleStrength: 'light', prompt: '',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + src.toString('base64') }
+  });
+  const lightBody = JSON.parse(calls[0].body);
+  assert.equal(lightBody.generationConfig.thinkingConfig.thinkingLevel, 'MINIMAL');
+  assert.match(lightBody.contents[0].parts[1].text, /不要改动文字/);
+});
+
+// 重绘比直通慢一档：4K 档叠 HIGH thinking 会在 300 秒线上。这条断言是给未来的人看的——
+// 把超时改回 300 秒，就会重现「钱花了、图没拿到」的那种失败。
+test('重绘放大的超时比直通宽，别把正常慢请求冤杀', () => {
+  const { REDRAW_UPSCALE_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS } = require('../src/providers/vertex');
+  assert.ok(REDRAW_UPSCALE_TIMEOUT_MS > 300000, '直通是 300 秒，重绘必须比它宽');
+  assert.ok(REDRAW_UPSCALE_TIMEOUT_MS > DEFAULT_REQUEST_TIMEOUT_MS);
 });

@@ -21,7 +21,7 @@
 
 const { randomUUID } = require('node:crypto');
 const sharp = require('sharp');
-const { problem, DEFAULT_UPSCALE_PROMPT, DEFAULT_CUTOUT_PROMPT, decomposePrompt } = require('../contract');
+const { problem, DEFAULT_UPSCALE_PROMPT, UPSCALE_STRENGTH_PROMPTS, DEFAULT_CUTOUT_PROMPT, decomposePrompt } = require('../contract');
 const { createTtlMap } = require('../ttl-map');
 const {
   decodeCapture, inspectImage, buildExpandInput,
@@ -88,6 +88,16 @@ function rejectWholeCanvas(ratio) {
 // 放大要出的是整张 4K 图，比「改一处」慢一档：实测 1448×1086 → 4800×3584 用了 29 秒，
 // 大画布偶发一两分钟。默认的 180 秒正好卡在边界上，这里单独放宽。
 const UPSCALE_TIMEOUT_MS = 300000;
+
+// 重绘放大比直通慢一档：它要「补画布 → 重建整张 → 按 scale 裁回」，4K 档再叠
+// thinkingLevel HIGH，单次过 5 分钟是正常的。用直通的 300 秒会冤杀正常请求，
+// 而这类失败用户已经付过钱。420 秒是「别把它当性能指标」的下限，不是目标值。
+const REDRAW_UPSCALE_TIMEOUT_MS = 420000;
+
+// 拆层的每一层也是「整画布重绘一张」，和放大同档：4 层实测 123~187 秒（2026-12-11 真机），
+// 单层吃过一次 180 秒正好卡死（VERTEX_TIMEOUT，钱已花、图没拿到）。默认 180 秒对这条链路
+// 太紧，这里单独放宽到 5 分钟；它**不会**因此变慢，只是不再冤杀慢请求。
+const DECOMPOSE_TIMEOUT_MS = 300000;
 
 // 只认 Vertex 的域名。这条判断存在的意义是防止把普通中转站误判成 Vertex：
 // 「地址里没有 /projects/」单独看太宽，几乎每家 /v1 都满足。
@@ -588,7 +598,7 @@ function createVertexProvider({
   // region 是画布坐标下要改的那块；photo 是原照片在 region 里的位置（扩图时照片只占
   // region 的一部分，剩下的就是新增区）。整个 region 会先补到标准比例再送模型，
   // 回来重采样 + 裁边，得到的就是 region 大小的成品，几何一次都没有被拉伸。
-  async function renderRegion(pngBytes, region, photo, prompt, quality, options) {
+  async function renderRegion(pngBytes, region, photo, prompt, quality, options, timeoutMs) {
     const regionW = region.right - region.left;
     const regionH = region.bottom - region.top;
     const padded = planPaddedCanvas({ width: regionW, height: regionH });
@@ -615,7 +625,9 @@ function createVertexProvider({
     }
     const inputBytes = await buildExpandInput(crop, { width: padded.width, height: padded.height }, inner);
 
-    const payload = await call(model, buildBody(inputBytes, prompt, padded, undefined, quality, options));
+    // timeoutMs 走位置参数而不是塞进 options：options 是直接喂给 buildBody 的，
+    // 混进去一个 buildBody 不认识的键，将来它若改成展开式传参就会悄悄进请求体。
+    const payload = await call(model, buildBody(inputBytes, prompt, padded, undefined, quality, options), timeoutMs);
     const raw = extractImage(payload);
     let out = await sharp(raw).resize(padded.width, padded.height, { fit: 'fill' }).png().toBuffer();
     if (padded.width !== regionW || padded.height !== regionH) {
@@ -692,7 +704,16 @@ function createVertexProvider({
     const meta = await sharp(pngBytes).metadata();
     const canvas = { width: meta.width, height: meta.height };
     const tier = job.tier === '2K' ? '2K' : '4K';
-    if (caps.upscale) return submitDirectUpscale(pngBytes, canvas, tier);
+    // 两条路（v1.24.3）：用户显式选了就按选的走；没选（v1.24.2 及更早的面板不传这个字段）
+    // 才按能力兜底——这样旧面板的行为一个字都不变，不会因为升级服务端而突然换了链路。
+    // 但显式选「超分」而模型没有这个能力时必须当场拒绝：静默降级到重绘，等于让用户
+    // 拿着一句「构图文字不变」的承诺去验收一张会被重画的图。
+    const requested = job.upscaleMode;
+    if (requested === 'direct' && !caps.upscale) {
+      throw problem('UNSUPPORTED_OPTION', '当前模型没有超分能力，放大只能选「重绘」。');
+    }
+    const upscaleMode = requested || (caps.upscale ? 'direct' : 'redraw');
+    if (upscaleMode === 'direct') return submitDirectUpscale(pngBytes, canvas, tier);
 
     // 画布比例不在标准档里时先补边、出图后裁回，避免模型把画面拉伸/裁切。
     // 补出来的边用边缘外推填充（buildExpandInput），模型看到的是连续画面而不是黑框。
@@ -711,8 +732,22 @@ function createVertexProvider({
       { left: padded.left, top: padded.top, right: padded.left + canvas.width, bottom: padded.top + canvas.height }
     ) : pngBytes;
 
-    const prompt = String(job.prompt || '').trim() || DEFAULT_UPSCALE_PROMPT;
-    const payload = await call(model, buildBody(input, prompt, { ...padded }, tier), UPSCALE_TIMEOUT_MS);
+    // 强度决定提示词**主体**，用户描述只做**追加**。反过来（用户描述替换模板）就等于
+    // 随手写一句「放大」把档位作废——三档立刻变成假的。
+    const strength = job.upscaleStrength === 'light' || job.upscaleStrength === 'strong'
+      ? job.upscaleStrength
+      : 'standard';
+    const template = UPSCALE_STRENGTH_PROMPTS[strength] || DEFAULT_UPSCALE_PROMPT;
+    const extra = String(job.prompt || '').trim();
+    const prompt = extra ? template + ' ' + extra : template;
+    // thinkingLevel 跟着强度走（轻=MINIMAL / 标准=MEDIUM / 强=HIGH）。`buildBody` 里的
+    // `thinkingOf()` 会按 caps.thinking 再挡一道：模型不支持时这个字段根本不会发出去。
+    const thinking = strength === 'light' ? 'minimal' : strength === 'strong' ? 'high' : 'medium';
+    const payload = await call(
+      model,
+      buildBody(input, prompt, { ...padded }, tier, thinking),
+      REDRAW_UPSCALE_TIMEOUT_MS
+    );
     let out = await sharp(extractImage(payload)).png().toBuffer();
 
     // 模型对「档位」的响应是「约」：请求 4K、输入 4:3，实测回来 4800×3584。
@@ -738,13 +773,20 @@ function createVertexProvider({
     // 注意这里**不带 target**：download() 只有看到 target 才会 resize，
     // 而放大要的正是模型原样给的那个尺寸。
     pending.set(taskId, { source: out, composite: null });
-    process.stderr.write('[vertex] 放大 ' + canvas.width + 'x' + canvas.height
+    process.stderr.write('[vertex] 放大(重绘/' + strength + ')' + canvas.width + 'x' + canvas.height
       + ' → ' + got.width + 'x' + got.height
       + '（' + tier + '，' + (got.width / canvas.width).toFixed(2) + '×）\n');
+    // 强度越高，能改的东西越多，验收风险也越高——提示行必须跟着变。
+    // 「轻」也不能承诺完全不变：只要走的是重绘，就可能动到小字。
+    const notice = strength === 'light'
+      ? '重绘放大（轻）：构图保持，纹理与边缘更实，小字可能被轻微改动。'
+      : strength === 'strong'
+        ? '重绘放大（强）：小字与 LOGO 可能被重画成相近的内容，证件、合同请人工核对。'
+        : '重绘放大（标准）：构图与主体保持，纹理、小字、LOGO 可能与原图不同。';
     return {
       taskId,
       size: canvas.width + '*' + canvas.height,
-      notice: '本次为 AI 重绘放大：构图与主体保持，纹理、小字、LOGO 可能与原图不同。',
+      notice,
       // 旧模型这条路把 tier 当 tierOverride 传给 buildBody，出图也按这一档。
       cost: { channel: 'openai', label: 'gemini', model, imageCount: 1, tier }
     };
@@ -836,23 +878,38 @@ function createVertexProvider({
     const view = { left: 0, top: 0, right: canvas.width, bottom: canvas.height };
     const sources = [];
     let tier = '';
+    let failure = null;
     for (let index = 0; index < total; index++) {
       const prompt = decomposePrompt(index, total, job.prompt);
-      const rendered = await renderRegion(pngBytes, view, view, prompt, undefined, { background: 'TRANSPARENT' });
-      sources.push(rendered.bytes);
-      tier = imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height);
-      process.stderr.write('[vertex] 拆层 ' + (index + 1) + '/' + total
-        + ' 画布 ' + canvas.width + 'x' + canvas.height + ' 补到 '
-        + rendered.padded.width + 'x' + rendered.padded.height + '，背景透明\n');
+      try {
+        const rendered = await renderRegion(pngBytes, view, view, prompt, undefined, { background: 'TRANSPARENT' }, DECOMPOSE_TIMEOUT_MS);
+        sources.push(rendered.bytes);
+        tier = imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height);
+        process.stderr.write('[vertex] 拆层 ' + (index + 1) + '/' + total
+          + ' 画布 ' + canvas.width + 'x' + canvas.height + ' 补到 '
+          + rendered.padded.width + 'x' + rendered.padded.height + '，背景透明\n');
+      } catch (error) {
+        // 已经出的层不能跟着一起丢：那是付过钱的图，而且面板就是按张数计费的。
+        // 一层都没成时仍然原样抛出——保留「为什么失败」的原话，不包装成半成品。
+        if (!sources.length) throw error;
+        failure = { index: index + 1, code: (error && error.code) || 'VERTEX_ERROR' };
+        process.stderr.write('[vertex] 拆层 ' + (index + 1) + '/' + total
+          + ' 失败（' + failure.code + '），保留已完成 ' + sources.length + ' 层\n');
+        break;
+      }
     }
 
+    const done = sources.length;
     const taskId = 'vertex-' + randomUUID();
     pending.set(taskId, { sources });
     return {
       taskId,
       size: canvas.width + '*' + canvas.height,
-      notice: '已拆成 ' + total + ' 个透明底图层，按 ' + total + ' 张计费；原图层保持不动。',
-      cost: { channel: 'openai', label: 'gemini', model, imageCount: total, tier }
+      notice: failure
+        ? '只拆出 ' + done + '/' + total + ' 层：第 ' + failure.index + ' 层失败（' + failure.code
+          + '），后面的层没有继续请求，按 ' + done + ' 张计费；原图层保持不动。'
+        : '已拆成 ' + total + ' 个透明底图层，按 ' + total + ' 张计费；原图层保持不动。',
+      cost: { channel: 'openai', label: 'gemini', model, imageCount: done, tier }
     };
   }
 
@@ -1056,6 +1113,8 @@ module.exports = {
   MODEL_CAPS,
   capsFor,
   DEFAULT_REQUEST_TIMEOUT_MS,
+  DECOMPOSE_TIMEOUT_MS,
+  REDRAW_UPSCALE_TIMEOUT_MS,
   // 探针复用同一套归因：连不上 ≠ 等太久，两边文案不能各说一套。
   classifyNetError,
   connectHint

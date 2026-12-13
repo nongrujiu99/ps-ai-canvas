@@ -1,6 +1,6 @@
 # AI 图像工坊
 
-> 当前版本：**v1.24.1**。六操作面板，文生图已下线。
+> 当前版本：**v1.24.3**。六操作面板，文生图已下线。
 
 Windows Photoshop 的 AI 图像面板：**选区编辑、溶图、扩图、放大、抠图、分层**六种操作。面板在 Photoshop 里运行，图像处理交给你本机的 Node.js 服务，服务再把任务转发给云端的图像模型；结果先回面板预览，确认后才写回 PSD。
 
@@ -60,19 +60,30 @@ Windows Photoshop 的 AI 图像面板：**选区编辑、溶图、扩图、放�
 
 ### CEP 一键安装（PS 2018–2023）
 
-1. **关闭 Photoshop。** 安装脚本会检查进程，开着 PS 会直接退出。
-2. **确认前置条件**：本机已装 Git for Windows 和 Node.js 20.9+（`node -v` 可查看），两者都要在 PATH 里。
-3. **打开 PowerShell**（不是 cmd），把下面这一整行整段复制后回车：
+1. **先关掉 Photoshop。** 安装脚本会检查进程，开着 PS 会直接退出。
+2. **打开 PowerShell**（不是 cmd，也不是「以管理员身份」）：按 `Win + R` 输入 `powershell` 回车即可。下面这段命令会**先自检前置条件**再安装，缺什么、哪一步失败都会用中文说清楚；**整段复制**（从 `$ErrorActionPreference` 到最后一行）粘贴后回车：
 
 ```powershell
-$ErrorActionPreference='Stop'; $src=Join-Path $env:TEMP ('ps-ai-canvas-'+[guid]::NewGuid().ToString('N').Substring(0,8)); git clone --depth 1 https://github.com/nongrujiu99/ps-ai-canvas.git "$src"; if ($LASTEXITCODE -ne 0) { throw 'git clone failed' }; $svc=Join-Path $src 'service'; npm --prefix "$svc" ci; if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }; $build=Join-Path $src 'release\build-bundle.ps1'; powershell -NoProfile -ExecutionPolicy Bypass -File "$build"; if ($LASTEXITCODE -ne 0) { throw 'build failed' }; $install=Join-Path $src 'dist\studio\install.ps1'; powershell -NoProfile -ExecutionPolicy Bypass -File "$install"; if ($LASTEXITCODE -ne 0) { throw 'install failed' }; Write-Host "安装完成，源码临时目录：$src"
+$ErrorActionPreference='Stop'
+function Stop-Install($m){ throw $m }
+foreach($t in @('git','node','npm')){ if(-not (Get-Command $t -EA SilentlyContinue)){ Stop-Install "缺少 $t：请先装 Git for Windows 与 Node.js 20.9+，装完重开 PowerShell 再试。" } }
+$nv=(node -v).TrimStart('v'); if([int]($nv.Split('.')[0]) -lt 20){ Stop-Install "Node.js 版本过低（$nv），需要 20.9+，请先升级。" }
+if(Get-Process Photoshop -EA SilentlyContinue){ Stop-Install '请先完全关闭 Photoshop 再安装。' }
+$src=Join-Path $env:TEMP ('ps-ai-canvas-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+git clone --depth 1 https://github.com/nongrujiu99/ps-ai-canvas.git "$src"; if($LASTEXITCODE -ne 0){ Stop-Install '克隆失败：检查网络/代理能否访问 github.com，或按下面「分步安装」手动下载。' }
+$svc=Join-Path $src 'service'; cmd /c "npm --prefix `"$svc`" ci"; if($LASTEXITCODE -ne 0){ Stop-Install '装依赖失败：多为网络问题。确认能访问 registry.npmjs.org 后重跑，或按「分步安装」手动 npm ci。' }
+$build=Join-Path $src 'release\build-bundle.ps1'; powershell -NoProfile -ExecutionPolicy Bypass -File "$build"; if($LASTEXITCODE -ne 0){ Stop-Install '构建失败：见上方报错，或按「分步安装」手动执行。' }
+$install=Join-Path $src 'dist\studio\install.ps1'; powershell -NoProfile -ExecutionPolicy Bypass -File "$install"; if($LASTEXITCODE -ne 0){ Stop-Install '安装失败：见上方报错（常见是 Photoshop 没关）。' }
+Write-Host "安装完成，源码临时目录：$src"
 ```
 
-这一行按顺序做四件事，任一步失败就停下来并报错：**克隆仓库 → `npm ci` 装依赖 → `build-bundle.ps1` 构建绿色包 → `install.ps1` 装扩展**。成功后会打印安装位置：`%APPDATA%\Adobe\CEP\extensions\org.studio.aiimg`。临时源码目录可以删，不影响已安装的扩展。
+这段命令按顺序做：自检（工具 → 版本 → Photoshop 进程）→ 克隆 → 装依赖 → 构建绿色包 → 装扩展，任一步失败就停下并说明原因。装依赖特意走 `cmd /c npm`，是为了绕开有些电脑把 `npm.ps1` 拦下来的 PowerShell 执行策略。成功后打印安装位置：`%APPDATA%\Adobe\CEP\extensions\org.studio.aiimg`。临时源码目录可以删，不影响已安装的扩展。
 
-4. 打开 Photoshop，选择 **窗口 > 扩展 > AI 图像工坊**。若面板没有出现，重启 Photoshop 后重试。
+3. 打开 Photoshop，选择 **窗口 > 扩展 > AI 图像工坊**。若面板没有出现，重启 Photoshop 后重试。
 
 一键安装会为 CSXS 8–12 写入 `PlayerDebugMode=1`，让未签名的 CEP 扩展能加载。仓库不包含 Adobe 签名证书，因此这里不提供 ZXP 正式签名包。
+
+> 命令贴进去没反应、或报了看不懂的错？看 [常见问题](#常见问题) 表最上面「一键安装命令报错」那一行——按报错原文分类给出了处理办法。
 
 ### 分步安装
 
@@ -81,7 +92,7 @@ $ErrorActionPreference='Stop'; $src=Join-Path $env:TEMP ('ps-ai-canvas-'+[guid]:
 ```powershell
 git clone https://github.com/nongrujiu99/ps-ai-canvas.git
 cd ps-ai-canvas
-npm --prefix service ci
+cmd /c "npm --prefix service ci"
 powershell -NoProfile -ExecutionPolicy Bypass -File .\release\build-bundle.ps1
 ```
 
@@ -159,7 +170,7 @@ API Key 保存后不会在面板回显。它存在当前 Windows 用户的凭据
 | 编辑 | Gemini | 圈选区改局部，选区外逐像素不动；可勾「整张画面重绘」改整幅 |
 | 溶图 | Gemini | 把素材融进场景，链路与编辑相同，靠提示词约束光影；内置模板已删，只用自己的 |
 | 扩图 | FLUX | 四向扩 1–2 倍，倍率可从画布透明边自动推算；照片 >3MP 自动改走 Gemini；结果永远是独立图层 |
-| 放大 | Gemini | 细节增强到 2K / 4K：NB3 走 `task=UPSCALE`，只补纹理、构图与 LOGO 不变；其它模型退回重绘放大；结果新建文档 |
+| 放大 | Gemini | 两条路可选：**超分**（`task=UPSCALE`，只补纹理，构图/文字/LOGO 不变）或**重绘**（补画布+提示词重建，能救糊图，小字可能被重画）；结果都新建文档 |
 | 抠图 | Gemini | 背景变完全透明（真 alpha PNG），结果单独成层，原图层不动；提示词可留空 |
 | 分层 | Gemini | 一次拆成 3~6 层，每层一张透明底 PNG，**按张数计费**；一次铺完、一次撤销即可还原 |
 
@@ -176,7 +187,7 @@ API Key 保存后不会在面板回显。它存在当前 Windows 用户的凭据
 
 ## 使用教程
 
-面板顶部依次是：文档状态、渠道信号行、模式切换（**编辑 / 溶图 / 扩图 / 放大 / 抠图 / 分层**）、画面描述、短参数（质量档只在编辑与溶图出现，输出档位只在放大，层数只在分层）、「更多选项」和「生成预览」。
+面板顶部依次是：文档状态、渠道信号行、模式切换（**编辑 / 溶图 / 扩图 / 放大 / 抠图 / 分层**）、画面描述、短参数（质量档只在编辑与溶图出现；**放大方式与输出档位**只在放大出现，增强强度单独一行、仅在选「重绘」时出现；层数只在分层）、「更多选项」和「生成预览」。
 
 ### 选区编辑
 
@@ -216,10 +227,16 @@ API Key 保存后不会在面板回显。它存在当前 Windows 用户的凭据
 
 ### 放大
 
-1. 切到「放大」，选输出档位：**4K（约 4800）** 或 **2K（约 2400）**。放大不吃任何文本，描述框整块隐藏。
-2. 点 **生成预览**。渠道里配的是 **Nano Banana 3** 时走模型的 `task=UPSCALE`：**构图、文字与 LOGO 保持不变，只补纹理**。
-   配的是其它模型（如 `gemini-3-pro-image`）时它没有这个任务，会退回「按更高分辨率重画一遍」，纹理、小字与 LOGO 可能与原图不同——结果提示行会写明走的是哪条。
-3. 点应用后结果写进**新建的文档**，当前文档一个像素都不动——避免「放大一次把原图覆盖了」。
+1. 切到「放大」，先选**放大方式**，再选输出档位（**4K 约 4800** / **2K 约 2400**）：
+   - **超分（保真）**：只发原图让模型做 `task=UPSCALE`，**构图、文字与 LOGO 保持不变，只补纹理**。
+     适合 JPEG 块、轻微失焦、噪点这类「细节还在、只是被压掉了」的图。需要渠道里有 NB3；
+     没有这个能力的模型，这一项会置灰并写明原因，自动落到重绘。
+   - **重绘（增强细节）**：补画布 + 提示词按更高分辨率重画一遍。**救糊图用这条**（严重失焦、
+     虚化背景、运动模糊），代价是小字与 LOGO 可能被重画。此时描述框会出现，还能选**增强强度**
+     （轻 · 只补纹理 / 标准 · 补纹理与材质 / 强 · 救糊图）——它是「提示词主体 + 思考深度」的联合档位，不是倍率。
+2. 重绘时**描述可以留空**：强度模板就是主体，写了只是补一句这张图要注意什么（追加，不替换）。
+3. 点 **生成预览**，结果提示行会写明这次走的是哪条路、哪一档。
+4. 点应用后结果写进**新建的文档**，当前文档一个像素都不动——避免「放大一次把原图覆盖了」。
 
 实测 1448×1086 → 4800×3584 约 29 秒（4K 档，走 Gemini）。**糊图能变清楚到什么程度、哪些细节是模型补出来的**，见 [能力与边界 · 放大](docs/capabilities.md#放大upscale)。
 
@@ -235,7 +252,7 @@ API Key 保存后不会在面板回显。它存在当前 Windows 用户的凭据
 2. 描述可留空（按画面自动分层），也可以补一句「谁在前谁在后」。
 3. 点应用后**一次铺出 N 个图层**（命名带序号），原图层不动；**一次撤销**就能全部还原。
 
-**按张数计费**：选 6 层就是 6 次出图，成本行会按张数报。分层过程中某一层失败时，已经建好的层会被清掉，不会留下半个图层栈。
+**按张数计费**：选 6 层就是 6 次出图，成本行会按张数报。单张等待上限 300 秒；中途某一层失败时，**已出的层照旧交付**（按实际张数计费，结果提示条写明「只拆出 2/3 层：第 3 层失败」），不会让已经花过钱的图跟着一起消失；只有第一层就失败才整体报错。若宿主版本较老、没有一次铺多层的能力，面板会明确要求更新，不会只贴第一层。
 
 ### 常用操作速查
 
@@ -256,6 +273,7 @@ API Key 保存后不会在面板回显。它存在当前 Windows 用户的凭据
 
 | 现象 | 处理 |
 | --- | --- |
+| **一键安装命令报错** | 加固版命令会先自检再用中文说明卡在哪一步：缺 `git` / `node` / `npm` → 装 Git for Windows 与 Node.js 20.9+ 后**重开 PowerShell**（装完不开新窗口 PATH 不生效）；报「版本过低」→ 升级 Node；报「克隆失败」→ 检查代理或用浏览器下载 ZIP 解压后走「分步安装」；报「装依赖失败」→ 网络问题，确认能访问 `registry.npmjs.org`，或手动 `cmd /c "npm --prefix <路径>\service ci"`；报「无法加载 npm.ps1 / 禁止运行脚本」→ 别用旧版单行命令，用本页加固版（它走 `cmd /c npm` 绕开执行策略）；报「请先关闭 Photoshop」→ 完全退出 PS 再跑。仍不行时按「分步安装」逐条执行，看具体哪一步出错 |
 | 面板显示「本地服务未启动」或「启动超时 30 秒」 | 先点状态条重试。仍失败时看 `%LOCALAPPDATA%\Studio AI Image\service.log`：**绿色包**的安装目录（`%APPDATA%\Adobe\CEP\extensions\org.studio.aiimg`）里应同时有 `runtime/node.exe` 和 `service/src/main.js`，缺任一都说明安装不完整。**开发加载**方式还要检查扩展目录下 `service-path.json` 里的 `node` 路径是否仍存在——它指向构建时的 Node，IDE 升级删掉旧 Node 后会失效（绿色包用包内 `runtime\node.exe`，不受影响） |
 | 「连接码无效」 | 服务在跑但码对不上。重启服务；CEP 可在 设置 > 本地服务 > 手填连接码，UXP 直接在设置页填 |
 | 32145 端口被占用 | 关闭占用程序；进阶用户可设 `STUDIO_PORT`，但必须同时改面板写死的服务地址 |

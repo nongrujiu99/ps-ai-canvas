@@ -80,7 +80,7 @@
       </div>
 
       <!-- 槽位 A：模式专属区（默认 .hidden，跟随模式切换）。下面是「倍率十字」的标准写法 -->
-      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br>细节增强：构图、文字与 LOGO 保持不变，只补纹理。</div>
+      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br><span id="upscale-note-detail">放大方式由当前模型决定，连上服务后这里会写明走哪一条。</span></div>
       <!-- 抠图 / 分层（v1.24）：两者的结果都是「透明底、单独成层」，这一点必须提前说——
            用户以为原图被替换掉，是这类操作最常见的误解。分层还要说清按张数计费。 -->
       <div id="cutout-note" class="note hidden">结果是透明底 PNG，单独成一个图层，原图层不动。</div>
@@ -97,12 +97,19 @@
       </div>
 
       <!-- 槽位 B：所有高级参数只进这里（名称靠左 / 控件靠右 112px / 行间 1px 线）。
-           参数行常显的是「每次都要看一眼」的量：质量档（编辑/溶图）与输出档位（放大）。
-           两项都不可见时（扩图）整块 hidden，由 main.js 判——扩图走 FLUX，没有可调档位。 -->
+           参数行常显的是「每次都要看一眼」的量：质量档（编辑/溶图）、放大方式与输出档位（放大）。
+           三项都不可见时（扩图）整块 hidden，由 main.js 判——扩图走 FLUX，没有可调档位。 -->
       <div id="param-row" class="param-row">
         <label id="quality-row" for="quality"><span>质量</span><select id="quality"><option value="minimal">快速</option><option value="medium" selected>标准</option><option value="high">精细</option></select></label>
+        <label id="upscale-mode-row" class="wide hidden" for="upscale-mode"><span>放大方式</span><select id="upscale-mode"><option value="direct">超分（保真）</option><option value="redraw">重绘（增强细节）</option></select></label>
         <label id="upscale-row" class="wide hidden" for="upscale-tier"><span>输出档位</span><select id="upscale-tier"><option value="4K">4K · 约4800</option><option value="2K">2K · 约2400</option></select></label>
         <label id="layers-row" class="hidden" for="layers"><span>层数</span><select id="layers"><option value="3">3 层</option><option value="4" selected>4 层</option><option value="5">5 层</option><option value="6">6 层</option></select></label>
+      </div>
+      <!-- 增强强度只在「放大 → 重绘」时出现：它不是倍率旋钮，而是「提示词主体 + thinkingLevel」
+           的联合档位（轻=MINIMAL / 标准=MEDIUM / 强=HIGH）。超分不吃任何文本，三档对它全是假旋钮，
+           所以那条路上整块 hidden —— 摆一个「选了也没用」的下拉，比藏起来更糟。 -->
+      <div id="upscale-strength-row" class="param-row hidden">
+        <label for="upscale-strength"><span>增强强度</span><select id="upscale-strength"><option value="light">轻 · 只补纹理</option><option value="standard" selected>标准 · 补纹理与材质</option><option value="strong">强 · 救糊图</option></select></label>
       </div>
       <details id="advanced">
         <summary>更多选项</summary>

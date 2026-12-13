@@ -6,7 +6,7 @@ const path = require('node:path');
 const { createCredentialStore } = require('./credential-store');
 const { problem } = require('./contract');
 const { DEFAULT_ALLOWED_SIZES } = require('./providers/openai-compat');
-const { isVertexBaseUrl, isGeminiNativeBaseUrl } = require('./providers/vertex');
+const { isVertexBaseUrl, isGeminiNativeBaseUrl, capsFor } = require('./providers/vertex');
 
 // 渠道配置：按「操作」分配渠道，不是全局只选一个。
 //
@@ -310,6 +310,12 @@ function createChannelStore({
           ? 'native'
           : (isVertexBaseUrl(geminiConfig.baseUrl) ? 'vertex' : 'openai'),
         model: geminiConfig.model,
+        // 能力表原样透出，面板据此决定「哪句话可以说」。唯一真值是 providers/vertex.js
+        // 的 MODEL_CAPS（按 model id 判定），这里不重复判定、也不让面板去猜模型名——
+        // 猜错过一次：面板写死「构图、文字与 LOGO 保持不变，只补纹理」，而那只是
+        // Nano Banana 3 的能力；换成 gemini-3-pro-image 时实际走「补画布 + 提示词重绘」，
+        // 提示条就在说谎，用户按「文字不变」验收却拿到一张 LOGO 被重画的图。
+        caps: capsFor(geminiConfig.model),
         // 显示名称只影响顶部那一行怎么称呼这个渠道，不参与任何请求。
         name: geminiConfig.name,
         maxPixels: geminiConfig.maxPixels || 0,

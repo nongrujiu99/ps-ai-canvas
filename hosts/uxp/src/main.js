@@ -6,7 +6,7 @@ const uxp = require('uxp');
 const { createHost } = require('./photoshop-host');
 const { createClient } = require('./service-client');
 const { createController } = require('./panel');
-const { createChannelView, providerSummary } = require('./channel-view');
+const { createChannelView, providerSummary, upscaleNote } = require('./channel-view');
 const { createCompareView } = require('./compare-view');
 const BlendPresets = require('./blend-presets');
 
@@ -228,6 +228,45 @@ function hideEmptyParamRow() {
   const anyShown = Array.prototype.some.call(items, (item) => !item.classList.contains('hidden'));
   row.classList.toggle('hidden', !anyShown);
 }
+// 放大说明条的第二句必须按当前选中的方式与强度说真话（判定在共享的 channel-view.js，
+// 两端同一份）。没连上服务时 lastChannelView 为 null，会拿到中性句，不替任何一方承诺。
+function paintUpscaleNote() {
+  const el = $('upscale-note-detail');
+  if (!el) return;
+  const pick = $('upscale-mode');
+  const strength = $('upscale-strength');
+  el.textContent = upscaleNote(lastChannelView, pick ? pick.value : 'direct',
+    strength ? strength.value : 'standard');
+}
+// 放大两条路（v1.24.3）。「方式」决定三件事：强度块出不出现、描述框出不出来、说明条说哪句；
+// `caps.upscale` 决定「超分」这一项能不能选。三者必须一起判，否则会出现
+// 「选着重绘、描述框却藏着」和「模型不能超分、下拉还让他选」这两种自相矛盾。
+function paintUpscaleRows(mode) {
+  const onUpscale = mode === 'upscale';
+  const pick = $('upscale-mode');
+  const caps = lastChannelView && lastChannelView.gemini && lastChannelView.gemini.caps;
+  const canDirect = !!(caps && caps.upscale);
+  if ($('upscale-mode-row')) $('upscale-mode-row').classList.toggle('hidden', !onUpscale);
+  if (pick) {
+    // 没有超分能力就把这一项标灰并写明原因，同时把当前值挪到重绘。
+    // 只有**明确知道**没有超分能力时才置灰并改选。渠道还没加载时 caps 是 undefined，
+    // 那时把用户的选择强制改成重绘是错的（探针当场抓到：面板刚打开就显示「重绘」）。
+    const direct = pick.querySelector('option[value="direct"]');
+    if (direct) {
+      direct.disabled = !!caps && !caps.upscale;
+      direct.textContent = caps && !caps.upscale ? '超分（当前模型不支持）' : '超分（保真）';
+    }
+    if (caps && !caps.upscale && pick.value === 'direct') pick.value = 'redraw';
+  }
+  const redraw = onUpscale && !!pick && pick.value === 'redraw';
+  if ($('upscale-strength-row')) $('upscale-strength-row').classList.toggle('hidden', !redraw);
+  // 描述框只在重绘时放出来：超分收到非空 text part 直接 400。
+  const hidePrompt = onUpscale && !redraw;
+  if ($('prompt-head')) $('prompt-head').classList.toggle('hidden', hidePrompt);
+  if ($('prompt')) $('prompt').classList.toggle('hidden', hidePrompt);
+  paintUpscaleNote();
+  return redraw;
+}
 function modeChanged(mode) {
   controller.setMode(mode);
   // 换模式后上次的推导结果不再作数，否则切回来会看到上一张画布的读数。
@@ -239,6 +278,7 @@ function modeChanged(mode) {
   $('quality-row').classList.toggle('hidden', mode !== 'edit' && mode !== 'blend');
   $('upscale-row').classList.toggle('hidden', mode !== 'upscale');
   $('upscale-note').classList.toggle('hidden', mode !== 'upscale');
+  paintUpscaleRows(mode);
   // 层数只有分层有：抠图永远出一张，编辑/溶图/扩图/放大都不问张数。
   // 抠图模式下三个参数项全藏起来，参数行由 hideEmptyParamRow() 整块收起。
   // 都判一下节点存在：HTML 与 JS 分批更新时，null.classList 会中断整个 modeChanged。
@@ -246,10 +286,6 @@ function modeChanged(mode) {
   // 两条说明条各自只在对应模式出现：它们说的是「结果落在哪、原图层怎么办」。
   if ($('cutout-note')) $('cutout-note').classList.toggle('hidden', mode !== 'cutout');
   if ($('decompose-note')) $('decompose-note').classList.toggle('hidden', mode !== 'decompose');
-  // 放大不吃任何文本（非空 text part 直接 400），描述框整块藏起来。
-  const hidePrompt = mode === 'upscale';
-  $('prompt-head').classList.toggle('hidden', hidePrompt);
-  $('prompt').classList.toggle('hidden', hidePrompt);
   // 提示词模板行（溶图 / 选区编辑共用）：标签按模式换，内容按模式换。
   // 它是这两个模式唯一的「可选参数」，所以常显在描述框下方、不进「更多选项」。
   const kind = presetKind(mode);
@@ -280,7 +316,11 @@ function modeChanged(mode) {
         : mode === 'decompose'
           // 分层同理：留空按画面自动分层，写一句只是补「谁在前谁在后」。
           ? '分层：留空自动分层；可补一句谁在前谁在后（如：前景是左边的人，背景是城市夜景）'
-          : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
+          : mode === 'upscale'
+            // 重绘放大的描述是**追加句**：留空就按强度模板跑，写了只是补「这张图要注意什么」。
+            // 不写成像正文的句子——灰字被当成已填过一次（溶图那次事故）。
+            ? '重绘放大：可留空（默认按强度模板）；要补就写这张图要注意的（如：清掉 JPEG 压缩块，让布料纹理更清楚）'
+            : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
   // 切换模式后按选区状态重新评估按钮——用户很可能在没有选区时切到「选区编辑」。
   updateRunButton();
   // 渠道按操作分配：切到扩图，顶部要显示 FLUX 的状态，不能还留着 Gemini。
@@ -295,6 +335,11 @@ function values() {
   // 质量档是 thinkingLevel 的真实映射（快速/标准/精细），只有编辑与溶图会带出去。
   return { mode: controller.state().mode, prompt: prompt, whole: $('whole').checked, quality: $('quality').value,
     tier: $('upscale-tier') ? $('upscale-tier').value : undefined,
+    // 放大方式与强度：只在放大模式带出去。强度只对重绘有意义，超分那条路服务端会拒收。
+    upscaleMode: $('upscale-mode') ? $('upscale-mode').value : undefined,
+    upscaleStrength: $('upscale-mode') && $('upscale-mode').value === 'redraw' && $('upscale-strength')
+      ? $('upscale-strength').value
+      : undefined,
     // 层数只在分层模式带出去；其他模式面板不出声，controller 那边按 4 兜底。
     layers: $('layers') ? Number($('layers').value) : undefined,
     scales: { top: Number($('top').value), right: Number($('right').value), bottom: Number($('bottom').value), left: Number($('left').value) } };
@@ -469,6 +514,8 @@ function repaintProvider() {
   if (!lastChannelView) return;
   const info = providerSummary(lastChannelView, controller.state().mode);
   paintProvider(info.label, info.detail, info.tone, info.text);
+  // 渠道换了模型（NB3 ⇄ 3-pro-image），放大提示条的说法就得跟着换。
+  paintUpscaleNote();
 }
 
 async function refreshProvider() {
@@ -487,6 +534,10 @@ async function refreshProvider() {
 
 document.querySelectorAll('.mode').forEach((button) => button.addEventListener('click', () => modeChanged(button.getAttribute('data-mode'))));
 $('whole').addEventListener('change', () => modeChanged(controller.state().mode));
+// 放大方式一改，描述框与强度块要立刻跟着变；不该走整个 modeChanged（那会顺带清掉扩图倍率推导）。
+if ($('upscale-mode')) $('upscale-mode').addEventListener('change', () => paintUpscaleRows(controller.state().mode));
+// 强度只改说明条那一句（块显不显示由「方式」决定），单独绑一次就够了。
+if ($('upscale-strength')) $('upscale-strength').addEventListener('change', () => paintUpscaleNote());
 // 快捷键：Ctrl+Enter / Cmd+Enter 快速触发生成，符合专业修图师盲操肌肉记忆
 $('prompt').addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {

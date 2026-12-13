@@ -578,3 +578,23 @@ test('路由表覆盖契约里的每一条操作，加操作忘了改视图会�
     'describe().routes 与 contract.OPERATIONS 必须一一对应'
   );
 });
+
+// ── 能力表：面板的文案必须跟着模型能力走，而不是跟着「我们记得的能力」 ──────
+// 放大提示条曾写死「构图、文字与 LOGO 保持不变，只补纹理」，而那只是 Nano Banana 3
+// 的 upscale 能力；换成 gemini-3-pro-image 时实际走「补画布 + 提示词重绘」，
+// 提示条就在说谎——用户按「文字不变」验收，拿回一张 LOGO 被重画的图。
+// 所以 describe() 必须把 MODEL_CAPS 透出，面板只读不算。
+test('describe().gemini.caps 按模型透出能力，面板不自己猜型号', async () => {
+  const store = createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore() });
+
+  await store.save({ gemini: { ...GEMINI_BLOCK, model: 'gemini-nano-banana-3' } });
+  const nb3 = (await store.describe()).gemini.caps;
+  assert.equal(nb3.upscale, true, 'NB3 才有直通超分');
+  assert.equal(nb3.mask, true);
+  assert.equal(nb3.transparent, true);
+
+  await store.save({ gemini: { ...GEMINI_BLOCK, model: 'gemini-3-pro-image' } });
+  const pro = (await store.describe()).gemini.caps;
+  assert.equal(pro.upscale, false, '3-pro-image 没有超分，放大只能重绘');
+  assert.equal(pro.thinking, false, '质量档对它无效，面板要靠这条决定发不发 thinkingLevel');
+});

@@ -54,8 +54,11 @@
       </div>
 
       <!-- 放大：结果单独开一个新文档，当前文档一个像素都不动。
-           v1.23 换了 task=UPSCALE，只补纹理，所以文案从「可能与原图不同」改成「保持不变」。 -->
-      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br>细节增强：构图、文字与 LOGO 保持不变，只补纹理。</div>
+           第二句**不能写死**：只有 Nano Banana 3 走 task=UPSCALE（只补纹理），
+           其他模型退回「补画布 + 提示词重绘」，文字与 LOGO 都可能变。
+           所以这里放中性兜底，由 channel-view.js 的 upscaleNote() 按
+           describe().gemini.caps.upscale 覆写 #upscale-note-detail。 -->
+      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br><span id="upscale-note-detail">放大方式由当前模型决定，连上服务后这里会写明走哪一条。</span></div>
       <div id="cutout-note" class="note hidden">结果是透明底 PNG，单独成一个图层，原图层不动。</div>
       <div id="decompose-note" class="note hidden">按层数一层一张透明底 PNG，按张数计费；原图层不动，一次撤销即可还原。</div>
 
@@ -70,13 +73,20 @@
       </div>
 
       <!-- 参数行：常显「每次都要看一眼」的量。质量档只对编辑/溶图有意义（UPSCALE 忽略思考等级），
-           输出档位只在放大出现。两项都不可见时（扩图走 FLUX）整块收起，由 main.js 判。 -->
+           放大方式与输出档位只在放大出现（两条路共用档位），三项都不可见时（扩图走 FLUX）整块收起，由 main.js 判。 -->
       <div id="param-row" class="param-row">
         <!-- 三档是真接通的：thinkingLevel MINIMAL / MEDIUM / HIGH，实测 8.7s / 9.9s / 14.4s。 -->
         <label id="quality-row" for="quality"><span>质量</span><select id="quality"><option value="minimal">快速</option><option value="medium" selected>标准</option><option value="high">精细</option></select></label>
         <!-- 档位不叫「2 倍 / 4 倍」：模型对倍数只是「约」，实测 4:3 的 4K 回来是 3.32×。 -->
+        <label id="upscale-mode-row" class="wide hidden" for="upscale-mode"><span>放大方式</span><select id="upscale-mode"><option value="direct">超分（保真）</option><option value="redraw">重绘（增强细节）</option></select></label>
         <label id="upscale-row" class="wide hidden" for="upscale-tier"><span>输出档位</span><select id="upscale-tier"><option value="4K">4K · 约4800</option><option value="2K">2K · 约2400</option></select></label>
         <label id="layers-row" class="hidden" for="layers"><span>层数</span><select id="layers"><option value="3">3 层</option><option value="4" selected>4 层</option><option value="5">5 层</option><option value="6">6 层</option></select></label>
+      </div>
+      <!-- 增强强度只在「放大 → 重绘」时出现：它不是倍率旋钮，而是「提示词主体 + thinkingLevel」
+           的联合档位（轻=MINIMAL / 标准=MEDIUM / 强=HIGH）。超分不吃任何文本，三档对它全是假旋钮，
+           所以那条路上整块 hidden —— 摆一个「选了也没用」的下拉，比藏起来更糟。 -->
+      <div id="upscale-strength-row" class="param-row hidden">
+        <label for="upscale-strength"><span>增强强度</span><select id="upscale-strength"><option value="light">轻 · 只补纹理</option><option value="standard" selected>标准 · 补纹理与材质</option><option value="strong">强 · 救糊图</option></select></label>
       </div>
       <details id="advanced">
         <summary>更多选项</summary>

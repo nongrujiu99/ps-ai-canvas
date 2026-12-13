@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createChannelView, providerSummary } = require('../js/channel-view');
+const { createChannelView, providerSummary, upscaleNote } = require('../js/channel-view');
 
 const IDS = ['base-url', 'openai-key', 'openai-model', 'openai-model-custom', 'openai-model-custom-wrap', 'channel-name', 'save-channel', 'test-channel', 'test-status', 'channel-openai-tab', 'channel-bfl-tab', 'channel-openai', 'channel-bfl', 'channel-lock', 'channel-status', 'protocol-chip', 'bfl-key', 'bfl-base-url', 'bfl-name'];
 
@@ -374,4 +374,44 @@ test('放大模式顶部行固定显示 Gemini，不跟随选区编辑的渠道'
   const view = channelView({ routes: { editMasked: 'bfl', editWhole: 'gemini', expand: 'bfl', upscale: 'gemini' } });
   const info = providerSummary(view, 'upscale');
   assert.equal(info.label, 'Gemini');
+});
+
+// 放大提示条的第二句：能力不同，说法必须不同。
+// 写死过一次（「文字与 LOGO 保持不变」= NB3 专属能力），换模型后就成了假承诺。
+test('放大的说明条跟着模型能力走：超分 / 重绘 / 还不知道，三种说法', () => {
+  const direct = { gemini: { caps: { upscale: true, mask: true } } };
+  assert.match(upscaleNote(direct), /保持不变/, '有超分能力才敢承诺文字与 LOGO 不变');
+
+  const redraw = { gemini: { caps: { upscale: false, mask: false } } };
+  const text = upscaleNote(redraw);
+  assert.match(text, /重绘/, '没超分就说清是重绘');
+  assert.match(text, /LOGO/, '重绘会改 LOGO，这句必须明写');
+  assert.doesNotMatch(text, /保持不变/, '不能一边重绘一边承诺不变');
+
+  // 没连上服务 / 旧服务端没有 caps：不许替任何一方打包票。
+  for (const view of [null, {}, { gemini: {} }]) {
+    const unknown = upscaleNote(view);
+    assert.doesNotMatch(unknown, /保持不变|重绘，纹理/, '未知能力时不能给结论');
+    assert.match(unknown, /模型决定/);
+  }
+});
+
+// 选了重绘就不许再说「保持不变」：NB3 也能选重绘，此时那句话是假承诺。
+// 强度还会改说法——强档真的会把小字重画成相近内容，必须叫用户核对。
+test('放大说明条跟着「方式 + 强度」走，不只跟着模型能力走', () => {
+  const nb3 = { gemini: { caps: { upscale: true, mask: true } } };
+
+  // 同一个模型，两条路两种说法。
+  assert.match(upscaleNote(nb3, 'direct', 'standard'), /保持不变/);
+  const redraw = upscaleNote(nb3, 'redraw', 'standard');
+  assert.doesNotMatch(redraw, /保持不变/, '走重绘就不能承诺不变');
+  assert.match(redraw, /可能与原图不同/);
+
+  // 强档：必须明说「可能被重画成相近内容」并让人核对，而不是笼统的「可能不同」。
+  const strong = upscaleNote(nb3, 'redraw', 'strong');
+  assert.match(strong, /人工核对/);
+
+  // 没有超分能力却传了 direct（面板会置灰，这里兜住万一）：如实说只能重绘。
+  const noDirect = upscaleNote({ gemini: { caps: { upscale: false } } }, 'direct', 'standard');
+  assert.match(noDirect, /没有超分能力/);
 });

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<ExtensionManifest xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ExtensionBundleId="org.studio.aiimg" ExtensionBundleVersion="1.24.1" Version="7.0">
+<ExtensionManifest xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ExtensionBundleId="org.studio.aiimg" ExtensionBundleVersion="1.24.3" Version="7.0">
   <ExtensionList>
-    <Extension Id="org.studio.aiimg.panel" Version="1.24.1"/>
+    <Extension Id="org.studio.aiimg.panel" Version="1.24.3"/>
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>

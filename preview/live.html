@@ -80,7 +80,7 @@
         <label for="blend-preset"><span id="preset-label">光影模板</span><select id="blend-preset"></select></label>
       </div>
 
-      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br>细节增强：构图、文字与 LOGO 保持不变，只补纹理。</div>
+      <div id="upscale-note" class="note hidden">结果会新建一个文档，当前文档不动。<br><span id="upscale-note-detail">放大方式由当前模型决定，连上服务后这里会写明走哪一条。</span></div>
       <div id="cutout-note" class="note hidden">结果是透明底 PNG，单独成一个图层，原图层不动。</div>
       <div id="decompose-note" class="note hidden">按层数一层一张透明底 PNG，按张数计费；原图层不动，一次撤销即可还原。</div>
 
@@ -95,11 +95,18 @@
       </div>
 
       <!-- 参数行：常显「每次都要看一眼」的量。质量档只对编辑/溶图有意义，
-           输出档位只在放大出现；两项都不可见时（扩图走 FLUX）整块收起。 -->
+           放大方式与输出档位只在放大出现；三项都不可见时（扩图走 FLUX）整块收起。 -->
       <div id="param-row" class="param-row">
         <label id="quality-row" for="quality"><span>质量</span><select id="quality"><option value="minimal">快速</option><option value="medium" selected>标准</option><option value="high">精细</option></select></label>
+        <label id="upscale-mode-row" class="wide hidden" for="upscale-mode"><span>放大方式</span><select id="upscale-mode"><option value="direct">超分（保真）</option><option value="redraw">重绘（增强细节）</option></select></label>
         <label id="upscale-row" class="wide hidden" for="upscale-tier"><span>输出档位</span><select id="upscale-tier"><option value="4K">4K · 约4800</option><option value="2K">2K · 约2400</option></select></label>
         <label id="layers-row" class="hidden" for="layers"><span>层数</span><select id="layers"><option value="3">3 层</option><option value="4" selected>4 层</option><option value="5">5 层</option><option value="6">6 层</option></select></label>
+      </div>
+      <!-- 增强强度只在「放大 → 重绘」时出现：它不是倍率旋钮，而是「提示词主体 + thinkingLevel」
+           的联合档位（轻=MINIMAL / 标准=MEDIUM / 强=HIGH）。超分不吃任何文本，三档对它全是假旋钮，
+           所以那条路上整块 hidden —— 摆一个「选了也没用」的下拉，比藏起来更糟。 -->
+      <div id="upscale-strength-row" class="param-row hidden">
+        <label for="upscale-strength"><span>增强强度</span><select id="upscale-strength"><option value="light">轻 · 只补纹理</option><option value="standard" selected>标准 · 补纹理与材质</option><option value="strong">强 · 救糊图</option></select></label>
       </div>
       <details id="advanced">
         <summary>更多选项</summary>
@@ -263,7 +270,10 @@
         result: q.result || 'ok',                                   // ok | timeout | size
         durationMs: q.speed === 'fast' ? 5000 : 20000,
         channelMode: q.channel || 'ready',                          // ready | nokey | locked
-        serviceOnline: q.service !== 'offline'
+        serviceOnline: q.service !== 'offline',
+        // ?caps=redraw 模拟「当前模型没有超分能力」（如 gemini-3-pro-image）：
+        // 放大方式里的「超分」必须置灰并写明原因，不是让用户选上去再静默降级。
+        capsMode: q.caps || 'full'                                  // full | redraw
       };
 
       // Photoshop 文档的假数据：2606×2560 画布，无选区（对应扩图场景）
@@ -307,11 +317,15 @@
           // 协议徽章读的就是这个字段（服务端 describe().protocol 算出来的三值）。
           protocol: 'native',
           model: 'gemini-nano-banana-3',
+          // 能力表（服务端 describe().gemini.caps 的真实形状）。放大说明条的第二句读它，
+          // 演示里不写就会出现「中性兜底」——那是对的，但会让活文档看起来像没接上。
+          caps: { mask: demo.capsMode !== 'redraw', upscale: demo.capsMode !== 'redraw',
+            transparent: demo.capsMode !== 'redraw', thinking: demo.capsMode !== 'redraw', seed: false },
           maxPixels: 16777216,
           hasKey: demo.channelMode !== 'nokey'
         };
         return {
-          version: 3,
+          version: 4,
           // 路由是固定的，演示里也得照实摆出来，否则顶部渠道行会显示错的那条。
           // v1.23 起没有 generate 这条（文生图已下线）。
           routes: {

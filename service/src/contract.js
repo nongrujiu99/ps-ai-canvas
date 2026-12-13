@@ -20,6 +20,26 @@ const DEFAULT_EXPAND_PROMPT = '自然延伸原图画面，保持原图的场景�
 const DEFAULT_UPSCALE_PROMPT = '在更高分辨率上重建这张图：保持构图、人物/物体的形状与位置、'
   + '光线方向与色调不变；只把纹理、边缘和材质细节补得更精细。不要新增或删除任何物体。';
 
+// 放大的两条路（v1.24.3）。此前 provider 里一句 `if (caps.upscale) return 直通` 把重绘路径
+// 锁死了：配了 Nano Banana 3 就再也用不了「重绘救糊图」。现在两条都由用户选：
+//   direct  task=UPSCALE，只发原图。构图/文字/LOGO 不变，但救不了几乎没细节的图。
+//   redraw  补画布 + 提示词重建。能补出细节，代价是小字与 LOGO 可能被重画。
+// 两者都不吃选区，都开新文档。
+const UPSCALE_MODES = new Set(['direct', 'redraw']);
+// 重绘强度：**不是倍率旋钮**，而是「提示词主体 + thinkingLevel」的联合档位。
+// 模型对倍数没有精确控制（实测请求 4K 回来 3.32×），所以这里一个倍数都不写。
+const UPSCALE_STRENGTHS = new Set(['light', 'standard', 'strong']);
+const UPSCALE_STRENGTH_PROMPTS = {
+  // 轻：只碰高频，给「本来就不想让它重画」的物料用。
+  light: '在更高分辨率上重建这张图：只把纹理、边缘与材质的细节补得更精细，'
+    + '构图、形状位置、光线与色调一律不变；不要改动文字、数字与 LOGO。',
+  // 标准：默认档，与 v1.23 以来一直在用的那句话完全相同——换档不换默认行为。
+  standard: DEFAULT_UPSCALE_PROMPT,
+  // 强：允许清理与合理补全，代价是小字可能被重画成相近的内容。
+  strong: '在更高分辨率上重建这张图：清掉模糊、噪点与压缩痕迹，让边缘、纹理和小字都变清楚，'
+    + '已经丢掉的细节可以合理补全；主体、构图与位置保持不变，不要新增或删除物体。'
+};
+
 // 溶图（blend）曾经是这里的第 5 个操作，2026-11-19 已整体回退：
 // 它和「选区编辑」走完全相同的链路，区别只剩提示词，而提示词属于前端
 // （hosts/shared/blend-presets.js 的模板表），不需要服务端认识这个概念。
@@ -107,12 +127,35 @@ function validateJob(input) {
     throw problem('UNSUPPORTED_OPTION', '只有放大有输出档位。');
   }
   let tier;
+  let upscaleMode;
+  let upscaleStrength;
   if (operation === 'upscale') {
     if (input.mask || input.scales || input.strength !== undefined) {
       throw problem('UNSUPPORTED_OPTION', '放大不需要选区、倍率和修改幅度。');
     }
     tier = input.tier === undefined ? '4K' : input.tier;
     if (tier !== '2K' && tier !== '4K') throw problem('INVALID_TIER', '输出档位只能是 2K 或 4K。');
+    // 放大方式与强度：只在显式给出时记录。**不在这里给默认值**——默认由 provider 按
+    // `caps.upscale` 决定，否则旧面板（不传这两个字段）会被契约按 NB3 的习惯误判。
+    if (input.upscaleMode !== undefined) {
+      if (!UPSCALE_MODES.has(input.upscaleMode)) {
+        throw problem('INVALID_UPSCALE_MODE', '放大方式只能是 direct（超分）或 redraw（重绘）。');
+      }
+      upscaleMode = input.upscaleMode;
+    }
+    if (input.upscaleStrength !== undefined) {
+      // 强度是重绘独有的：超分连文本都不发，三档对它全是假旋钮。
+      // 收下再丢掉，用户会以为「我选了强档」已经生效——这个项目最忌讳这个。
+      if (upscaleMode !== 'redraw') {
+        throw problem('UNSUPPORTED_OPTION', '增强强度只属于重绘放大；超分不吃提示词。');
+      }
+      if (!UPSCALE_STRENGTHS.has(input.upscaleStrength)) {
+        throw problem('INVALID_UPSCALE_STRENGTH', '增强强度只能是 light / standard / strong。');
+      }
+      upscaleStrength = input.upscaleStrength;
+    }
+  } else if (input.upscaleMode !== undefined || input.upscaleStrength !== undefined) {
+    throw problem('UNSUPPORTED_OPTION', '只有放大有放大方式与增强强度。');
   }
 
   // 质量档只属于「让模型改现有画面」的两个操作：放大走 UPSCALE（忽略思考等级，
@@ -158,7 +201,9 @@ function validateJob(input) {
   }
   if (!prompt && operation === 'editMasked') prompt = DEFAULT_FILL_PROMPT;
   if (!prompt && operation === 'expand') prompt = DEFAULT_EXPAND_PROMPT;
-  if (!prompt && operation === 'upscale') prompt = DEFAULT_UPSCALE_PROMPT;
+  // 放大这里**故意不兜底**（v1.24.3）：提示词主体由 `upscaleStrength` 选模板，
+  // 用户写的描述只是追加句。若在这里先填一句默认，provider 就分不清
+  // 「用户没写」和「用户写的正好等于默认句」，会拼成两遍。
   if (!prompt && operation === 'cutout') prompt = DEFAULT_CUTOUT_PROMPT;
 
   if (input.strength !== undefined && operation !== 'editWhole') {
@@ -202,7 +247,12 @@ function validateJob(input) {
     ...(operation === 'editMasked' ? { image: input.image, mask: input.mask } : {}),
     ...(operation === 'editWhole' ? { image: input.image, strength: input.strength === undefined ? 0.5 : input.strength } : {}),
     ...(operation === 'expand' ? { image: input.image, ...(scales ? { scales } : { mask: input.mask }), ...(bounds ? { canvasBounds: bounds } : {}) } : {}),
-    ...(operation === 'upscale' ? { image: input.image, tier } : {}),
+    ...(operation === 'upscale' ? {
+      image: input.image,
+      tier,
+      ...(upscaleMode === undefined ? {} : { upscaleMode }),
+      ...(upscaleStrength === undefined ? {} : { upscaleStrength })
+    } : {}),
     ...(operation === 'cutout' ? { image: input.image } : {}),
     ...(operation === 'decompose' ? { image: input.image, layers: layers === undefined ? DEFAULT_LAYERS : layers } : {}),
     ...(input.seed === undefined ? {} : { seed: input.seed }),
@@ -222,6 +272,9 @@ module.exports = {
   DEFAULT_EXPAND_PROMPT,
   DEFAULT_FILL_PROMPT,
   DEFAULT_UPSCALE_PROMPT,
+  UPSCALE_MODES,
+  UPSCALE_STRENGTHS,
+  UPSCALE_STRENGTH_PROMPTS,
   DEFAULT_CUTOUT_PROMPT,
   LAYER_NAMES
 };

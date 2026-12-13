@@ -487,5 +487,33 @@
     return summary(label, gemini.model + suffix, 'ok');
   }
 
-  return { createChannelView: createChannelView, providerSummary: providerSummary };
+  // 「放大」那条说明条的第二句必须跟着**当前模型的能力**说真话，能力来自
+  // describe().gemini.caps.upscale（唯一真值是 service providers/vertex.js 的 MODEL_CAPS）。
+  //
+  // 为什么不能写死：这条文案原来固定写「构图、文字与 LOGO 保持不变，只补纹理」，
+  // 那只是 Nano Banana 3 的 task=UPSCALE 能力。渠道换成 gemini-3-pro-image 时，
+  // 服务端走的是「补画布 + 提示词重绘」，文字和 LOGO 都可能被重画——提示条在说谎，
+  // 用户按「文字不会变」验收，最后只能算我们骗了他。
+  // 三态必须分开：能超分 / 不能超分 / 还不知道（没连上服务就不替任何一方承诺）。
+  // 放大说明条的第二句。四态：超分 / 重绘·轻净标准 / 重绘·强 / 还不知道。
+  // 它必须跟**当前选中的方式与强度**走，而不是只跟模型能力走（v1.24.2 只按能力，
+  // v1.24.3 起两条路都能选）：NB3 也能选重绘，此时还显示「保持不变」就是假承诺。
+  function upscaleNote(view, mode, strength) {
+    var caps = view && view.gemini && view.gemini.caps;
+    // 没连上服务 / 旧服务端不回 caps：不能替任何一方打包票，只说明「还在等」。
+    if (!caps) return '放大方式由当前模型决定，连上服务后这里会写明走哪一条。';
+    if (mode !== 'redraw') {
+      // 想选超分但没有这个能力：面板会把该项置灰，这里兜住「万一还是选上了」的情况。
+      if (!caps.upscale) {
+        return '当前模型没有超分能力：会按更高分辨率重绘，纹理、小字、LOGO 可能与原图不同。';
+      }
+      return '细节增强：构图、文字与 LOGO 保持不变，只补纹理。';
+    }
+    if (strength === 'strong') {
+      return '重绘放大（强）：小字与 LOGO 可能被重画成相近的内容，证件、合同请人工核对。';
+    }
+    return '重绘放大：构图与主体保持，纹理、小字、LOGO 可能与原图不同。';
+  }
+
+  return { createChannelView: createChannelView, providerSummary: providerSummary, upscaleNote: upscaleNote };
 }));
