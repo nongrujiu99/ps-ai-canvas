@@ -192,7 +192,8 @@ font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",syst
 | **结果卡 `.previews` / `.preview`** | 容器 `data-count` 控制列数（1 列 / 2 列），图 `object-fit:contain`，左上 `.idx` 角标，右上 `.preview-zoom` 放大键，底部整宽按钮 | 卡片**复用不重建**；图按真实比例显示，不裁切；悬停按钮变琥珀。**图本身就是入口**（`cursor:zoom-in`，点开预览层）；放大键只是给「看不出图能点」的人留的第二入口，不能替代点图 |
 | **结果预览 `.viewer` / `.compare`** | 覆盖层，头部复用 `.settings-head`（标题 + 右侧 `.viewer-tools`：`.mini` 切换 + 关闭 `.icon`）。有原图时是 `.compare`：`.compare-before` 在文档流里定容器大小，`.compare-reveal` 按 `--cmp-x` 裁切，里面 `.compare-after` 宽度取 `--cmp-w`；竖线 `.compare-handle` + 两个角标；下方 `.compare-bar` 里一条 `.compare-range` + `.hint` | 两层图**必须严格同宽**：`--cmp-w` 由 `compare-view.js` 写成像素值（百分比会被裁切框压扁，`clip-path` 在 UXP 上不保证支持）。没有原图（纯生成）时**不画滑块**，退化成 `.viewer-photo` 单图并说明原因。Esc 关闭、方向键每次 2%；关闭时摘掉 `src` 释放内存 |
 | **生成占位 `.preview-placeholder`** | `.ph-ring` 转圈 + `.ph-label` + `.ph-note` + 扫描线 | 占位高度固定 190px，避免出现结果时面板跳动 |
-| **设置页 `.settings`** | `position:fixed` + `top/right/bottom/left:0` 铺满，`.settings-head` + 若干 `.group` | **禁用 `inset:0`**（Chromium 87+）。三组：图像渠道（用户真实目的在前）、本地服务（平时不用管）、外观（最后，改一次就不再动）。「图像渠道」组内顺序固定为：**协议徽章（组标题右侧） → 两块凭据分段 → 当前凭据的字段 → 操作按钮**。v1.23 起**没有「文生图渠道」路由下拉**（生成已下线，路由全固定，放在面板里只会让人以为能改）：路由由服务端 `FIXED_ROUTES` 决定，面板只显示当前结果。协议徽章用 `.provider-chip` 的形态（`Gemini API` / `Vertex AI` / `兼容中转`），不新造组件。模型标签带渠道前缀（Gemini 用「Gemini 模型」、FLUX 只留扩图，没有模型字段），且模型说明紧跟模型字段——模型和渠道不是一回事，隔了几个字段再解释就会被跳过。分段控件只有两块凭据（Gemini / FLUX）。Gemini 表单字段顺序：服务地址 → API Key → 模型 → 显示名称；FLUX：API Key → 服务地址 → 显示名称（它只剩扩图端点，没有尺寸模式、没有文生图模型）。显示名称**同时覆盖两处文字**：顶部分段按钮 `#channel-openai-tab` 与顶部渠道行 `.provider-label`，两处读同一个 `channelName()`，留空一起回落「Gemini」。固定类别（OpenAI 兼容协议）收进按钮 `title`，改名后仍看得出是哪条通道；分段按钮对长名字 `text-overflow:ellipsis`，不允许撑破 `.segmented` |
+| **设置页 `.settings`** | 流式切换视图（打开时隐藏 `#main-view`，无固定高度限制），`.settings-head` + 若干 `.group` | 三组：图像渠道（用户真实目的在前）、本地服务（平时不用管）、外观（最后，改一次就不再动）。「图像渠道」组内顺序固定为：**协议徽章（组标题右侧） → 渠道按钮网格 `.channel-grid`（全部已配 Gemini/第三方渠道 + FLUX + 新增渠道） → 当前选中渠道编辑区 → 操作按钮**。渠道全部采用按钮切换（无下拉框），模型启用采用满宽等分 `.model-pick-track` 点击点亮，支持自定义模型 ID 与删除渠道。 |
+| **渠道模型分段轨 `.route-switcher` / `.track`** | 紧跟在 `.modes` 下方的满宽暗房分段轨（与 `.modes` 100% 同宽对齐，选中态 `--surface-3` + 底部 2px 琥珀线） | 每渠道仅启用 1 个模型时单轨直显；某渠道启用多个模型时自动聚合为「上轨选渠道 + 下轨选模型」的紧贴双轨；常规扩图（≤3MP）或单一渠道单模型时退化为单行读数条 `.route-readout`；全部删除时显示虚线引导按钮 `.route-empty`。 |
 | **按钮族** | `.primary` 琥珀实心 · `.secondary` `--surface-3` 底 + 描边 · `.quiet` 透明 + 描边 · `.mini` 11px 窄按钮 · `.icon` 28×28 纯图标 | 圆角：前三者 8px，`.mini`/`.icon` 6px。悬停：primary 转 `--accent-hover`；secondary/quiet/mini 改琥珀描边 + 琥珀字；icon 变 `--surface-2` 底。禁用：primary 转 `--surface-3` + mute 字且**不响应悬停**，secondary/quiet `opacity:.4` |
 | **图标** | `<svg>` 15×15，`fill:none;stroke:currentColor;stroke-width:1.5` | 不引第三方图标库。纯图标按钮必须有 `aria-label`，装饰图形加 `aria-hidden` |
 | **锁徽章 `.lock`** | 10px/600，err 字 + `rgba(232,115,94,.1)` 底 + `rgba(232,115,94,.38)` 边，圆角 4 | 只表达「当前不可改」这一种语义。不用它做普通提示 |
@@ -207,28 +208,28 @@ font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",syst
 
 ```
 页头（标记 + 标题 + 文档状态 + 设置）
-渠道信号行（连的是谁 + 状态灯）
 模式分段（编辑 / 溶图 / 扩图 / 放大 / 抠图 / 分层）
+渠道与模型分段轨（随模式自动切引擎：编辑/溶图/放大/抠图/分层/大图扩图选渠道与模型；常规扩图显示 FLUX 读数）
 工作区
   ├ 画面描述（label + hint-chip + textarea；放大「超分」时整块隐藏——那条路不吃描述）
   ├ 模式专属区（如扩图的倍率十字；仅当前模式可见）
-  ├ 参数行（质量 / 放大方式 / 输出档位 / 层数，常显一行；质量仅编辑与溶图、放大方式与输出档位仅放大、层数仅分层；都不可见时整块收起）
+  ├ 参数行（质量 / 放大方式 / 输出档位 / 层数，常显一行；质量用于编辑/溶图/抠图/分层、放大方式与输出档位仅放大、层数仅分层；都不可见时整块收起）
   ├ 增强强度行（仅「放大 → 重绘」可见：轻 / 标准 / 强；独立一行 param-row，超分时整块收起）
   ├ 更多选项（details 折叠，只有条件项在里面；无可见项时整块收起）
   ├ 主操作行（primary + 可选 quiet）
   └ 状态行
 结果区（候选卡 / 生成占位；分层模式在卡片下方多一个整宽的「应用全部 N 层」）
-设置页（覆盖层，返回后可回主面板）
+设置页 / 结果预览（流式整页切换，返回后主面板保持原状态）
 ```
 
-**顺序不可调整。** 用户从上到下的视线路径是「我在哪 → 连的什么 → 要做什么 → 写什么 → 点哪个 → 结果如何」。
+**顺序不可调整。** 用户从上到下的视线路径是「我在哪 → 要做什么 → 用谁做 → 写什么 → 点哪个 → 结果如何」。
 
 ### 5.1 视图层级 · 新增或改造一个界面时
 
 面板只有两层视图，**没有路由、没有第三个平级页**：
 
-1. **主面板** — `.panel` 内 `.top` → `.provider` → `.modes` → `.work` → `.previews`
-2. **覆盖层** — `.settings`（设置）与 `.viewer`（结果预览），`position:fixed` 铺满，同一时间只允许一层
+1. **主面板** — `#main-view` 内 `.top` → `.modes` → `.route-switcher` → `.work` → `.previews`
+2. **次级视图** — `.settings`（设置）与 `.viewer`（结果预览），打开时隐藏 `#main-view`，随内容自然延展不限固定高度，同一时间只允许一层
 
 **新增整页视图的规则**
 
@@ -559,7 +560,8 @@ node --test hosts/cep/test/*.test.js hosts/uxp/test/*.test.js
 | v1.24.1 | 2026-12-11 | **溶图的两条护栏**：`#prompt-hint` 在溶图模式显示「必填」（编辑 + 整张画面重绘同理），空描述在抓图之前就被 `PROMPT_REQUIRED` 拒掉；服务端对「选区覆盖 ≥90% 画面」直接回 `WHOLE_CANVAS_SELECTION`，不花一次请求。触发场景是真机事故：描述空着（灰字 placeholder 被当成已填）＋ 选区框满整张，模型把整幅重画，产品被换成另一台相似的、道具与窗影全没。样式零改动，只改一处 label 文案与两条校验 |
 | v1.24.2 | 2026-12-12 | **三处「会说谎 / 会白花钱」的修补**（样式零改动）：① 放大说明条拆成 `#upscale-note` + `#upscale-note-detail`，第二句由 `upscaleNote()` 按 `describe().gemini.caps.upscale` 三态覆写——写死「构图、文字与 LOGO 保持不变」只在 NB3 上成立，换 3-pro-image 后实际是重绘，等于假承诺；骨架与两端 HTML 一律写中性兜底。② 拆层单请求超时 180s → 300s，且某层失败时保留已出的层、按实际张数计费（原先是第四层超时会让前三层一起消失，钱已花）。③ `beginRun` 加状态守卫 `BUSY`：`main.js` 先 await 启动服务再提交，那段窗口里按钮还没置灰，连点两次会抓两次图、计两次费 |
 | v1.24.3 | 2026-12-12 | **放大拆成两条可选路 + 增强强度三档**：此前 `if (caps.upscale)` 一行把重绘路径锁死，配了 NB3 就再也用不了「重绘救糊图」，而描述框被 `mode === 'upscale'` 无条件隐藏，重绘永远只有一句内置提示词。① 参数行新增 `#upscale-mode`（超分 / 重绘，`wide`，与 `#upscale-row` 同一行两项；无超分能力的模型该项置灰并写原因，**不许选上去再静默降级**）。② 新增独立一行 `#upscale-strength-row`（轻 / 标准 / 强），仅「放大 → 重绘」可见，超分时整块收起——它是「提示词主体 + thinkingLevel」的联合档位，不是倍率旋钮。③ 描述框改为**只在重绘时放出来**，内容是强度模板的追加句，留空合法。④ `#upscale-note-detail` 由 `upscaleNote(view, mode, strength)` 四态覆写，选重绘时不许还显示「保持不变」。不新增字号/圆角/间距/色值 |
-| v1.23 | 2026-12-11 | **下线文生图、参数行换成「质量 / 输出档位」**：`.modes` 回 `repeat(4,1fr)`（第五格「生成」删除，模板与服务端一起删），`#count` / `#seed` / `#size` / `#strength` 一并移除——它们只服务已不存在的操作。参数行新增 `#quality`（快速 / 标准 / 精细 → `thinkingConfig.thinkingLevel` MINIMAL/MEDIUM/HIGH，真机验证三档都返回 200，耗时 8.7s / 9.9s / 14.4s），`#upscale-tier` 保留；`.param-row` 加 `id` 并由 `main.js` 在无可见项时整块收起（扩图）。放大模式隐藏描述框（`task=UPSCALE` 拒绝任何文本），文案改为「构图、文字与 LOGO 保持不变，只补纹理」。设置页「生成渠道」改「图像渠道」：删文生图路由下拉、尺寸模式、FLUX 文生图模型，组标题右侧加协议徽章（`.provider-chip` 形态，native/vertex/openai 三态）。不新增字号/圆角/间距/色值 |
+| v1.23 | 2026-11-11 | **下线文生图、参数行换成「质量 / 输出档位」**：`.modes` 回 `repeat(4,1fr)`（第五格「生成」删除，模板与服务端一起删），`#count` / `#seed` / `#size` / `#strength` 一并移除——它们只服务已不存在的操作。参数行新增 `#quality`（快速 / 标准 / 精细 → `thinkingConfig.thinkingLevel` MINIMAL/MEDIUM/HIGH，真机验证三档都返回 200，耗时 8.7s / 9.9s / 14.4s），`#upscale-tier` 保留；`.param-row` 加 `id` 并由 `main.js` 在无可见项时整块收起（扩图）。放大模式隐藏描述框（`task=UPSCALE` 拒绝任何文本），文案改为「构图、文字与 LOGO 保持不变，只补纹理」。设置页「生成渠道」改「图像渠道」：删文生图路由下拉、尺寸模式、FLUX 文生图模型，组标题右侧加协议徽章（`.provider-chip` 形态，native/vertex/openai 三态）。不新增字号/圆角/间距/色值 |
+| v1.25 | 2026-12-14 | **多渠道分段轨 + 按钮化渠道管理 + 流式无固定高度**：① 主面板移除顶部 `#provider` 信号行，改为「先选模式 `.modes` → 再选渠道与模型 `#route-switcher`」的满宽对齐暗房分段轨（单模型渠道一行直显，多模型渠道自动聚合为上轨渠道+下轨模型，常规扩图显示 FLUX 读数条，删空显示虚线添加引导）；② 设置页图像渠道改为 `.channel-grid` 按钮网格 + 4 协议分段（自动 / 原生 v1beta / Images /v1 / Chat /v1）+ `.model-pick-track` 模型点亮区 + 自定义模型 ID + 删除渠道，彻底去掉渠道/模型下拉框；③ 主面板与设置页/对比页改为自然流式高度（不固定视口锁死滚动）；④ 抠图与分层开放 `#quality` 档位（支持 `thinkingLevel` 的模型生效），溶图启用软框选提示与通道。不新增字号/圆角/色值。 |
 
 ---
 

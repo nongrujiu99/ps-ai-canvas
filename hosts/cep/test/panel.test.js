@@ -536,7 +536,7 @@ test('抠图抓整画布、不做 inspect，没有遮罩也不许落成扩图', 
   assert.equal(job.mask, undefined, '抠图不接受遮罩');
   assert.equal(job.scales, undefined, '抠图不接受倍率');
   assert.equal(job.tier, undefined, '抠图没有输出档位');
-  assert.equal(job.quality, undefined, '抠图不做整图重绘，质量档不适用');
+  assert.equal(job.quality, 'high', '抠图支持质量档透传给 NB3 thinkingLevel');
   assert.ok(controller.state().capture, '抠图结果要贴回原文档，capture 必须留着');
 });
 

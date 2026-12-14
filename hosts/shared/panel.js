@@ -276,9 +276,10 @@
         var job = { operation: prepared.operation, prompt: prompt, n: 1 };
         if (capture) job.image = capture.image;
         if (prepared.operation === 'editMasked' || (prepared.operation === 'expand' && prepared.useMask && capture.mask)) job.mask = capture.mask;
-        // 质量档只有编辑与溶图有（放大走 UPSCALE，服务端明确忽略思考等级；扩图走 FLUX）。
-        // 不在这两处就不带这个字段，别让服务端替我们猜。
-        if (prepared.operation === 'editMasked' || prepared.operation === 'editWhole') {
+        // 溶图启用软框选（v1.25）：不走二值硬遮罩锁死选区外，让接触阴影与反光自然溢出到周边材质。
+        if (prepared.operation === 'editMasked' && mode === 'blend') job.softMask = true;
+        // 质量档用于编辑、溶图、抠图与拆层（放大走 UPSCALE 不吃思考等级；扩图走 FLUX）。
+        if (prepared.operation === 'editMasked' || prepared.operation === 'editWhole' || prepared.operation === 'cutout' || prepared.operation === 'decompose') {
           job.quality = input.quality === 'minimal' || input.quality === 'high' ? input.quality : 'medium';
         }
         if (prepared.operation === 'upscale') {

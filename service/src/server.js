@@ -196,6 +196,11 @@ function createServer({ jobManager, channelStore, channelTester, allowedOrigins 
         send(res, 200, await channelStore.save(await readJson(req)), origin);
         return;
       }
+      const deleteChannel = /^\/v1\/channel\/([^/]+)$/.exec(path);
+      if (req.method === 'DELETE' && deleteChannel && channelStore && typeof channelStore.removeChannel === 'function') {
+        send(res, 200, await channelStore.removeChannel(decodeURIComponent(deleteChannel[1])), origin);
+        return;
+      }
       // 只测不存：用户在设置页填完想先确认「这几项对不对」，不该逼他先保存。
       if (req.method === 'POST' && path === '/v1/channel/test' && channelStore && channelTester) {
         const draft = await channelStore.resolveDraft(await readJson(req));

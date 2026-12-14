@@ -30,6 +30,7 @@ function createClient(base = 'http://127.0.0.1:32145', fetchImpl = fetch, tokenS
     // 已经删掉了，别再往这两个路径上发请求。
     channel: async () => (await request('GET', '/v1/channel')).json(),
     saveChannel: async (payload) => (await request('PUT', '/v1/channel', payload)).json(),
+    deleteChannel: async (id) => (await request('DELETE', '/v1/channel/' + encodeURIComponent(id))).json(),
     // 只测不存：用面板里当前填的值敲一次渠道，确认地址、Key、模型名对得上。
     testChannel: async (payload) => (await request('POST', '/v1/channel/test', payload)).json(),
     setToken: (token) => {

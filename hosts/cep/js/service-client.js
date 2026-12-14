@@ -64,6 +64,7 @@
       // 已经删掉了，别再往这两个路径上发请求。
       channel: function () { return request('GET', '/v1/channel'); },
       saveChannel: function (payload) { return request('PUT', '/v1/channel', payload); },
+      deleteChannel: function (id) { return request('DELETE', '/v1/channel/' + encodeURIComponent(id)); },
       // 只测不存：用面板里当前填的值敲一次渠道，确认地址、Key、模型名对得上。
       testChannel: function (payload) { return request('POST', '/v1/channel/test', payload); },
       setToken: function (token) {

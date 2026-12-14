@@ -60,7 +60,11 @@ const MODEL_CAPS = {
 const DEFAULT_MODEL_CAPS = { mask: false, upscale: false, transparent: false, thinking: false, seed: true };
 
 function capsFor(model) {
-  return MODEL_CAPS[String(model || '').trim()] || DEFAULT_MODEL_CAPS;
+  const id = String(model || '').trim();
+  if (MODEL_CAPS[id]) return MODEL_CAPS[id];
+  // 兼容第三方中转站别名（如 google/gemini-nano-banana-3、gemini-nano-banana-3-vip、nb3）
+  if (/nano-banana-3|\bnb3\b/i.test(id)) return MODEL_CAPS['gemini-nano-banana-3'];
+  return DEFAULT_MODEL_CAPS;
 }
 
 // 重新生成一张图可能比「改一处」慢得多，4K 档尤其。默认给到 3 分钟，
@@ -169,7 +173,11 @@ function isForeignKey(apiKey) {
 // data[] 格式，带项目与区域的完整路径也只是换了个调用位置，列模型同样不可靠。
 // 所以这里统一按「是 Vertex 就不碰 /models」处理，判定条件取地址即可。
 function isVertexChannel(channel) {
-  return Boolean(channel) && isVertexBaseUrl(channel.baseUrl);
+  if (!channel) return false;
+  const proto = String(channel.protocol || '').trim().toLowerCase();
+  if (proto === 'native' || proto === 'vertex') return true;
+  if (proto === 'openai' || proto === 'chat') return false;
+  return isVertexBaseUrl(channel.baseUrl);
 }
 
 // Express Mode 的判定单独留一个：面板文案、以及以后要区分「有没有项目路径」
@@ -188,15 +196,20 @@ function isVertexExpress(channel) {
 //   https://aiplatform.googleapis.com/v1/projects/p/locations/l
 //   https://aiplatform.googleapis.com/v1/publishers/google/models/x:generateContent  ← 整条粘进来
 // 前两种补 /v1，第三种原样保留（它自己已经带版本与范围），第四种先把模型段剥掉。
-function vertexRoot(baseUrl) {
+function vertexRoot(baseUrl, { protocol } = {}) {
   const url = parseUrl(baseUrl);
   if (!url) throw problem('INVALID_ENDPOINT', '接口地址无效，需要形如 https://generativelanguage.googleapis.com/v1beta 或 https://aiplatform.googleapis.com/v1 的地址。');
   if (!/^https?:$/.test(url.protocol)) throw problem('INVALID_ENDPOINT', '接口地址必须是 http 或 https。');
   let path = url.pathname.replace(/\/+$/, '');
-  // 用户如果把完整 endpoint 粘进来，剥掉 /publishers/google/models/{model}:xxx 这一截。
+  // 用户如果把完整 endpoint 粘进来，剥掉 /publishers/google/models/{model}:xxx 或 /models/{model}:xxx
   path = path.replace(/\/publishers\/google\/models\/[^/]+(?::[A-Za-z]+)?$/i, '');
-  // native 的版本段是 v1beta，Vertex 是 v1；补错版本会 404，不是 401，很难一眼看出。
-  const fallbackVersion = GEMINI_NATIVE_HOST.test(url.hostname) ? '/v1beta' : '/v1';
+  path = path.replace(/\/models\/[^/]+(?::[A-Za-z]+)?$/i, '');
+  const isNative = protocol === 'native' || GEMINI_NATIVE_HOST.test(url.hostname);
+  // 第三方中转站如果用户填了 https://xxx/v1 但显式选了原生 v1beta，自动替换成 /v1beta
+  if (protocol === 'native' && !GEMINI_NATIVE_HOST.test(url.hostname) && /\/v1$/i.test(path)) {
+    path = path.replace(/\/v1$/i, '/v1beta');
+  }
+  const fallbackVersion = isNative ? '/v1beta' : '/v1';
   if (!/\/projects\/[^/]+\/locations\/[^/]+/i.test(path) && !/\/v\d+[a-z0-9]*$/i.test(path)) {
     path += fallbackVersion;
   }
@@ -204,14 +217,14 @@ function vertexRoot(baseUrl) {
 }
 
 // 完整调用地址。stream=true 时给 SSE 版本，面板现在不用，但留着免得以后又拼一遍。
-function vertexGenerateUrl(baseUrl, model, { stream = false } = {}) {
+function vertexGenerateUrl(baseUrl, model, { stream = false, protocol } = {}) {
   const id = String(model || '').trim();
   if (!id) throw problem('INVALID_CHANNEL', '请先选择模型。');
-  const root = vertexRoot(baseUrl);
+  const root = vertexRoot(baseUrl, { protocol });
   const suffix = stream ? ':streamGenerateContent?alt=sse' : ':generateContent';
-  // native 没有 publishers 这一层；拼错了 Google 会回 404 而不是 401，
-  // 用户会以为是模型名或版本号写错。
-  const path = isGeminiNativeBaseUrl(baseUrl) ? '/models/' : '/publishers/google/models/';
+  // native（官方或第三方原生中转）没有 publishers 这一层
+  const useNativePath = protocol === 'native' || isGeminiNativeBaseUrl(baseUrl);
+  const path = useNativePath ? '/models/' : '/publishers/google/models/';
   return root + path + encodeURIComponent(id) + suffix;
 }
 
@@ -324,40 +337,33 @@ function createVertexProvider({
   baseUrl,
   apiKey,
   model,
+  protocol,
   imageSize,
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS
 } = {}) {
-  if (!isVertexBaseUrl(baseUrl)) {
-    throw problem('INVALID_ENDPOINT', '这个地址不是 Google 的直连接口：需要 https://generativelanguage.googleapis.com/v1beta 或 https://aiplatform.googleapis.com/v1。');
+  const explicitNative = String(protocol || '').trim().toLowerCase() === 'native';
+  const isGoogleHost = isVertexBaseUrl(baseUrl);
+  if (!isGoogleHost && !explicitNative) {
+    throw problem('INVALID_ENDPOINT', '这个地址不是 Google 的直连接口：需要 https://generativelanguage.googleapis.com/v1beta 或 https://aiplatform.googleapis.com/v1；如使用第三方中转站，请在渠道设置中选择「原生 v1beta」协议。');
   }
   if (!apiKey) throw problem('CHANNEL_NOT_CONFIGURED', '还没填 API Key。');
-  // 先拦「地址是 Google、Key 是别家的」：否则要等一次网络往返，再把 Google 的
-  // 英文 401 转述给用户，而真正该做的是改 Key 或改地址。放在发请求前，省时间也省心。
-  if (isForeignKey(apiKey)) {
+  // 只有直连 Google 域名时才拦截非 Google 格式的 Key；第三方原生中转站允许 sk- 等任意格式 Key。
+  if (isGoogleHost && isForeignKey(apiKey)) {
     throw problem('VERTEX_KEY_FORMAT',
       '服务地址是 Google 的直连接口，但 Key 看起来不是 Google 的（AI Studio 生成的 Key 以 AQ. 或 AIza 开头，'
       + '中转站的 Key 通常是 sk- 开头）。请到 AI Studio 的 API keys 页面生成 Key 后重填；'
-      + '如果你实际用的是中转站，请把服务地址改成该中转站地址（以 /v1 结尾）。');
+      + '如果你实际用的是中转站，请把服务地址改成该中转站地址。');
   }
 
-  // 默认模型按端点选：NB3 只在 generativelanguage 上有，Vertex 侧的老用户
-  // 不能因为清单更新就被换成一个他们没有权限的模型。
-  const native = isGeminiNativeBaseUrl(baseUrl);
+  const native = explicitNative || isGeminiNativeBaseUrl(baseUrl);
   const catalog = native ? GEMINI_NATIVE_MODELS : VERTEX_MODELS;
   model = String(model || catalog[0]).trim();
   const caps = capsFor(model);
 
-  const root = vertexRoot(baseUrl);
-  // 报错时用真实域名：native 与 Vertex 的地址填法不同，笼统说「连不上」会让人改错项。
+  const root = vertexRoot(baseUrl, { protocol: native ? 'native' : protocol });
   const hostName = (() => { try { return new URL(root).hostname; } catch { return 'Google 的接口'; } })();
-  // 结果按 taskId 暂存：generateContent 是同步接口，提交那一刻图就已经回来了，
-  // 没必要为了「提交—轮询—下载」的老流程再等一轮。
   const pending = createTtlMap();
 
-  // 质量档 → thinkingConfig。**只有能力表说支持的模型才发**：
-  // 旧模型收到 thinkingLevel 会直接 INVALID_ARGUMENT（真机：LOW 这种拼错的值都报
-  // "Thinking level LOW is not supported for this model"），别让它毁掉一次付费请求。
-  // 取值必须是 MINIMAL / MEDIUM / HIGH——LOW / HIGH 的大小写写法在 NB3 上被拒过。
   const THINKING_LEVELS = { minimal: 'MINIMAL', medium: 'MEDIUM', high: 'HIGH' };
   function thinkingOf(quality) {
     if (!caps.thinking) return null;
@@ -366,24 +372,23 @@ function createVertexProvider({
   }
 
   async function call(modelId, body, timeoutMs = requestTimeoutMs) {
-    const url = vertexGenerateUrl(root, modelId);
+    const url = vertexGenerateUrl(root, modelId, { protocol: native ? 'native' : protocol });
+    // 官方 Google 直连只认 x-goog-api-key（带 Bearer 会 401）；
+    // 第三方原生中转站（如 NewAPI / OneAPI）有的认 x-goog-api-key、有的认 Bearer，双头并行最稳。
+    const authHeaders = isGoogleHost
+      ? { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }
+      : { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey, Authorization: 'Bearer ' + apiKey };
     let response;
-    // 定时器要在循环外持有：它必须活到**响应体读完**。
-    // 拿到响应头就 clearTimeout 的写法，在代理转发 body 卡住时会无限挂起
-    // （实测 HTTPS_PROXY 下：头 200 到了，body 永远不来）。
     let timer = null;
     let timedOut = false;
     for (let attempt = 0; ; attempt++) {
-      // 自己控制 abort：只有我们能确定「是这个定时器掐的」才算等待超时，
-      // 代理握手被掐（同样是 AbortError）要归到 connect，不能混为一谈。
       const controller = new AbortController();
       timedOut = false;
       timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
       try {
         response = await fetchImpl(url, {
           method: 'POST',
-          // 只用 x-goog-api-key：原生 :generateContent 收到 Bearer 会直接 401。
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+          headers: authHeaders,
           body: JSON.stringify(body),
           signal: controller.signal
         });
@@ -844,7 +849,7 @@ function createVertexProvider({
     const canvas = { width: info.width, height: info.height };
     const prompt = String(job.prompt || '').trim() || DEFAULT_CUTOUT_PROMPT;
     const view = { left: 0, top: 0, right: canvas.width, bottom: canvas.height };
-    const rendered = await renderRegion(pngBytes, view, view, prompt, undefined, { background: 'TRANSPARENT' });
+    const rendered = await renderRegion(pngBytes, view, view, prompt, job.quality, { background: 'TRANSPARENT' });
 
     const taskId = 'vertex-' + randomUUID();
     pending.set(taskId, { source: rendered.bytes, composite: null });
@@ -882,7 +887,7 @@ function createVertexProvider({
     for (let index = 0; index < total; index++) {
       const prompt = decomposePrompt(index, total, job.prompt);
       try {
-        const rendered = await renderRegion(pngBytes, view, view, prompt, undefined, { background: 'TRANSPARENT' }, DECOMPOSE_TIMEOUT_MS);
+        const rendered = await renderRegion(pngBytes, view, view, prompt, job.quality, { background: 'TRANSPARENT' }, DECOMPOSE_TIMEOUT_MS);
         sources.push(rendered.bytes);
         tier = imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height);
         process.stderr.write('[vertex] 拆层 ' + (index + 1) + '/' + total
@@ -974,16 +979,16 @@ function createVertexProvider({
     // 为什么不整张送：模型会顺手把整幅重画一遍，选区边缘于是对不上（照片里
     // 「键盘按键变大」就是这么来的）。取景之后模型只在原生尺度上动那一块。
     const selection = info.selectionKind === 'inside' ? info.selectionBounds : null;
-    // 有遮罩就走遮罩直通：全黑的遮罩会在二值化那一步报 MASK_EMPTY（「选区里没有可编辑
-    // 像素」），而不是悄悄退回整张重绘——用户框空了却拿到一张重画的图，是最难解释的那种。
-    // 唯一例外是「只框了透明边缘」：那本来就不是编辑意图，交给下面的兜底重绘。
-    if (job.operation === 'editMasked' && caps.mask && maskBytes && info.selectionKind !== 'transparentBorder') {
+    // 溶图软框选（softMask=true）：不走硬二值遮罩锁死选区外，而是把选区外扩 30% 上下文交给模型
+    // 自然生成接触阴影与环境反光，避免 NB3 二值 mask 把阴影一刀切在选区边缘。
+    const useHardMask = caps.mask && !job.softMask;
+    if (job.operation === 'editMasked' && useHardMask && maskBytes && info.selectionKind !== 'transparentBorder') {
       const maskPrompt = String(job.prompt || '').trim() || DEFAULT_EDIT_PROMPT;
       return submitMaskedEdit(pngBytes, maskBytes, info, canvas, maskPrompt, job.quality);
     }
     if (job.operation === 'editMasked' && selection) {
       const prompt = String(job.prompt || '').trim() || DEFAULT_EDIT_PROMPT;
-      if (caps.mask) return submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, job.quality);
+      if (useHardMask) return submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, job.quality);
       // 没有遮罩能力的老模型只能靠选区矩形：同样是「框满整张 = 整图重绘」，一样要拦。
       rejectWholeCanvas(((selection.right - selection.left) * (selection.bottom - selection.top))
         / (canvas.width * canvas.height));

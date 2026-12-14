@@ -297,8 +297,8 @@
     for (var i = 0; i < buttons.length; i++) buttons[i].classList.toggle('active', buttons[i].getAttribute('data-mode') === mode);
     $('expand-directions').classList.toggle('hidden', mode !== 'expand');
     $('whole-row').classList.toggle('hidden', mode !== 'edit');
-    // 质量档只有编辑与溶图有：放大走 UPSCALE（忽略思考等级），扩图走 FLUX。
-    $('quality-row').classList.toggle('hidden', mode !== 'edit' && mode !== 'blend');
+    // 质量档用于编辑、溶图、抠图与分层（放大走 UPSCALE，扩图走 FLUX）。
+    $('quality-row').classList.toggle('hidden', mode !== 'edit' && mode !== 'blend' && mode !== 'cutout' && mode !== 'decompose');
     $('upscale-row').classList.toggle('hidden', mode !== 'upscale');
     $('upscale-note').classList.toggle('hidden', mode !== 'upscale');
     paintUpscaleRows(mode);
@@ -530,6 +530,7 @@
       $('document').textContent = text;
       $('document').title = text + ' · RGB 8 位' + (ctx.build ? ' · 脚本 ' + ctx.build : '');
       updateRunButton();
+      paintProvider();
     }, function (error) { $('document').textContent = error.message; });
   }
   // 面板加载后用户仍在 Photoshop 里改画布、拉选区，信息栏必须跟上，否则会一直显示旧状态。
@@ -564,20 +565,29 @@
   // 「连接码不对」和「服务没起来」要分开：前者只能重填，后者面板能自己救。
   var providerNeedsManualToken = false;
 
-  // 一行拆两段：label 是固定类别，detail 是变化的那半截（模型名 / 下一步动作）。
-  // detail 由 CSS 画成胶囊并用 tone 上色，所以状态色只出现在这里。
   function setProviderLine(label, detail, tone) {
-    var button = $('provider');
-    $('provider-label').textContent = label;
-    $('provider-chip').textContent = detail || '';
-    button.className = 'provider' + (tone ? ' ' + tone : '');
-    button.title = (detail ? label + ' · ' + detail : label) + '　点击查看或修改';
+    StudioChannelView.renderRouteSwitcher($('route-switcher'), null, controller.state().mode, lastCtx, {
+      errorLabel: label,
+      errorTag: detail || '点此查看',
+      errorTone: tone || 'error',
+      onOpenSettings: openSettings,
+      onErrorClick: function () {
+        if (!serviceReady && !providerNeedsManualToken && launcher.canLaunch()) { startServiceFromPanel(); return; }
+        openSettings();
+      }
+    });
   }
-  function openSettings() { $('settings').classList.remove('hidden'); channelView.load(); }
+  function openSettings() {
+    if ($('main-view')) $('main-view').classList.add('hidden');
+    $('settings').classList.remove('hidden');
+    channelView.load();
+  }
+  function closeSettings() {
+    $('settings').classList.add('hidden');
+    if ($('main-view')) $('main-view').classList.remove('hidden');
+    refreshProvider();
+  }
 
-  // 服务把连接码写在 %LOCALAPPDATA%\Studio AI Image\client-token（权限 0600）。
-  // 读它和用户手工抄一遍是同一个授权边界——都是「能读当前用户 profile 的进程」，
-  // 所以自动化不降低安全性，只是去掉了一步复制粘贴。
   function adoptToken() {
     var token = launcher.readToken();
     if (token) { try { service.setToken(token); } catch (e) {} }
@@ -585,7 +595,6 @@
   }
   function ensureService() {
     if (serviceReady) return Promise.resolve();
-    // 连点两次生成会同时触发两个 ensure，复用同一个 Promise，否则会拉起两个服务进程。
     if (ensurePromise) return ensurePromise;
     ensurePromise = launcher.ensure().then(function (result) {
       ensurePromise = null;
@@ -609,13 +618,23 @@
     });
   }
 
+  function selectActiveRoute(channelId, model) {
+    service.saveChannel({ activeChannelId: channelId, activeModel: model }).then(function (view) {
+      lastChannelView = view;
+      paintProvider();
+      paintUpscaleRows(controller.state().mode);
+    }, showError);
+  }
+
   function paintProvider() {
     if (!lastChannelView) return;
-    var info = StudioChannelView.providerSummary(lastChannelView, controller.state().mode);
-    setProviderLine(info.label, info.detail, info.tone);
-    $('provider').title = info.text + '　点击查看或修改';
-    // 渠道换了模型（NB3 ⇄ 3-pro-image），放大提示条的说法就得跟着换。
-    paintUpscaleNote();
+    var mode = controller.state().mode;
+    StudioChannelView.renderRouteSwitcher($('route-switcher'), lastChannelView, mode, lastCtx, {
+      onSelect: selectActiveRoute,
+      onOpenSettings: openSettings
+    });
+    paintUpscaleRows(mode);
+    var info = StudioChannelView.providerSummary(lastChannelView, mode);
     $('settings-status').textContent = info.tone === 'ok' ? '本地服务已连接。' : '已连接本地服务，但图像渠道还没配全。';
   }
 
@@ -628,20 +647,19 @@
       paintProvider();
     }, function (error) {
       serviceReady = false;
+      lastChannelView = null;
       var message = (error && error.message) || '';
       providerNeedsManualToken = /连接码无效/.test(message);
       if (providerNeedsManualToken) {
         setProviderLine('连接码无效', '点此重新填写', 'error');
       } else if (launcher.canLaunch()) {
-        // 用 warn 而不是 error：这一档点一下就能自愈，红点会让人以为坏了。
         setProviderLine('本地服务未启动', '点此启动', 'warn');
       } else {
         setProviderLine('本地服务未启动', '点此查看', 'error');
       }
-      $('provider').title = message || '无法连接本地服务';
       $('settings-status').textContent = providerNeedsManualToken
         ? '连接码无效，请在下方重新填写。'
-        : (launcher.canLaunch() ? '本地服务未启动，点上方「启动本地服务」。' : '请手动启动本地服务，并在下方填写连接码。');
+        : (launcher.canLaunch() ? '本地服务未启动，点上方「启动服务」。' : '请手动启动本地服务，并在下方填写连接码。');
     });
   }
 
@@ -752,21 +770,17 @@
   window.addEventListener('focus', function () { liveRefresh(); refreshProvider(); scheduleRefresh(); });
   document.addEventListener('visibilitychange', function () { if (!document.hidden) liveRefresh(); });
   scheduleRefresh();
-  // 渠道切换放在面板里：用户换中转站/换模型不用再改 openai.env、不用重开终端。
-  var channelView = StudioChannelView.createChannelView({ $: $, service: service });
+  var channelView = StudioChannelView.createChannelView({
+    $: $,
+    service: service,
+    onChanged: function (view) { lastChannelView = view; paintProvider(); }
+  });
   channelView.bind();
   $('settings-toggle').addEventListener('click', function () {
-    var hidden = $('settings').classList.toggle('hidden');
-    // 每次打开设置页都重新拉一次：渠道可能在别处（另一台面板、改过配置文件）已经变了。
-    if (!hidden) channelView.load();
+    if ($('settings').classList.contains('hidden')) openSettings();
+    else closeSettings();
   });
-  $('settings-close').addEventListener('click', function () { $('settings').classList.add('hidden'); refreshProvider(); });
-  // 整条可点：状态是「未连接」「未填 Key」时，用户的第一反应就是去改，别让他找齿轮。
-  $('provider').addEventListener('click', function () {
-    // 服务没起来、面板又能自己拉 → 就地启动；其余情况（码不对 / 只是想改渠道）进设置页。
-    if (!serviceReady && !providerNeedsManualToken && launcher.canLaunch()) { startServiceFromPanel(); return; }
-    openSettings();
-  });
+  $('settings-close').addEventListener('click', closeSettings);
   $('start-service').addEventListener('click', function () { startServiceFromPanel(); });
   $('save-token').addEventListener('click', function () {
     try {

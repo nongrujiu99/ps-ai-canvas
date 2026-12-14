@@ -139,6 +139,7 @@
       if ($('viewer-photo')) $('viewer-photo').src = state.after;
       // 必须先让覆盖层可见再量宽度：display:none 的元素 clientWidth 是 0，
       // 顺序反过来会让结果图退回 100%，两张图宽度不一致，叠放直接错位。
+      show('main-view', false);
       show('viewer', true);
       state.open = true;
       setPosition(50);
@@ -151,6 +152,7 @@
       state.open = false;
       preSpacePos = null;
       show('viewer', false);
+      show('main-view', true);
       clearImages();
     }
 

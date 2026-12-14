@@ -38,6 +38,7 @@
   <div class="dk-wrap">
   <main class="panel">
 
+    <div id="main-view">
     <!-- 页头：标记 + 标题 + 文档状态。文档尺寸是上下文，退成副标，不再单独占一行。 -->
     <header class="top">
       <div class="brand">
@@ -52,12 +53,6 @@
       </button>
     </header>
 
-    <button id="provider" class="provider" type="button" title="点击查看或修改图像渠道">
-      <span id="provider-label" class="provider-label">本地服务</span>
-      <span id="provider-chip" class="provider-chip">正在检查…</span>
-      <span class="provider-go" aria-hidden="true">›</span>
-    </button>
-
     <nav class="modes" aria-label="操作模式">
       <button class="mode active" data-mode="edit">编辑</button>
       <button class="mode" data-mode="blend">溶图</button>
@@ -66,6 +61,8 @@
       <button class="mode" data-mode="cutout">抠图</button>
       <button class="mode" data-mode="decompose">分层</button>
     </nav>
+
+    <div id="route-switcher" class="route-switcher" aria-label="切换渠道与模型"></div>
 
     <section class="work">
       <!-- 放大模式把描述区整块隐藏（v1.23）：UPSCALE 拒绝任何文本。 -->
@@ -134,6 +131,7 @@
     <div id="apply-all" class="apply-all hidden">
       <button id="apply-all-btn" type="button">应用全部 4 层</button>
     </div>
+    </div>
 
     <!-- 结果预览：点候选图（或右上角放大键）进入。两层图叠放 + 一条竖线滑块，
          左边原图、右边生成后；纯生成没有底稿时退化成单图大图。覆盖层的定位方式
@@ -173,20 +171,31 @@
       <div class="group">
         <div class="group-head">
           <h3>图像渠道</h3>
-          <span id="protocol-chip" class="provider-chip hidden">Gemini API</span>
+          <span id="protocol-chip" class="provider-chip hidden">原生 v1beta</span>
           <span id="channel-lock" class="lock hidden">由配置文件锁定</span>
         </div>
-        <!-- v1.23：没有「文生图渠道」路由下拉。生成已下线，四条路由全固定，这里只填两块凭据。 -->
-        <div class="segmented" data-count="2" role="group" aria-label="渠道凭据">
-          <button id="channel-openai-tab" class="seg active" data-channel="gemini">Gemini</button>
-          <button id="channel-bfl-tab" class="seg" data-channel="bfl">FLUX</button>
-        </div>
+        <div id="channel-grid" class="channel-grid" role="group" aria-label="全部图像渠道"></div>
         <div id="channel-openai" class="channel-body">
+          <div class="channel-edit-head">
+            <span id="editing-head-title" class="channel-edit-title">编辑渠道</span>
+            <button id="delete-channel-btn" class="mini danger hidden" type="button">删除此渠道</button>
+          </div>
+          <label for="channel-name">渠道简称 · 可留空<input id="channel-name" autocomplete="off" placeholder="如：Comfly 或 官方"></label>
+          <span class="field-label">接口协议</span>
+          <div id="proto-buttons" class="segmented" data-count="4" role="group" aria-label="接口协议">
+            <button class="seg active" data-proto="auto" type="button">自动</button>
+            <button class="seg" data-proto="native" type="button">原生 v1beta</button>
+            <button class="seg" data-proto="openai" type="button">Images /v1</button>
+            <button class="seg" data-proto="chat" type="button">Chat /v1</button>
+          </div>
           <label for="base-url">服务地址<input id="base-url" autocomplete="off" placeholder="https://generativelanguage.googleapis.com"></label>
-          <label for="openai-key">API Key<input id="openai-key" type="password" autocomplete="off" placeholder="输入后保存，不在面板回显"></label>
-          <label for="openai-model">Gemini 模型<select id="openai-model"></select></label>
-          <label id="openai-model-custom-wrap" class="hidden" for="openai-model-custom">自定义模型名<input id="openai-model-custom" autocomplete="off" placeholder="渠道文档里的模型 ID"></label>
-          <label for="channel-name">显示名称 · 可留空<input id="channel-name" autocomplete="off" placeholder="默认显示「Gemini」"></label>
+          <label for="openai-key">API Key<input id="openai-key" type="password" autocomplete="off" placeholder="输入后独立加密保存，不覆盖其他渠道"></label>
+          <span class="field-label">此渠道启用的模型（点击点亮）</span>
+          <div id="model-route-pills" class="model-pick-track"></div>
+          <div class="custom-add-row">
+            <input id="new-model-id" autocomplete="off" placeholder="自定义模型 ID（如第三方别名）">
+            <button id="add-model-btn" class="mini" type="button">＋ 添加</button>
+          </div>
         </div>
         <div id="channel-bfl" class="channel-body hidden">
           <label for="bfl-key">API Key<input id="bfl-key" type="password" autocomplete="off" placeholder="bfl_ 开头，输入后保存，不在面板回显"></label>

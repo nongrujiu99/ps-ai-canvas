@@ -138,20 +138,18 @@ function bareId(id) {
 // Express Mode 根本不给列表，模型清单只能内置，面板会把这层说清楚。
 async function probeVertex(draft, { fetchImpl, timeoutMs }) {
   const started = Date.now();
-  const native = isGeminiNativeBaseUrl(draft.baseUrl);
-  // 报错要把「连的是哪个域名」说出来：native 和 Vertex 的地址填法完全不同，
-  // 一句笼统的「连不上」会让人去改错的那一项。
+  const isGoogleHost = isGeminiNativeBaseUrl(draft.baseUrl) || /aiplatform\.googleapis\.com/i.test(String(draft.baseUrl || ''));
+  const native = draft.protocol === 'native' || isGeminiNativeBaseUrl(draft.baseUrl);
   const host = (() => { try { return new URL(draft.baseUrl).hostname; } catch { return 'Google 的接口'; } })();
-  // 地址是 Google 的直连、Key 是别家的：发过去必然是 401，而 Google 的英文原文
-  // 只会说「API keys are not supported」，看不出该改哪一项。先在这里说清楚。
-  if (isForeignKey(draft.apiKey)) {
+  if (isGoogleHost && isForeignKey(draft.apiKey)) {
     throw problem('CHANNEL_TEST_FAILED',
       '这个地址是 Google 的直连接口，但 Key 看起来不是 Google 的（AI Studio 的 Key 以 AQ. 或 AIza 开头，'
       + '中转站的 Key 通常是 sk- 开头）。请确认服务地址与 Key 来自同一家：换 Key，或把地址改成中转站地址。');
   }
+  const probeModel = (!isGoogleHost && draft.model) ? draft.model : VERTEX_PROBE_MODEL;
   let url;
   try {
-    url = vertexGenerateUrl(draft.baseUrl, VERTEX_PROBE_MODEL);
+    url = vertexGenerateUrl(draft.baseUrl, probeModel, { protocol: native ? 'native' : draft.protocol });
   } catch (error) {
     throw problem('CHANNEL_TEST_FAILED', error.message || '接口地址无效。');
   }
@@ -161,11 +159,13 @@ async function probeVertex(draft, { fetchImpl, timeoutMs }) {
   const controller = new AbortController();
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
   timer.unref();
+  const headers = isGoogleHost
+    ? { 'Content-Type': 'application/json', 'x-goog-api-key': draft.apiKey }
+    : { 'Content-Type': 'application/json', 'x-goog-api-key': draft.apiKey, Authorization: 'Bearer ' + draft.apiKey };
   try {
     response = await fetchImpl(url, {
       method: 'POST',
-      // 原生 :generateContent 只认 x-goog-api-key；带 Bearer 会被判 401 UNAUTHENTICATED。
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': draft.apiKey },
+      headers,
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
         generationConfig: { maxOutputTokens: 1 }
@@ -212,7 +212,7 @@ async function probeVertex(draft, { fetchImpl, timeoutMs }) {
     latencyMs,
     // 面板靠这个字段决定文案：这次是探针验证，不是列表命中。
     probe: 'vertex-generate-content',
-    probeModel: VERTEX_PROBE_MODEL
+    probeModel
   };
 }
 

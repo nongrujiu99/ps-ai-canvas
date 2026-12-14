@@ -183,18 +183,18 @@ test('常显参数行只放质量档与输出档位，且已下线的参数不�
   }
 });
 
-// 渠道行改成「类别 + 状态胶囊」两段。退回一整句话时状态色只能落在正文上，
-// 整行会跟着变色、和下面的模式框抢注意力——这条正是从一次界面收拾里定下来的。
-test('渠道行是「类别 + 状态胶囊」两段，不是一整句话', () => {
+// v1.25 结构守卫：主面板「先选模式 .modes → 再选渠道与模型 #route-switcher」，设置页用按钮网格 .channel-grid（无下拉框）。
+test('主面板模式栏在前、渠道模型分段轨 #route-switcher 紧跟其后，设置页使用按钮网格', () => {
   for (const host of ['cep', 'uxp']) {
     const html = fs.readFileSync(path.join(root, host, 'index.html'), 'utf8');
-    const row = html.match(/<button id="provider"[\s\S]*?<\/button>/);
-    assert.ok(row, host + ' 找不到渠道行 #provider');
-    assert.ok(row[0].includes('id="provider-label"'), host + ' 渠道行缺少 #provider-label');
-    assert.ok(row[0].includes('id="provider-chip"'), host + ' 渠道行缺少 #provider-chip');
-    assert.equal(/id="provider-text"/.test(row[0]), false, host + ' 还留着 #provider-text（一整句话的老结构）');
-    assert.equal(/class="dot"/.test(row[0]), false,
-      host + ' 渠道行还有独立指示灯：状态色只应出现在胶囊上，两处同时变色等于重复表达');
+    const modesIdx = html.indexOf('<nav class="modes"');
+    const switcherIdx = html.indexOf('id="route-switcher"');
+    assert.ok(modesIdx > 0, host + ' 找不到操作模式栏 .modes');
+    assert.ok(switcherIdx > modesIdx, host + ' 的 #route-switcher 必须位于模式栏 .modes 之后');
+    assert.equal(/<button id="provider"/.test(html), false, host + ' 不应保留已移除的顶部 #provider 信号行');
+    assert.ok(html.includes('id="channel-grid"'), host + ' 设置页缺少按钮化渠道网格 #channel-grid');
+    assert.ok(html.includes('id="model-route-pills"'), host + ' 设置页缺少模型点亮轨 #model-route-pills');
+    assert.equal(/id="openai-model"/.test(html), false, host + ' 不应残留旧版模型下拉框 #openai-model');
   }
 });
 

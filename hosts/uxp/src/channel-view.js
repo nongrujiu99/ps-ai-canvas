@@ -5,82 +5,96 @@
 }(this, function () {
   'use strict';
 
-  // 渠道设置视图：两条通道（Gemini / FLUX），按操作分配。
+  // 多渠道设置视图与主面板满宽分段轨渲染器（ES5 兼容 CEP Chromium 61）。
   //
-  // 之前这个能力只存在于 openai.env + 终端命令里，等于只有开发者能用。
-  // 这里只负责 DOM 渲染和事件，不碰业务逻辑——真正的校验、持久化、热切换都在服务端
-  // channel-store.js，面板保存后下一次生成就生效，不需要重启服务。
-  //
-  // 路由是**固定的**，面板里没有下拉：选区编辑与整图重绘走 Gemini，扩图走 FLUX，
-  // 放大走 Gemini。v1.23 起文生图（generate）整体下线，所以「唯一可切的那条路由」
-  // 也没了——路由表由服务端 FIXED_ROUTES 决定，面板只把当前结果显示在顶部渠道行。
-  //
-  // 必须是 ES5（var + function）：PS 2021 之前的 CEP 内嵌 Chromium 61。
+  // - 主面板（renderRouteSwitcher）：紧跟在 .modes 模式栏下方，100% 同宽对齐。
+  //   常规扩图（≤3MP）自动切为 FLUX 读数条；大图扩图（>3MP）与其余模式显示渠道/模型分段轨。
+  //   每渠道 1 个模型时单轨直显；某渠道有 ≥2 个模型时自动聚合为「上轨选渠道 + 下轨选模型」。
+  // - 设置页（createChannelView）：彻底取消下拉框，使用 .channel-grid 按钮网格 + 4 协议分段
+  //   + .model-pick-track 模型点亮轨 + 自定义模型 ID + 删除渠道。
 
-  var CONTROLS = ['base-url', 'openai-key', 'openai-model', 'openai-model-custom', 'channel-name', 'bfl-key', 'bfl-base-url', 'bfl-name', 'save-channel'];
-
-  // 「显示名称」的默认称呼。这个字面量只在这里写一次——设置页那段切换按钮、
-  // 底部状态行、顶部渠道行三处都读它。以前分散在三处，改一处就出现「设置页叫
-  // 第三方 API、顶部却叫 Gemini」这种自相矛盾的界面。
+  var CONTROLS = ['base-url', 'openai-key', 'channel-name', 'new-model-id', 'add-model-btn', 'delete-channel-btn', 'bfl-key', 'bfl-base-url', 'bfl-name', 'save-channel'];
   var DEFAULT_CHANNEL_NAME = 'Gemini';
   var DEFAULT_BFL_NAME = 'FLUX';
+  var LARGE_EXPAND_PIXELS = 3 * 1048576;
+
+  var PRESET_MODELS = [
+    { id: 'gemini-nano-banana-3', label: 'NB3' },
+    { id: 'gemini-3.1-flash-image', label: '3.1 Flash' },
+    { id: 'gemini-3-pro-image', label: '3 Pro' }
+  ];
+
+  var PROTOCOL_LABEL = {
+    auto: '自动识别',
+    native: '原生 v1beta',
+    vertex: 'Vertex AI',
+    openai: 'Images /v1',
+    chat: 'Chat /v1'
+  };
 
   function channelName(channel, fallback) {
     return String((channel && channel.name) || '').trim() || (fallback || DEFAULT_CHANNEL_NAME);
   }
 
-  // 只列**实测跑通过**的模型。没验证过的名字不上清单：列出来就等于承诺「选它一定行」，
-  // 而模型名拼错、渠道根本没有这个模型，都要等到上传完底稿才报错——用户白等一分钟，
-  // 还以为插件坏了。
-  //
-  // v1.23 起明显分为两份：Gemini API（generativelanguage，NB3 打头）与 Vertex AI
-  // （aiplatform 老用户，NB3 不在里面——那个账号不一定有权限）。
-  // 「尺寸模式」不再跟模型绑定：它属于文生图，随 generate 一起下线。
-  var MODELS = [
-    { id: 'gemini-nano-banana-3', label: 'Nano Banana 3（推荐）' },
-    { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image · NB2' },
-    { id: 'gemini-3-pro-image', label: 'Gemini 3 Pro Image · NB Pro' }
-  ];
-  // Vertex 用另一套模型名，而且 Express Mode 的 AQ. Key 不能调 /models
-  // （固定 401），拿不到列表——所以这份清单就是唯一来源，必须内置。
-  // 名字和上面那份不通用：把中转站的名字填进 Vertex 只会 404。
-  //
-  // 只列实测存在过的 ID。「Nano Banana」是产品昵称不是模型 ID：
-  // nano banana = gemini-2.5-flash-image、nano banana pro = gemini-3-pro-image、
-  // 新一代 = gemini-3.1-flash-image。而 gemini-nano-banana-2.1 / -2 / -pro 这几个
-  // 写法在 Vertex 上全是 404（NOT_FOUND Publisher model），列进下拉只会让人误选。
-  // 昵称写在 label 里，让人认得出是同一张图。
-  var VERTEX_MODELS = [
-    { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image · Nano Banana 2' },
-    { id: 'gemini-3-pro-image', label: 'Gemini 3 Pro Image · Nano Banana Pro' }
-  ];
-  // 留一个出口：换了渠道商、清单里没有对应模型时不至于卡死。
-  // 它不列任何「未验证」的名字，只是给一个手填位。
-  var CUSTOM = '__custom__';
+  function shortModelName(id) {
+    var s = String(id || '').trim();
+    if (!s) return '未选模型';
+    if (/nano-banana-3|\bnb3\b/i.test(s)) return 'NB3';
+    if (/3\.1-flash/i.test(s)) return '3.1 Flash';
+    if (/3-pro/i.test(s)) return '3 Pro';
+    if (/2\.5-flash/i.test(s)) return '2.5 Flash';
+    var tail = s.indexOf('/') >= 0 ? s.slice(s.lastIndexOf('/') + 1) : s;
+    return tail.length > 16 ? tail.slice(0, 15) + '…' : tail;
+  }
 
-  // 协议徽章：只显示当前生效的接入方式，不可点。三句话对应三条真实路径——
-  //   native → generativelanguage 的 /v1beta/models/{id}
-  //   vertex → aiplatform 的 /v1/publishers/google/models/{id}
-  //   openai → 中转站的 OpenAI 兼容 /images/edits
-  // 混用会 404/401，所以这个字必须来自服务端 describe().protocol，不在面板里猜。
-  var PROTOCOL_LABEL = { native: 'Gemini API', vertex: 'Vertex AI', openai: '兼容中转' };
+  function protocolForUrl(url) {
+    var text = String(url || '');
+    if (/generativelanguage\.googleapis\.com/i.test(text)) return 'native';
+    if (/aiplatform\.googleapis\.com|publishers\/google\/models/i.test(text)) return 'vertex';
+    return 'openai';
+  }
+
+  function effectiveProtocol(baseUrl, explicit) {
+    var p = String(explicit || 'auto').trim().toLowerCase();
+    if (p && p !== 'auto') return p;
+    return protocolForUrl(baseUrl);
+  }
+
+  function normalizedChannels(view) {
+    if (!view) return [];
+    if (Array.isArray(view.channels)) return view.channels;
+    var g = view.gemini || {};
+    if (g.baseUrl || g.model || g.hasKey) {
+      return [{
+        id: g.channelId || 'default',
+        name: channelName(g),
+        baseUrl: g.baseUrl || '',
+        protocol: g.explicitProtocol || 'auto',
+        effectiveProtocol: g.protocol || protocolForUrl(g.baseUrl),
+        models: g.model ? [g.model] : [],
+        hasKey: Boolean(g.hasKey)
+      }];
+    }
+    return [];
+  }
+
+  function escapeHtml(str) {
+    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
 
   function createChannelView(options) {
     var $ = options.$;
     var service = options.service;
-    var state = { kind: 'gemini', locked: false, protocol: 'native', picked: false };
-
-    // 地址决定走哪套协议（也就决定模型清单）。面板不引服务端代码，这里只认域名：
-    //   generativelanguage → native（/v1beta/models/{id}）
-    //   aiplatform 或路径里有 publishers/google/models → vertex
-    //   其余 → openai 兼容中转
-    // 服务端 describe() 会回一个 protocol，这里只在「用户正在改地址」时做本地预判。
-    function protocolFor(url) {
-      var text = String(url || '');
-      if (/generativelanguage\.googleapis\.com/i.test(text)) return 'native';
-      if (/aiplatform\.googleapis\.com|publishers\/google\/models/i.test(text)) return 'vertex';
-      return 'openai';
-    }
+    var onChanged = typeof options.onChanged === 'function' ? options.onChanged : function () {};
+    var state = {
+      kind: 'gemini',          // 'gemini' | 'bfl'
+      editingId: '',           // '' = 新增渠道草稿；否则为已有渠道 id
+      locked: false,
+      protocol: 'auto',
+      draftModels: [],
+      customModels: [],
+      lastView: null
+    };
 
     function setStatus(text, tone) {
       var node = $('channel-status');
@@ -96,183 +110,246 @@
       node.className = tone ? 'status ' + tone : 'status';
     }
 
-    function modelEntry(id, list) {
-      var pool = list || MODELS.concat(VERTEX_MODELS);
-      for (var i = 0; i < pool.length; i++) if (pool[i].id === id) return pool[i];
-      return null;
-    }
-
-    function setCustomVisible(show) {
-      var wrap = $('openai-model-custom-wrap');
-      if (wrap) wrap.className = show ? '' : 'hidden';
-    }
-
-    // 下拉每次都整块重建：渠道只有一个，选项只有几条，没必要做「增量更新」那套。
-    // selected 为空（还没配过）时默认选第一项，别让人面对一个空下拉发呆。
-    function renderModels(selected, protocol) {
-      var select = $('openai-model');
-      if (!select) return;
-      var list = protocol === 'vertex' ? VERTEX_MODELS : MODELS;
-      var html = '';
-      for (var i = 0; i < list.length; i++) {
-        html += '<option value="' + list[i].id + '">' + list[i].label + '</option>';
-      }
-      html += '<option value="' + CUSTOM + '">自定义模型名…</option>';
-      select.innerHTML = html;
-      var known = modelEntry(selected, list);
-      // 已保存的名字不在这份清单里（换过协议、或渠道上了新模型）时落到自定义框，
-      // 而不是悄悄改成清单第一项——那会让保存动作替用户改掉模型。
-      select.value = known ? selected : (selected ? CUSTOM : list[0].id);
-      setCustomVisible(select.value === CUSTOM);
-      $('openai-model-custom').value = known || !selected ? '' : String(selected);
-    }
-
-    // 协议徽章。空字符串 = 不知道（还没配过），这时干脆不显示，
-    // 不要用一个猜出来的字去承诺走哪条端点。
-    function paintProtocol(protocol) {
+    function paintProtocolChip() {
       var chip = $('protocol-chip');
       if (!chip) return;
-      var text = PROTOCOL_LABEL[protocol] || '';
+      if (state.kind === 'bfl') {
+        chip.textContent = 'FLUX 扩图';
+        chip.className = 'provider-chip';
+        chip.title = 'Black Forest Labs 扩图专用接口';
+        return;
+      }
+      var eff = effectiveProtocol($('base-url') ? $('base-url').value : '', state.protocol);
+      var text = PROTOCOL_LABEL[eff] || PROTOCOL_LABEL[state.protocol] || '';
       chip.textContent = text;
       chip.className = 'provider-chip' + (text ? '' : ' hidden');
-      chip.title = text ? '当前接入方式：' + text + '（按服务地址自动判断，不可选）' : '';
+      chip.title = text ? '当前生效协议：' + text : '';
     }
 
-    function onModelChange() {
-      var id = $('openai-model').value;
-      state.picked = true;
-      setCustomVisible(id === CUSTOM);
-      // 自定义模型名照旧允许保存，只是不再自动配对尺寸模式（那一项已经删了）。
-      setStatus(id === CUSTOM
-        ? '自定义模型名：请按渠道文档填写，保存后生效。'
-        : '已选择「' + id + '」，保存后生效。', id === CUSTOM ? 'warn' : 'ok');
+    function paintProtoButtons() {
+      var wrap = $('proto-buttons');
+      if (!wrap || !wrap.querySelectorAll) return;
+      var btns = wrap.querySelectorAll('.seg');
+      for (var i = 0; i < btns.length; i++) {
+        var p = btns[i].getAttribute('data-proto');
+        btns[i].className = 'seg' + (p === state.protocol ? ' active' : '');
+        btns[i].disabled = state.locked;
+      }
+      paintProtocolChip();
     }
 
-    // 地址决定「用哪份模型清单」。改地址时如果协议变了，立刻换清单——
-    // 否则用户把地址改成 Vertex 之后，下拉里还是一堆必然 404 的中转站名字。
-    function onBaseUrlChange() {
-      var protocol = protocolFor($('base-url').value);
-      paintProtocol(protocol);
-      if (protocol === state.protocol) return;
-      var picked = $('openai-model').value;
-      // 用户自己选过的模型要留住（哪怕它在两边清单里都有）；只是「默认值」的话
-      // 就跟着新协议走，否则切到 Vertex 会停留在中转站的推荐项上，看着像没切换成功。
-      var keep = state.picked ? (picked === CUSTOM ? $('openai-model-custom').value.trim() : picked) : '';
-      state.protocol = protocol;
-      renderModels(keep, protocol);
-      setStatus(protocol === 'vertex'
-        ? '检测到 Vertex AI 地址：模型清单已换成 Vertex 的内置预设。Express Mode 不支持列模型，名字要按清单选。'
-        : protocol === 'native'
-          ? '检测到 Gemini API 地址：模型清单已换成官方预设（Nano Banana 3 在最前）。'
-          : '检测到第三方兼容地址：模型清单已换回通用预设。', 'ok');
+    function allModelCandidates() {
+      var list = PRESET_MODELS.slice();
+      var seen = {};
+      var i;
+      for (i = 0; i < list.length; i++) seen[list[i].id] = true;
+      var extra = state.customModels.concat(state.draftModels);
+      for (i = 0; i < extra.length; i++) {
+        var id = String(extra[i] || '').trim();
+        if (id && !seen[id]) {
+          seen[id] = true;
+          list.push({ id: id, label: shortModelName(id) });
+        }
+      }
+      return list;
     }
 
-    function selectTab(kind) {
-      state.kind = kind === 'bfl' ? 'bfl' : 'gemini';
-      $('channel-openai-tab').className = 'seg' + (state.kind === 'gemini' ? ' active' : '');
-      if ($('channel-bfl-tab')) $('channel-bfl-tab').className = 'seg' + (state.kind === 'bfl' ? ' active' : '');
-      $('channel-openai').className = 'channel-body' + (state.kind === 'gemini' ? '' : ' hidden');
-      if ($('channel-bfl')) $('channel-bfl').className = 'channel-body' + (state.kind === 'bfl' ? '' : ' hidden');
+    function paintModelPills() {
+      var box = $('model-route-pills');
+      if (!box) return;
+      var list = allModelCandidates();
+      var html = '';
+      for (var i = 0; i < list.length; i++) {
+        var m = list[i];
+        var on = state.draftModels.indexOf(m.id) >= 0;
+        html += '<button type="button" class="model-pick-btn' + (on ? ' bound' : '') + '" data-model-id="' + escapeHtml(m.id) + '" title="' + escapeHtml(m.id) + '"' + (state.locked ? ' disabled' : '') + '>' + escapeHtml(m.label) + '</button>';
+      }
+      box.innerHTML = html;
+      if (box.querySelectorAll) {
+        var btns = box.querySelectorAll('.model-pick-btn');
+        for (var j = 0; j < btns.length; j++) {
+          btns[j].onclick = (function (mid) {
+            return function () {
+              if (state.locked) return;
+              var idx = state.draftModels.indexOf(mid);
+              if (idx >= 0) state.draftModels.splice(idx, 1);
+              else state.draftModels.push(mid);
+              paintModelPills();
+            };
+          }(btns[j].getAttribute('data-model-id')));
+        }
+      }
+    }
+
+    function paintChannelGrid(view) {
+      var grid = $('channel-grid');
+      if (!grid) return;
+      var list = normalizedChannels(view);
+      var bfl = (view && view.bfl) || {};
+      var html = '';
+      var i;
+      for (i = 0; i < list.length; i++) {
+        var ch = list[i];
+        var isActive = state.kind === 'gemini' && state.editingId === ch.id;
+        var title = channelName(ch);
+        var meta = (ch.models && ch.models.length) ? (ch.models.length + ' 个模型 · ' + (PROTOCOL_LABEL[ch.effectiveProtocol] || ch.effectiveProtocol || '')) : '未启用模型';
+        html += '<button type="button" class="channel-card-btn' + (isActive ? ' active' : '') + '" data-ch-id="' + escapeHtml(ch.id) + '">'
+          + '<span class="ch-btn-top"><span class="ch-btn-title">' + escapeHtml(title) + '</span>'
+          + '<span class="ch-btn-dot' + (ch.hasKey && ch.baseUrl ? '' : ' warn') + '"></span></span>'
+          + '<span class="ch-btn-meta">' + escapeHtml(meta) + '</span></button>';
+      }
+      var bflActive = state.kind === 'bfl';
+      html += '<button type="button" class="channel-card-btn' + (bflActive ? ' active' : '') + '" data-ch-id="__bfl__">'
+        + '<span class="ch-btn-top"><span class="ch-btn-title">' + escapeHtml(channelName(bfl, DEFAULT_BFL_NAME)) + '</span>'
+        + '<span class="ch-btn-dot' + (bfl.hasKey ? '' : ' warn') + '"></span></span>'
+        + '<span class="ch-btn-meta">常规扩图（≤3MP）</span></button>';
+
+      if (!state.locked) {
+        var addActive = state.kind === 'gemini' && !state.editingId;
+        html += '<button type="button" class="channel-card-btn add-btn' + (addActive ? ' active' : '') + '" data-ch-id="__add__">＋ 添加渠道</button>';
+      }
+      grid.innerHTML = html;
+
+      if (grid.querySelectorAll) {
+        var cards = grid.querySelectorAll('.channel-card-btn');
+        for (i = 0; i < cards.length; i++) {
+          cards[i].onclick = (function (cid) {
+            return function () {
+              if (cid === '__bfl__') selectBfl();
+              else if (cid === '__add__') startNewChannel();
+              else selectChannel(cid);
+            };
+          }(cards[i].getAttribute('data-ch-id')));
+        }
+      }
+    }
+
+    function syncPaneVisibility() {
+      var isBfl = state.kind === 'bfl';
+      if ($('channel-openai')) $('channel-openai').className = 'channel-body' + (isBfl ? ' hidden' : '');
+      if ($('channel-bfl')) $('channel-bfl').className = 'channel-body' + (isBfl ? '' : ' hidden');
+      var del = $('delete-channel-btn');
+      if (del) {
+        var showDel = !isBfl && Boolean(state.editingId) && !state.locked;
+        del.className = 'mini danger' + (showDel ? '' : ' hidden');
+      }
+      var saveBtn = $('save-channel');
+      if (saveBtn) saveBtn.textContent = (!isBfl && !state.editingId) ? '添加并保存' : '保存';
       var probe = $('test-channel');
       if (probe) {
         probe.disabled = state.locked;
-        probe.title = state.kind === 'bfl'
+        probe.title = isBfl
           ? '用一个只读请求验证 Key（BFL 走 /credits，顺带看余额），不会保存、不出图'
-          : '用一个只读请求验证地址和 Key（兼容中转走 /models，Gemini API / Vertex 走 generateContent 探针），不会保存';
+          : '用一个只读请求验证地址、协议和 Key，不会保存、不出图';
       }
+      paintProtocolChip();
     }
 
-    // 设置页底部状态行：两块配置各说一句，用户一眼能看出「哪条通道配好了」。
+    function fillChannelForm(ch) {
+      if ($('editing-head-title')) {
+        $('editing-head-title').textContent = ch ? ('编辑渠道 · ' + channelName(ch)) : '新增图像渠道（任意官方或第三方）';
+      }
+      if ($('channel-name')) $('channel-name').value = ch ? (ch.name || '') : '';
+      if ($('base-url')) $('base-url').value = ch ? (ch.baseUrl || '') : '';
+      if ($('openai-key')) {
+        $('openai-key').value = '';
+        $('openai-key').placeholder = (ch && ch.hasKey) ? '已独立加密保存，留空则沿用' : '输入后独立加密保存，不覆盖其他渠道';
+      }
+      state.protocol = ch ? (ch.protocol || 'auto') : 'auto';
+      state.draftModels = ch && Array.isArray(ch.models) ? ch.models.slice() : ['gemini-nano-banana-3'];
+      state.customModels = [];
+      paintProtoButtons();
+      paintModelPills();
+    }
+
+    function selectChannel(id) {
+      state.kind = 'gemini';
+      state.editingId = id;
+      var list = normalizedChannels(state.lastView);
+      var found = null;
+      for (var i = 0; i < list.length; i++) if (list[i].id === id) { found = list[i]; break; }
+      fillChannelForm(found);
+      paintChannelGrid(state.lastView);
+      syncPaneVisibility();
+      setTestStatus('', '');
+    }
+
+    function startNewChannel() {
+      state.kind = 'gemini';
+      state.editingId = '';
+      fillChannelForm(null);
+      paintChannelGrid(state.lastView);
+      syncPaneVisibility();
+      setTestStatus('', '');
+      setStatus('填好服务地址、API Key 并点亮要启用的模型后点击「添加并保存」。', '');
+    }
+
+    function selectBfl() {
+      state.kind = 'bfl';
+      paintChannelGrid(state.lastView);
+      syncPaneVisibility();
+      setTestStatus('', '');
+    }
+
     function label(view) {
-      var gemini = view.gemini || {};
-      var bfl = view.bfl || {};
-      var geminiText = channelName(gemini) + ' · ' + (gemini.model || '未配模型');
-      // FLUX 只剩扩图端点，没有「模型」这回事。写「扩图端点」而不是编一个模型名，
-      // 否则顶部会显示一个其实没被任何请求用到的名字。
-      var bflText = channelName(bfl, DEFAULT_BFL_NAME) + ' · ' + (bfl.hasKey ? '扩图端点' : '未填 Key');
-      return geminiText + '　/　' + bflText;
-    }
-
-    // 顶部分段按钮的文案跟着「显示名称」走：用户刚在上面填完名字并保存，
-    // 回头看到的还是「第三方 API」，会以为没存上。固定类别（OpenAI 兼容协议）
-    // 收进 title，鼠标停一下仍然能看出这是哪条通道。
-    function syncTabName(openai) {
-      var tab = $('channel-openai-tab');
-      if (!tab) return;
-      var name = channelName(openai);
-      tab.textContent = name;
-      tab.title = name === DEFAULT_CHANNEL_NAME
-        ? 'OpenAI 兼容协议的第三方渠道'
-        : name + '（OpenAI 兼容协议的第三方渠道）';
-    }
-
-    function syncBflTabName(bfl) {
-      var tab = $('channel-bfl-tab');
-      if (!tab) return;
-      var name = channelName(bfl, DEFAULT_BFL_NAME);
-      tab.textContent = name;
-      tab.title = name === DEFAULT_BFL_NAME
-        ? 'Black Forest Labs（FLUX）：只用于扩图'
-        : name + '（Black Forest Labs / FLUX）';
+      var list = normalizedChannels(view);
+      var bfl = (view && view.bfl) || {};
+      var geminiPart = list.length ? (list.length + ' 条图像渠道') : '未配置图像渠道';
+      var bflPart = channelName(bfl, DEFAULT_BFL_NAME) + ' · ' + (bfl.hasKey ? '扩图就绪' : '未填 Key');
+      return geminiPart + '　/　' + bflPart;
     }
 
     function apply(view) {
-      var gemini = view.gemini || {};
-      state.locked = Boolean(view.locked);
-      // 保持用户当前打开的 tab；首次打开时落在 Gemini（选区编辑走它，最常配）。
-      selectTab(state.kind);
+      state.lastView = view || {};
+      state.locked = Boolean(view && view.locked);
+      var list = normalizedChannels(view);
 
-      // 路由表不再有可选项：v1.23 起生成下线，四条路由全固定，设置页只填凭据。
-      // 顶部渠道行读 routes 显示「这个模式走谁」，那一处仍在（providerSummary）。
-      $('base-url').value = gemini.baseUrl || '';
-      $('channel-name').value = gemini.name || '';
-      syncTabName(gemini);
-      var savedModel = gemini.model || '';
-      // 协议以服务端 describe().protocol 为准；老服务没这个字段时按地址预判。
-      state.protocol = gemini.protocol || protocolFor(gemini.baseUrl);
-      paintProtocol(state.protocol);
-      state.picked = false;
-      renderModels(savedModel, state.protocol);
-      $('openai-key').value = '';
-      $('openai-key').placeholder = gemini.hasKey ? '已保存，留空则沿用' : '输入后保存，不在面板回显';
+      // 保持当前正在编辑的渠道；如果已被删或尚未选过，则落到 activeChannelId 或第一条；全空则进入新增态
+      if (state.kind === 'gemini') {
+        var stillExists = false;
+        if (state.editingId) {
+          for (var i = 0; i < list.length; i++) if (list[i].id === state.editingId) stillExists = true;
+        }
+        if (!stillExists) {
+          var preferred = (view && view.activeChannelId) || (list[0] && list[0].id) || '';
+          state.editingId = preferred;
+        }
+        var current = null;
+        for (var j = 0; j < list.length; j++) if (list[j].id === state.editingId) { current = list[j]; break; }
+        fillChannelForm(current);
+      }
 
-      // BFL 那块永远是「回填已存的、没存过就摆默认值」。地址留空等于官方域名，
-      // 所以输入框的 placeholder 直接写出来，用户不必去猜该不该填。
-      //
-      // 这里逐个判空而不是直接赋值：CEP / UXP / 预览三份 HTML 各写一遍，
-      // 漏一个 id 就整块崩掉是最难查的故障——它会连带让「正在使用哪条渠道」也不显示。
-      var bfl = view.bfl || {};
+      var bfl = (view && view.bfl) || {};
       if ($('bfl-base-url')) $('bfl-base-url').value = bfl.baseUrl && bfl.baseUrl !== 'https://api.bfl.ai' ? bfl.baseUrl : '';
       if ($('bfl-name')) $('bfl-name').value = bfl.name || '';
-      syncBflTabName(bfl);
       if ($('bfl-key')) {
         $('bfl-key').value = '';
         $('bfl-key').placeholder = bfl.hasKey ? '已保存，留空则沿用' : 'bfl_ 开头，输入后保存';
       }
 
       var lock = $('channel-lock');
-      lock.className = state.locked ? 'lock' : 'lock hidden';
-      lock.textContent = view.lockedNote || '由配置文件锁定';
+      if (lock) {
+        lock.className = state.locked ? 'lock' : 'lock hidden';
+        lock.textContent = (view && view.lockedNote) || '由配置文件锁定';
+      }
 
-      // 锁定时整块置灰：让用户一眼看出「这里改了不会生效」，比保存后才报错友好。
-      for (var i = 0; i < CONTROLS.length; i++) {
-        var node = $(CONTROLS[i]);
+      for (var k = 0; k < CONTROLS.length; k++) {
+        var node = $(CONTROLS[k]);
         if (node) node.disabled = state.locked;
       }
-      $('channel-openai-tab').disabled = state.locked;
-      if ($('channel-bfl-tab')) $('channel-bfl-tab').disabled = state.locked;
+
+      paintChannelGrid(view);
+      syncPaneVisibility();
       return view;
     }
 
     function load() {
       return service.channel().then(function (view) {
         apply(view);
-        // 这里的「正在使用」指的是已经保存生效的那套，未必等于当前打开的标签页——
-        // 用户可能正切到另一边准备改。用「正在使用」而不是「当前渠道」，这两种状态才分得开。
-        setStatus('正在使用 ' + label(view) + '。');
+        setStatus('当前已配置：' + label(view) + '。');
         return view;
       }, function (error) {
-        setStatus(error.message || '无法读取渠道设置。', 'error');
+        setStatus((error && error.message) || '无法读取渠道设置。', 'error');
       });
     }
 
@@ -280,38 +357,24 @@
       if (state.kind === 'bfl') {
         return {
           bfl: {
-            // 留空就交给服务端回落官方域名；不在这里补默认值，
-            // 否则用户以后再改默认域名时，这里还留着一份写死的副本。
-            baseUrl: $('bfl-base-url').value.trim(),
-            apiKey: $('bfl-key').value.trim(),
-            name: $('bfl-name').value.trim()
+            baseUrl: $('bfl-base-url') ? $('bfl-base-url').value.trim() : '',
+            apiKey: $('bfl-key') ? $('bfl-key').value.trim() : '',
+            name: $('bfl-name') ? $('bfl-name').value.trim() : ''
           }
         };
       }
-      var picked = $('openai-model').value;
-      var model = picked === CUSTOM ? $('openai-model-custom').value.trim() : String(picked || '').trim();
-      return {
-        gemini: {
-          baseUrl: $('base-url').value.trim(),
-          apiKey: $('openai-key').value.trim(),
-          model: model,
-          name: $('channel-name').value.trim()
-        }
+      var block = {
+        name: $('channel-name') ? $('channel-name').value.trim() : '',
+        baseUrl: $('base-url') ? $('base-url').value.trim() : '',
+        protocol: state.protocol,
+        apiKey: $('openai-key') ? $('openai-key').value.trim() : '',
+        models: state.draftModels.slice(),
+        activate: true
       };
+      if (state.editingId) block.id = state.editingId;
+      return { channel: block };
     }
 
-    // 测试结果分三种，文案必须能区分开：
-    //   命中  → 地址、Key、模型名都对得上
-    //   未命中→ 地址和 Key 是好的，只是列表里没这个模型（多半拼错，或渠道没上这个模型）
-    //   无列表→ 渠道没有 /models，只能证明地址和 Key 通，模型名核不了
-    // 混成一句「连通成功」会让用户带着错模型名去生成，然后卡在上传完才失败。
-    // 还有一类不进这里：地址路径写错（404，但渠道在正文里说明了该用哪个路径）——
-    // 服务端直接抛错，由下面的 error 分支原样显示。那种情况必须显示成失败。
-    // 握手耗时是给「今晚这条线能不能用」做判断的：fetch 只回一个总数，
-    // 分不清是 Google 在排队还是本机线路慢。实测出现过 DNS 1.4s、TLS 3.3s 的线路，
-    // 那种数字一摆出来，用户就知道该不该拿它去出 4K 图。
-    // 规范 5.3：数字带单位，超过 1 秒换成秒——「TLS 3330ms」要让人在脑子里除一次，
-    // 「TLS 3.3 秒」不用。总耗时和分段耗时都用它，免得同一句里两种量纲。
     function duration(v) {
       return v >= 1000 ? (v / 1000).toFixed(1) + ' 秒' : v + 'ms';
     }
@@ -332,56 +395,47 @@
       if (!result || result.ok !== true) return { text: '测试失败。', tone: 'error' };
       var ms = result.latencyMs ? '，' + duration(result.latencyMs) : '';
       var hand = describeHandshake(result.handshake);
-      // Google 直连（native 与 Vertex 共用这条探针）没有可用的模型列表，
-      // 验的是「一条最小的 generateContent 能不能通」。这跟列表命中不是一回事，
-      // 文案必须分开写，否则用户会以为模型名也核过了。
       if (result.probe === 'vertex-generate-content') {
-        return { text: '连通正常（Google 直连）：探针 ' + (result.probeModel || 'gemini-3.5-flash-lite') + ' 返回 HTTP ' + result.status + ms + hand + '。地址和 Key 都对。这条协议不提供模型列表，模型名由内置预设提供，这里核不了；能不能出图还要真跑一次。', tone: 'ok' };
+        return { text: '连通正常（原生协议）：探针 ' + (result.probeModel || 'gemini-3.5-flash-lite') + ' 返回 HTTP ' + result.status + ms + hand + '。地址和 Key 均有效。', tone: 'ok' };
       }
-      // BFL 的探针打 /credits，顺手把余额带回来了。余额这件事在这里说清楚最有用：
-      // 它用 402 表示没钱，等到生成时才看见 402，用户会以为是 Key 或模型的问题。
       if (result.probe === 'bfl-credits') {
         var credits = typeof result.credits === 'number' ? result.credits : null;
         if (credits !== null && credits <= 0) {
-          return { text: 'Key 有效' + ms + hand + '，但余额是 0 credits：现在能连上、生成会被 402 拒掉。去 api.bfl.ai 充值后再试。', tone: 'warn' };
+          return { text: 'Key 有效' + ms + hand + '，但余额是 0 credits：去 api.bfl.ai 充值后再试。', tone: 'warn' };
         }
         var money = credits !== null ? '，余额 ' + credits + ' credits' : '';
-        return { text: '连通正常（BFL）：Key 有效' + money + ms + hand + '。BFL 不提供模型列表；扩图走参数化 expand 端点，没有模型可选。', tone: 'ok' };
+        return { text: '连通正常（BFL）：Key 有效' + money + ms + hand + '。扩图走参数化 expand 端点。', tone: 'ok' };
       }
       if (result.modelFound === true) {
-        // 别让「连通正常」听起来像「可以出图了」：这一步只证明渠道认得这个名字。
-        return { text: '连通正常：Key 有效，列表里有「' + result.model + '」' + ms + hand + '。这只说明渠道认得这个名字，余额和出图权限还得真跑一次才知道。', tone: 'ok' };
+        return { text: '连通正常：Key 有效，列表里有「' + result.model + '」' + ms + hand + '。', tone: 'ok' };
       }
       if (result.modelFound === false) {
         var extra = result.similar && result.similar.length ? ' 渠道里的图像模型：' + result.similar.join('、') + '。' : '';
         return { text: '地址和 Key 是好的，但列表里没有「' + result.model + '」（共 ' + result.modelCount + ' 个模型）。' + extra, tone: 'warn' };
       }
-      return { text: '地址和 Key 能连上' + ms + hand + '，但渠道没有模型列表接口，模型名没法核对。', tone: 'warn' };
+      return { text: '地址和 Key 能连上' + ms + hand + '，但渠道没有模型列表接口。', tone: 'warn' };
     }
 
-    // 「测试」只读不写：不保存、不动凭据库，所以渠道被配置文件锁定时也允许点
-    // （锁定只是不让改，验证当前这套能不能用反而更需要它）。
     function test() {
       if (!service.testChannel) {
         setTestStatus('当前客户端不支持连通测试。', 'error');
         return Promise.resolve(null);
       }
-      var bfl = state.kind === 'bfl';
+      var isBfl = state.kind === 'bfl';
       var data = payload();
-      // 连通测试仍然用「扁平 + kind」的老形状：服务端的 resolveDraft 两种都认，
-      // 而扁平写法在旧面板副本上也能跑通，没必要为了这一个请求再造一套结构。
-      var draft = bfl
+      var draft = isBfl
         ? { kind: 'bfl', baseUrl: data.bfl.baseUrl, apiKey: data.bfl.apiKey }
-        : { kind: 'openai', baseUrl: data.gemini.baseUrl, apiKey: data.gemini.apiKey, model: data.gemini.model };
-      // BFL 的地址能留空（官方域名），没必要拿它拦住测试：
-      // 这一项在 BFL 上不存在「填错就静默失效」，先验 Key 才有意义。
-      if (!draft.baseUrl && !bfl) {
+        : {
+          kind: 'openai',
+          channelId: state.editingId || '',
+          baseUrl: data.channel.baseUrl,
+          protocol: data.channel.protocol,
+          apiKey: data.channel.apiKey,
+          model: data.channel.models[0] || '',
+          models: data.channel.models
+        };
+      if (!draft.baseUrl && !isBfl) {
         setTestStatus('请先填写服务地址。', 'error');
-        return Promise.resolve(null);
-      }
-      // Vertex 与 native 的探针用内置模型，跟下拉里选了什么无关，所以这里不拦「没选模型」。
-      if (!draft.model && !bfl && protocolFor(draft.baseUrl) === 'openai') {
-        setTestStatus('请先选择模型。', 'error');
         return Promise.resolve(null);
       }
       setTestStatus('正在测试…');
@@ -392,7 +446,7 @@
         setTestStatus(info.text, info.tone);
         return result;
       }, function (error) {
-        setTestStatus(error.message || '测试失败。', 'error');
+        setTestStatus((error && error.message) || '测试失败。', 'error');
         return null;
       }).then(function (value) {
         if (button) button.disabled = state.locked;
@@ -405,62 +459,229 @@
         setStatus('渠道由配置文件锁定，请修改 openai.env 后重启服务。', 'error');
         return Promise.resolve(null);
       }
+      var body = payload();
+      if (body.channel && !body.channel.models.length) {
+        setStatus('请至少点亮一个模型后再保存。', 'error');
+        return Promise.resolve(null);
+      }
       setStatus('正在保存…');
-      return service.saveChannel(payload()).then(function (view) {
+      return service.saveChannel(body).then(function (view) {
+        if (body.channel && view && view.activeChannelId) state.editingId = view.activeChannelId;
         apply(view);
-        setStatus('已保存，下一次生成就会按新路由使用：' + label(view) + '。', 'ok');
+        onChanged(view);
+        setStatus('已保存，主面板已同步生效。', 'ok');
         return view;
       }, function (error) {
-        setStatus(error.message || '保存失败。', 'error');
+        setStatus((error && error.message) || '保存失败。', 'error');
         return null;
       });
     }
 
-    function bind() {
-      $('channel-openai-tab').onclick = function () { selectTab('gemini'); };
-      if ($('channel-bfl-tab')) $('channel-bfl-tab').onclick = function () { selectTab('bfl'); };
-      $('save-channel').onclick = save;
-      if ($('openai-model')) $('openai-model').onchange = onModelChange;
-      if ($('base-url')) $('base-url').onchange = onBaseUrlChange;
-      if ($('test-channel')) $('test-channel').onclick = test;
+    function removeCurrent() {
+      if (state.locked || state.kind !== 'gemini' || !state.editingId) return Promise.resolve(null);
+      if (!service.deleteChannel) {
+        setStatus('当前客户端不支持删除渠道。', 'error');
+        return Promise.resolve(null);
+      }
+      var targetId = state.editingId;
+      setStatus('正在删除渠道…');
+      return service.deleteChannel(targetId).then(function (view) {
+        state.editingId = (view && view.activeChannelId) || '';
+        apply(view);
+        onChanged(view);
+        setStatus('渠道已删除，并已从主面板同步移除。', 'ok');
+        return view;
+      }, function (error) {
+        setStatus((error && error.message) || '删除失败。', 'error');
+        return null;
+      });
     }
 
-    return { bind: bind, load: load, save: save, test: test, apply: apply, state: state, models: MODELS, vertexModels: VERTEX_MODELS };
+    function addCustomModel() {
+      var input = $('new-model-id');
+      if (!input || state.locked) return;
+      var id = String(input.value || '').trim();
+      if (!id) return;
+      if (state.customModels.indexOf(id) < 0) state.customModels.push(id);
+      if (state.draftModels.indexOf(id) < 0) state.draftModels.push(id);
+      input.value = '';
+      paintModelPills();
+    }
+
+    function bind() {
+      if ($('save-channel')) $('save-channel').onclick = save;
+      if ($('test-channel')) $('test-channel').onclick = test;
+      if ($('delete-channel-btn')) $('delete-channel-btn').onclick = removeCurrent;
+      if ($('add-model-btn')) $('add-model-btn').onclick = addCustomModel;
+      if ($('new-model-id')) {
+        $('new-model-id').onkeydown = function (ev) {
+          if (ev && ev.key === 'Enter') {
+            if (ev.preventDefault) ev.preventDefault();
+            addCustomModel();
+          }
+        };
+      }
+      if ($('base-url')) {
+        $('base-url').oninput = paintProtocolChip;
+        $('base-url').onchange = paintProtocolChip;
+      }
+      var wrap = $('proto-buttons');
+      if (wrap && wrap.querySelectorAll) {
+        var btns = wrap.querySelectorAll('.seg');
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].onclick = (function (p) {
+            return function () {
+              if (state.locked) return;
+              state.protocol = p;
+              paintProtoButtons();
+            };
+          }(btns[i].getAttribute('data-proto')));
+        }
+      }
+    }
+
+    return {
+      bind: bind,
+      load: load,
+      save: save,
+      test: test,
+      removeCurrent: removeCurrent,
+      apply: apply,
+      state: state,
+      models: PRESET_MODELS
+    };
   }
 
-  // 顶部渠道条要显示的那句话。抽成纯函数放这里，是因为它有两个调用方
-  // （CEP 与 UXP 各一份 main.js），写在各自入口里必然会分叉——就像当年 panel.js
-  // 合并之前那样，同一个状态在两端显示出不同结论。
-  //
-  // 渠道已经改成按操作分配：同一个面板里选区编辑走 Gemini、扩图走 FLUX。
-  // 所以这里必须知道「当前是什么模式」，一行才够显示对的那条。
-  //
-  // 返回 tone：ok=可用，warn=连上了但没配全，error=没连上。
-  // label 是固定类别（Gemini / FLUX / 本地服务），detail 是变化的那半截
-  // （模型名、或下一步该干什么）。面板把 detail 画成胶囊、用 tone 上色，
-  // 所以这一拆分必须和 CSS 的 `.provider-chip` 对齐。text 保留给 tooltip 与老调用方。
+  // 主面板满宽分段轨渲染器：紧跟在 .modes 下方，100% 同宽对齐。
+  function renderRouteSwitcher(container, view, mode, ctx, callbacks) {
+    if (!container) return;
+    var cb = callbacks || {};
+    var onSelect = typeof cb.onSelect === 'function' ? cb.onSelect : function () {};
+    var onOpenSettings = typeof cb.onOpenSettings === 'function' ? cb.onOpenSettings : function () {};
+
+    if (!view) {
+      var errLabel = cb.errorLabel || '本地服务未连接';
+      var errTag = cb.errorTag || '点此查看';
+      var errTone = cb.errorTone || 'error';
+      container.innerHTML = '<button type="button" class="route-readout ' + escapeHtml(errTone) + '">'
+        + '<span class="route-readout-name">' + escapeHtml(errLabel) + '</span>'
+        + '<span class="route-readout-tag">' + escapeHtml(errTag) + '</span></button>';
+      var errBtn = container.querySelector('button');
+      if (errBtn) errBtn.onclick = typeof cb.onErrorClick === 'function' ? cb.onErrorClick : onOpenSettings;
+      return;
+    }
+
+    var isLargeExpand = mode === 'expand' && ctx && (Number(ctx.width) * Number(ctx.height) > LARGE_EXPAND_PIXELS);
+    if (mode === 'expand' && !isLargeExpand) {
+      var bfl = view.bfl || {};
+      var bflTitle = channelName(bfl, DEFAULT_BFL_NAME) + ' · 常规扩图';
+      var bflTag = bfl.hasKey ? '≤3MP 就绪' : '未填 API Key';
+      var bflTone = bfl.hasKey ? 'ok' : 'warn';
+      container.innerHTML = '<button type="button" class="route-readout ' + bflTone + '" title="点击配置 FLUX 扩图渠道">'
+        + '<span class="route-readout-name">' + escapeHtml(bflTitle) + '</span>'
+        + '<span class="route-readout-tag">' + escapeHtml(bflTag) + '</span></button>';
+      var bflBtn = container.querySelector('button');
+      if (bflBtn) bflBtn.onclick = onOpenSettings;
+      return;
+    }
+
+    var channels = normalizedChannels(view);
+    if (!channels.length) {
+      container.innerHTML = '<button type="button" class="route-empty">＋ 暂未配置模型渠道，点击添加</button>';
+      var emptyBtn = container.querySelector('button');
+      if (emptyBtn) emptyBtn.onclick = onOpenSettings;
+      return;
+    }
+
+    var activeId = view.activeChannelId || channels[0].id;
+    var activeCh = channels[0];
+    var i;
+    for (i = 0; i < channels.length; i++) if (channels[i].id === activeId) { activeCh = channels[i]; break; }
+    var activeModel = view.activeModel || (activeCh.models && activeCh.models[0]) || '';
+
+    // 单渠道且单模型：退化成单行满宽读数条
+    if (channels.length === 1 && (!activeCh.models || activeCh.models.length <= 1)) {
+      var ready = Boolean(activeCh.baseUrl && activeCh.hasKey && activeModel);
+      var tag = isLargeExpand ? '大图借道' : (ready ? '就绪' : '未配全');
+      container.innerHTML = '<button type="button" class="route-readout ' + (ready ? 'ok' : 'warn') + '" title="' + escapeHtml(channelName(activeCh) + ' · ' + activeModel) + '">'
+        + '<span class="route-readout-name">' + escapeHtml(channelName(activeCh) + ' · ' + shortModelName(activeModel)) + '</span>'
+        + '<span class="route-readout-tag">' + escapeHtml(tag) + '</span></button>';
+      var singleBtn = container.querySelector('button');
+      if (singleBtn) singleBtn.onclick = onOpenSettings;
+      return;
+    }
+
+    var anyMultiModel = false;
+    for (i = 0; i < channels.length; i++) {
+      if (channels[i].models && channels[i].models.length > 1) { anyMultiModel = true; break; }
+    }
+
+    var html = '';
+    if (!anyMultiModel) {
+      // 每渠道 ≤1 模型：单轨直显「渠道 · 模型」
+      html += '<div class="track" role="group" aria-label="选择渠道与模型">';
+      for (i = 0; i < channels.length; i++) {
+        var c = channels[i];
+        var m0 = (c.models && c.models[0]) || '';
+        var on = c.id === activeCh.id;
+        var warn = !(c.baseUrl && c.hasKey && m0);
+        html += '<button type="button" class="track-item' + (on ? ' active' : '') + (warn ? ' warn-item' : '') + '"'
+          + ' data-switch-ch="' + escapeHtml(c.id) + '" data-switch-model="' + escapeHtml(m0) + '"'
+          + ' title="' + escapeHtml(channelName(c) + ' · ' + m0) + '">'
+          + escapeHtml(channelName(c) + ' · ' + shortModelName(m0)) + '</button>';
+      }
+      html += '</div>';
+    } else {
+      // 存在多模型渠道：上轨选渠道，下轨紧贴选模型
+      html += '<div class="track" role="group" aria-label="选择渠道">';
+      for (i = 0; i < channels.length; i++) {
+        var ch = channels[i];
+        var isOn = ch.id === activeCh.id;
+        var isWarn = !(ch.baseUrl && ch.hasKey && ch.models && ch.models.length);
+        html += '<button type="button" class="track-item' + (isOn ? ' active' : '') + (isWarn ? ' warn-item' : '') + '"'
+          + ' data-switch-ch="' + escapeHtml(ch.id) + '" data-switch-model="' + escapeHtml((ch.models && ch.models[0]) || '') + '"'
+          + ' title="' + escapeHtml(channelName(ch)) + '">'
+          + escapeHtml(channelName(ch)) + '</button>';
+      }
+      html += '</div>';
+
+      if (activeCh.models && activeCh.models.length > 1) {
+        html += '<div class="track track-sub" role="group" aria-label="选择模型">';
+        for (i = 0; i < activeCh.models.length; i++) {
+          var mid = activeCh.models[i];
+          var mOn = mid === activeModel;
+          html += '<button type="button" class="track-item' + (mOn ? ' active' : '') + '"'
+            + ' data-switch-ch="' + escapeHtml(activeCh.id) + '" data-switch-model="' + escapeHtml(mid) + '"'
+            + ' title="' + escapeHtml(mid) + '">'
+            + escapeHtml(shortModelName(mid)) + '</button>';
+        }
+        html += '</div>';
+      }
+    }
+
+    container.innerHTML = html;
+    if (container.querySelectorAll) {
+      var items = container.querySelectorAll('.track-item');
+      for (i = 0; i < items.length; i++) {
+        items[i].onclick = (function (cid, mid) {
+          return function () { onSelect(cid, mid); };
+        }(items[i].getAttribute('data-switch-ch'), items[i].getAttribute('data-switch-model')));
+      }
+    }
+  }
+
   function summary(label, detail, tone) {
     return { label: label, detail: detail, text: label + ' · ' + detail, tone: tone };
   }
 
-  // 面板的模式 → 服务端路由表里的 operation。edit 一定走 editMasked：
-  // 勾了「整张画面重绘」时服务端也还是 Gemini，显示上不必区分。
-  // 溶图没有自己的键（v1.17 起）：它就是 editMasked，跟着那条路由走，
-  // 包括 STUDIO_ROUTE_EDIT_MASKED 的实验开关——「和选区编辑一样」包含路由这一层。
-  // 文生图（generate）已下线，所以这里不再有那条分支。
   function routeKeyForMode(mode) {
     if (mode === 'expand') return 'expand';
-    // 放大有自己的路由键：它固定走 Gemini，与「选区编辑现在指向哪家」无关。
-    // 少这一行会落到下面的 editMasked 兜底，顶部就会写着 FLUX 而实际跑不通。
     if (mode === 'upscale') return 'upscale';
     return 'editMasked';
   }
 
   function providerSummary(view, mode) {
     if (!view) return summary('本地服务未连接', '填写连接码', 'error');
-    // 兜底只在 view.routes 缺失时用（服务端没回或旧版本）。它必须和契约的六条操作对齐，
-    // 否则「新面板 + 旧服务端」时抠图/分层会因为缺键而落进默认分支——而这两条恰好也走
-    // Gemini，于是错得看不出来。真值永远在服务端（FIXED_ROUTES → describe().routes）。
     var routes = view.routes || {
       editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl',
       upscale: 'gemini', cutout: 'gemini', decompose: 'gemini'
@@ -471,15 +692,11 @@
     if (route === 'bfl') {
       var bfl = view.bfl || {};
       var bflLabel = channelName(bfl, DEFAULT_BFL_NAME);
-      // 地址在 BFL 上没有必须填的说法，所以这里只卡 Key。
       if (!bfl.hasKey) return summary(bflLabel, '未填 API Key', 'warn');
-      // FLUX 只剩扩图端点，没有「模型」这一项了：显示端点用途，而不是一个没被用到的模型名。
       return summary(bflLabel, '扩图端点' + suffix, 'ok');
     }
 
     var gemini = view.gemini || {};
-    // 用户给渠道起的名字（设置页「显示名称」）。留空就回落默认称呼，
-    // 回落规则统一在 channelName() 里，设置页按钮和这里读的是同一个函数。
     var label = channelName(gemini);
     if (!gemini.baseUrl) return summary(label, '未填服务地址', 'warn');
     if (!gemini.hasKey) return summary(label, '未填 API Key', 'warn');
@@ -487,23 +704,10 @@
     return summary(label, gemini.model + suffix, 'ok');
   }
 
-  // 「放大」那条说明条的第二句必须跟着**当前模型的能力**说真话，能力来自
-  // describe().gemini.caps.upscale（唯一真值是 service providers/vertex.js 的 MODEL_CAPS）。
-  //
-  // 为什么不能写死：这条文案原来固定写「构图、文字与 LOGO 保持不变，只补纹理」，
-  // 那只是 Nano Banana 3 的 task=UPSCALE 能力。渠道换成 gemini-3-pro-image 时，
-  // 服务端走的是「补画布 + 提示词重绘」，文字和 LOGO 都可能被重画——提示条在说谎，
-  // 用户按「文字不会变」验收，最后只能算我们骗了他。
-  // 三态必须分开：能超分 / 不能超分 / 还不知道（没连上服务就不替任何一方承诺）。
-  // 放大说明条的第二句。四态：超分 / 重绘·轻净标准 / 重绘·强 / 还不知道。
-  // 它必须跟**当前选中的方式与强度**走，而不是只跟模型能力走（v1.24.2 只按能力，
-  // v1.24.3 起两条路都能选）：NB3 也能选重绘，此时还显示「保持不变」就是假承诺。
   function upscaleNote(view, mode, strength) {
     var caps = view && view.gemini && view.gemini.caps;
-    // 没连上服务 / 旧服务端不回 caps：不能替任何一方打包票，只说明「还在等」。
     if (!caps) return '放大方式由当前模型决定，连上服务后这里会写明走哪一条。';
     if (mode !== 'redraw') {
-      // 想选超分但没有这个能力：面板会把该项置灰，这里兜住「万一还是选上了」的情况。
       if (!caps.upscale) {
         return '当前模型没有超分能力：会按更高分辨率重绘，纹理、小字、LOGO 可能与原图不同。';
       }
@@ -515,5 +719,11 @@
     return '重绘放大：构图与主体保持，纹理、小字、LOGO 可能与原图不同。';
   }
 
-  return { createChannelView: createChannelView, providerSummary: providerSummary, upscaleNote: upscaleNote };
+  return {
+    createChannelView: createChannelView,
+    renderRouteSwitcher: renderRouteSwitcher,
+    providerSummary: providerSummary,
+    upscaleNote: upscaleNote,
+    shortModelName: shortModelName
+  };
 }));

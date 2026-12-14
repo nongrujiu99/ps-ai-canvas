@@ -26,40 +26,33 @@
 <body>
   <main class="panel">
 
-    <!-- ① 页头：品牌光环 + 标题 14px + 文档状态 11px 副标 + 设置入口，一行占完 -->
-    <header class="top">
-      <div class="brand">
-        <span class="mark" aria-hidden="true"></span>
-        <div class="brand-text">
-          <h1>AI 图像工坊</h1>
-          <div id="document" class="document">正在读取 Photoshop 文档…</div>
+    <div id="main-view">
+      <!-- ① 页头：品牌光环 + 标题 14px + 文档状态 11px 副标 + 设置入口，一行占完 -->
+      <header class="top">
+        <div class="brand">
+          <span class="mark" aria-hidden="true"></span>
+          <div class="brand-text">
+            <h1>AI 图像工坊</h1>
+            <div id="document" class="document">正在读取 Photoshop 文档…</div>
+          </div>
         </div>
-      </div>
-      <button id="settings-toggle" class="icon" aria-label="设置" title="设置">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 6.9l2.6 1.5M17.2 15.6l2.6 1.5M19.8 6.9l-2.6 1.5M6.8 15.6l-2.6 1.5"/></svg>
-      </button>
-    </header>
+        <button id="settings-toggle" class="icon" aria-label="设置" title="设置">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 6.9l2.6 1.5M17.2 15.6l2.6 1.5M19.8 6.9l-2.6 1.5M6.8 15.6l-2.6 1.5"/></svg>
+        </button>
+      </header>
 
-    <!-- ② 渠道信号行：状态，不是输入框（无外框 / 无背景 / 圆角 0）
-         两段：左边固定类别 .provider-label，右边会变的半截 .provider-chip（胶囊）。
-         状态色只上在胶囊上：无 class=灰、.ok / .warn / .error 换描边与字色。
-         整行是同一个按钮，胶囊是它的 span——别再套 <button>，嵌套按钮点击会失效。 -->
-    <button id="provider" class="provider" type="button" title="点击查看或修改图像渠道">
-      <span id="provider-label" class="provider-label">本地服务</span>
-      <span id="provider-chip" class="provider-chip">正在检查…</span>
-      <span class="provider-go" aria-hidden="true">›</span>
-    </button>
+      <!-- ② 模式分段：先选「做什么」，等分网格，当前项 --surface-3 + 底部 2px 琥珀 inset 阴影 -->
+      <nav class="modes" aria-label="操作模式">
+        <button class="mode active" data-mode="edit">编辑</button>
+        <button class="mode" data-mode="blend">溶图</button>
+        <button class="mode" data-mode="expand">扩图</button>
+        <button class="mode" data-mode="upscale">放大</button>
+        <button class="mode" data-mode="cutout">抠图</button>
+        <button class="mode" data-mode="decompose">分层</button>
+      </nav>
 
-    <!-- ③ 模式分段：等分网格，当前项 --surface-3 + 底部 2px 琥珀 inset 阴影
-         新增模式 = 加一个 .mode 按钮 + 改 grid-template-columns 的份数 -->
-    <nav class="modes" aria-label="操作模式">
-      <button class="mode active" data-mode="edit">编辑</button>
-      <button class="mode" data-mode="blend">溶图</button>
-      <button class="mode" data-mode="expand">扩图</button>
-      <button class="mode" data-mode="upscale">放大</button>
-      <button class="mode" data-mode="cutout">抠图</button>
-      <button class="mode" data-mode="decompose">分层</button>
-    </nav>
+      <!-- ③ 渠道与模型分段轨：紧跟模式栏下方，100% 同宽对齐，随模式自动切换引擎（扩图≤3MP 显示 FLUX 读数） -->
+      <div id="route-switcher" class="route-switcher" aria-label="切换渠道与模型"></div>
 
     <!-- ④ 工作区：字段 → 模式专属区 → 高级折叠 → 主操作 → 状态行（顺序不可调） -->
     <section class="work">
@@ -134,49 +127,41 @@
       <button id="history-next" class="mini" type="button" title="查看下一批生成结果">下一批 ›</button>
     </div>
 
-    <!-- ⑤ 结果区：卡由 JS 填充；容器 data-count 控制列数（1 → 单列，其余 → 双列）
-         <section id="previews" class="previews hidden" data-count="2">
-           <div class="preview"><span class="idx">01</span><img src="…" alt="候选 1">
-             <button class="preview-zoom" aria-label="打开对比预览"><svg …/></button><button>应用候选</button></div>
-         </section>
-         <!-- 分层模式专属：卡片不各配「应用」（点哪张都是 N 层全部），改在下方一个整宽按钮。
-              文案跟着结果张数走，如「应用全部 4 层」；其他模式保持 #apply-all 隐藏。 -->
-         <div id="apply-all" class="apply-all hidden">
-           <button id="apply-all-btn" type="button">应用全部 4 层</button>
-         </div>
-         生成中改为：<div class="preview-placeholder"><div class="ph-ring"></div><div class="ph-label">正在生成</div><div class="ph-note">约 20 秒</div></div> -->
+    <section id="previews" class="previews hidden" data-count="1" aria-label="生成结果"></section>
+    <div id="apply-all" class="apply-all hidden">
+      <button id="apply-all-btn" type="button">应用全部 4 层</button>
+    </div>
+    </div>
 
-    <!-- ⑥ 结果预览（覆盖层，点候选图进入）。和设置页一样 position:fixed 铺满，
-         头部复用 .settings-head；有原图时是「两层叠放 + 竖线滑块」，纯生成只有单图。
-         竖线位置由 compare-view.js 写成 --cmp-x / --cmp-w（几何读数，不是外观）。
-         <section id="viewer" class="viewer hidden" aria-label="结果预览">
-           <div class="settings-head">
-             <h2 id="viewer-title">结果预览</h2>
-             <div class="viewer-tools">
-               <button id="viewer-compare" class="mini" type="button">只看结果</button>
-               <button id="viewer-close" class="icon" aria-label="关闭预览"><svg …/></button>
-             </div>
-           </div>
-           <div id="compare" class="compare hidden">
-             <img id="compare-before" class="compare-before" alt="原图">
-             <div class="compare-reveal"><img id="compare-after" class="compare-after" alt="生成结果"></div>
-             <span class="compare-tag compare-tag-before">原图</span>
-             <span class="compare-tag compare-tag-after">生成后</span>
-             <span class="compare-handle" aria-hidden="true"></span>
-           </div>
-           <img id="viewer-photo" class="viewer-photo hidden" alt="生成结果">
-           <div id="compare-bar" class="compare-bar hidden">
-             <input id="compare-range" class="compare-range" type="range" min="0" max="100" step="1" value="50" aria-label="对比位置">
-             <p id="viewer-note" class="hint"></p>
-           </div>
-         </section> -->
+    <section id="viewer" class="viewer hidden" aria-label="结果预览">
+      <div class="settings-head">
+        <h2 id="viewer-title">结果预览</h2>
+        <div class="viewer-tools">
+          <button id="viewer-compare" class="mini" type="button">只看结果</button>
+          <button id="viewer-close" class="icon" aria-label="关闭预览" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="compare" class="compare hidden">
+        <img id="compare-before" class="compare-before" alt="原图">
+        <div class="compare-reveal"><img id="compare-after" class="compare-after" alt="生成结果"></div>
+        <span class="compare-tag compare-tag-before">原图</span>
+        <span class="compare-tag compare-tag-after">生成后</span>
+        <span class="compare-handle" aria-hidden="true"></span>
+      </div>
+      <img id="viewer-photo" class="viewer-photo hidden" alt="生成结果">
+      <div id="compare-bar" class="compare-bar hidden">
+        <input id="compare-range" class="compare-range" type="range" min="0" max="100" step="1" value="50" aria-label="对比位置">
+        <p id="viewer-note" class="hint"></p>
+      </div>
+    </section>
 
-    <!-- ⑥ 设置页：覆盖层铺满（禁用 inset:0），只分两组
-         槽位 C：新增配置项 → 进对应 .group，一行一个 `.settings label` -->
+    <!-- ⑥ 设置页：流式切换视图，打开时隐藏 #main-view -->
     <section id="settings" class="settings hidden">
       <div class="settings-head">
         <h2>设置</h2>
-        <button id="settings-close" class="icon" aria-label="返回">
+        <button id="settings-close" class="icon" aria-label="返回" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
@@ -184,37 +169,48 @@
       <div class="group">
         <div class="group-head">
           <h3>图像渠道</h3>
-          <!-- 协议徽章：native（generativelanguage）/ vertex（aiplatform）/ openai（中转站）。
-               用 .provider-chip 的形态，不新造组件；文案由 channel-view.js 按 describe().protocol 写。 -->
-          <span id="protocol-chip" class="provider-chip hidden">Gemini API</span>
+          <span id="protocol-chip" class="provider-chip hidden">原生 v1beta</span>
           <span id="channel-lock" class="lock hidden">由配置文件锁定</span>
         </div>
-        <!-- v1.23 起没有「文生图渠道」路由下拉：生成已下线，四条路由全固定（见服务端 FIXED_ROUTES）。
-             这里只填两块凭据，路由只显示、不可选——放一个能改的下拉等于承诺一件做不到的事。 -->
-        <div class="segmented" data-count="2" role="group" aria-label="渠道凭据">
-          <button id="channel-openai-tab" class="seg active" data-channel="gemini">Gemini</button>
-          <button id="channel-bfl-tab" class="seg" data-channel="bfl">FLUX</button>
-        </div>
+        <div id="channel-grid" class="channel-grid" role="group" aria-label="全部图像渠道"></div>
         <div id="channel-openai" class="channel-body">
+          <div class="channel-edit-head">
+            <span id="editing-head-title" class="channel-edit-title">编辑渠道</span>
+            <button id="delete-channel-btn" class="mini danger hidden" type="button">删除此渠道</button>
+          </div>
+          <label for="channel-name">渠道简称 · 可留空<input id="channel-name" autocomplete="off" placeholder="如：Comfly 或 官方"></label>
+          <span class="field-label">接口协议</span>
+          <div id="proto-buttons" class="segmented" data-count="4" role="group" aria-label="接口协议">
+            <button class="seg active" data-proto="auto" type="button">自动</button>
+            <button class="seg" data-proto="native" type="button">原生 v1beta</button>
+            <button class="seg" data-proto="openai" type="button">Images /v1</button>
+            <button class="seg" data-proto="chat" type="button">Chat /v1</button>
+          </div>
           <label for="base-url">服务地址<input id="base-url" autocomplete="off" placeholder="https://generativelanguage.googleapis.com"></label>
-          <label for="openai-key">API Key<input id="openai-key" type="password" autocomplete="off" placeholder="输入后保存，不在面板回显"></label>
-          <label for="openai-model">Gemini 模型<select id="openai-model"></select></label>
-          <label id="openai-model-custom-wrap" class="hidden" for="openai-model-custom">自定义模型名<input id="openai-model-custom" autocomplete="off" placeholder="渠道文档里的模型 ID"></label>
-          <label for="channel-name">显示名称 · 可留空<input id="channel-name" autocomplete="off" placeholder="默认显示「Gemini」"></label>
+          <label for="openai-key">API Key<input id="openai-key" type="password" autocomplete="off" placeholder="输入后独立加密保存，不覆盖其他渠道"></label>
+          <span class="field-label">此渠道启用的模型（点击点亮）</span>
+          <div id="model-route-pills" class="model-pick-track"></div>
+          <div class="custom-add-row">
+            <input id="new-model-id" autocomplete="off" placeholder="自定义模型 ID（如第三方别名）">
+            <button id="add-model-btn" class="mini" type="button">＋ 添加</button>
+          </div>
         </div>
         <div id="channel-bfl" class="channel-body hidden">
+          <div class="channel-edit-head">
+            <span class="channel-edit-title">编辑渠道 · FLUX 扩图专用</span>
+          </div>
           <label for="bfl-key">API Key<input id="bfl-key" type="password" autocomplete="off" placeholder="bfl_ 开头，输入后保存，不在面板回显"></label>
           <label for="bfl-base-url">服务地址 · 留空用官方<input id="bfl-base-url" autocomplete="off" placeholder="https://api.bfl.ai"></label>
-          <p class="hint">FLUX 只用于扩图，走参数化的 expand 端点，没有模型可选。</p>
+          <p class="hint">常规扩图（≤3MP）固定走 FLUX；超过 3MP 自动借道主面板选中的模型渠道。</p>
           <label for="bfl-name">显示名称 · 可留空<input id="bfl-name" autocomplete="off" placeholder="默认显示「FLUX」"></label>
         </div>
         <div class="channel-actions">
-          <button id="save-channel" class="primary">保存</button>
-          <button id="test-channel" class="secondary">测试连通</button>
+          <button id="save-channel" class="primary" type="button">保存</button>
+          <button id="test-channel" class="secondary" type="button">测试连通</button>
         </div>
         <p id="channel-status" class="status"></p>
         <p id="test-status" class="status"></p>
-        <p class="hint">API Key 存在系统凭据库，不写进配置文件。</p>
+        <p class="hint">每条渠道的 API Key 独立存在系统凭据库，删除渠道同步从主面板移除。</p>
       </div>
 
       <div class="group">

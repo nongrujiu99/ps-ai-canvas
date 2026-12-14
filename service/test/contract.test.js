@@ -121,12 +121,12 @@ test('拆层的层数只在 3~6 之间，且一定有默认值', () => {
   assert.throws(() => validateJob({ operation: 'decompose', image, layers: '很多' }), { code: 'INVALID_LAYERS' });
 });
 
-test('拆层不接受选区与档位：它们是「整个画面」的操作', () => {
+test('拆层与抠图不接受选区与输出档位，但支持质量档；溶图支持 softMask', () => {
   assert.throws(() => validateJob({ operation: 'decompose', image, mask }), { code: 'UNSUPPORTED_OPTION' });
   assert.throws(() => validateJob({ operation: 'decompose', image, tier: '2K' }), { code: 'UNSUPPORTED_OPTION' });
-  // 质量档目前只给编辑/溶图：拆层与抠图的界面没有这个旋钮，收下就成了「假旋钮」。
-  assert.throws(() => validateJob({ operation: 'decompose', image, quality: 'high' }), { code: 'UNSUPPORTED_OPTION' });
-  assert.throws(() => validateJob({ operation: 'cutout', image, quality: 'high' }), { code: 'UNSUPPORTED_OPTION' });
+  assert.equal(validateJob({ operation: 'decompose', image, quality: 'high' }).quality, 'high');
+  assert.equal(validateJob({ operation: 'cutout', image, quality: 'minimal' }).quality, 'minimal');
+  assert.equal(validateJob({ operation: 'editMasked', image, mask, prompt: 'blend', softMask: true }).softMask, true);
 });
 
 // 放大两条路（v1.24.3）：方式决定走超分还是重绘，强度只属于重绘。

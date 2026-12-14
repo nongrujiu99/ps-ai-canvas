@@ -117,7 +117,7 @@
 }
 
 *{box-sizing:border-box}
-html,body{height:100%;overflow-y:auto;overflow-x:hidden}
+html,body{height:auto;min-height:100%;overflow-y:auto;overflow-x:hidden}
 body{margin:0;min-width:280px;background:var(--bg)}
 .panel{padding:14px 14px 22px;max-width:520px;margin:0 auto}
 
@@ -167,10 +167,32 @@ h1{font-size:14px;line-height:1.25;margin:0;font-weight:600;letter-spacing:.01em
  * **再加模式必须同时改列数、减字或换排布**：列数是写死的 repeat(6,1fr)，
  * 只加按钮不会多出一列，第 7 个会掉进隐式行变成两行；即便把列数改成 7，
  * 每格也只剩 33px（余量 5px），两个字已经贴边。 */
-.modes{display:grid;grid-template-columns:repeat(6,1fr);grid-gap:2px;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:3px;margin-bottom:16px}
+.modes{display:grid;grid-template-columns:repeat(6,1fr);grid-gap:2px;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:3px;margin-bottom:8px}
 .mode{border:0;border-radius:7px;background:transparent;color:var(--text-dim);padding:8px 2px;cursor:pointer;font:inherit;font-size:12px;min-height:32px;transition:background .12s,color .12s}
 .mode:hover{color:var(--text-bright)}
 .mode.active{background:var(--surface-3);color:var(--text-bright);font-weight:600;box-shadow:inset 0 -2px 0 0 var(--accent)}
+
+/* ── 渠道与模型满宽分段轨（紧跟模式栏下方，与 .modes 100% 同宽对齐）── */
+.route-switcher{margin:0 0 14px}
+.track{display:flex;flex-wrap:wrap;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:2px}
+.track+.track{margin-top:4px}
+.track-item{flex:1 1 30%;min-width:0;border:0;border-radius:7px;background:transparent;color:var(--text-dim);padding:5px 6px;min-height:26px;cursor:pointer;font:inherit;font-size:11.5px;line-height:1.25;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s,color .12s}
+.track-item:hover{color:var(--text-bright)}
+.track-item.active{background:var(--surface-3);color:var(--text-bright);font-weight:600;box-shadow:inset 0 -2px 0 0 var(--accent)}
+.track-item.warn-item{color:var(--warn)}
+.track-sub.track{padding:2px;border-radius:8px}
+.track-sub .track-item{font-size:11px;min-height:24px;padding:4px 6px}
+
+.route-readout{display:flex;align-items:center;justify-content:space-between;width:100%;padding:6px 10px;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;font:inherit;font-size:11.5px;color:var(--text-dim);text-align:left;cursor:pointer;transition:border-color .12s}
+.route-readout:hover{border-color:var(--line-strong)}
+.route-readout-name{font-weight:600;color:var(--text-bright);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.route-readout-tag{flex:none;margin-left:8px;font-size:11px;color:var(--text-mute);font-variant-numeric:tabular-nums}
+.route-readout.ok .route-readout-tag{color:var(--ok)}
+.route-readout.warn .route-readout-tag{color:var(--warn)}
+.route-readout.error .route-readout-tag{color:var(--err)}
+
+.route-empty{display:block;width:100%;padding:7px 10px;border:1px dashed var(--line-strong);border-radius:9px;background:var(--surface);color:var(--text-dim);font:inherit;font-size:11.5px;text-align:center;cursor:pointer;transition:border-color .12s,color .12s}
+.route-empty:hover{border-color:var(--accent);color:var(--accent)}
 
 /* ── 字段 ──────────────────────────────────────────────────── */
 .field-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:7px}
@@ -195,13 +217,9 @@ input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-
 button:focus-visible,summary:focus-visible,label:focus-visible{outline:0;box-shadow:inset 0 0 0 1px var(--focus-line)}
 .legacy-focus button:focus,.legacy-focus summary:focus,.legacy-focus label:focus{outline:0;box-shadow:inset 0 0 0 1px var(--focus-line)}
 /* box-shadow 只有一条属性，焦点线会顶掉选中项的底部指示条，这里把两条叠回去。 */
-.mode.active:focus-visible,.legacy-focus .mode.active:focus{outline:0;box-shadow:inset 0 0 0 1px var(--focus-line),inset 0 -2px 0 0 var(--accent)}
-/* CEP 61 没有 :focus-visible，鼠标点完焦点会一直停在那里。main.js 记着「最后一次输入
- * 是鼠标还是键盘」：鼠标点过就加 .pointer，把焦点线撤掉——点完不该在界面上留痕迹。
- * 注意每条都要写 outline:0：不写就轮到浏览器自己那圈 1px auto 白框（实测是 238 灰白），
- * 那比原来的琥珀框还显眼。 */
+.mode.active:focus-visible,.legacy-focus .mode.active:focus,.track-item.active:focus-visible,.legacy-focus .track-item.active:focus,.channel-card-btn.active:focus-visible,.legacy-focus .channel-card-btn.active:focus,.model-pick-btn.bound:focus-visible,.legacy-focus .model-pick-btn.bound:focus{outline:0;box-shadow:inset 0 0 0 1px var(--focus-line),inset 0 -2px 0 0 var(--accent)}
 .legacy-focus.pointer button:focus,.legacy-focus.pointer summary:focus,.legacy-focus.pointer label:focus{outline:0;box-shadow:none}
-.legacy-focus.pointer .mode.active:focus{outline:0;box-shadow:inset 0 -2px 0 0 var(--accent)}
+.legacy-focus.pointer .mode.active:focus,.legacy-focus.pointer .track-item.active:focus,.legacy-focus.pointer .channel-card-btn.active:focus,.legacy-focus.pointer .model-pick-btn.bound:focus{outline:0;box-shadow:inset 0 -2px 0 0 var(--accent)}
 
 /* ── 扩图倍率：画布框里的十字 ─────────────────────────────────
  * 四个数字原来排成一行，用「上 右 下 左」四个字标注，读起来要在大脑里翻译一次方向。
@@ -345,7 +363,7 @@ details[open] summary{color:var(--text)}
  * 百分比会按裁切框算，图会被压扁；为什么不用 clip-path——UXP 的 CSS 子集不保证支持，
  * 而不支持时的表现是「整张结果盖住底图」，滑块拖了没反应。
  * --cmp-w / --cmp-x 是几何读数（同 img.src 的处境），不是外观；颜色与显示仍只由 CSS 决定。 */
-.viewer{position:fixed;top:0;right:0;bottom:0;left:0;background:var(--bg);padding:14px 14px 22px;overflow:auto;z-index:2;display:flex;flex-direction:column}
+.viewer{position:static;background:var(--bg);padding:0;overflow:visible;display:flex;flex-direction:column}
 .viewer .settings-head{flex:none}
 .viewer-tools{display:flex;align-items:center}
 .viewer-tools .mini{margin-left:0;margin-right:8px}
@@ -379,7 +397,7 @@ details[open] summary{color:var(--text)}
  * 原来是一段三句话的说明 + 一个整宽的「启动本地服务」按钮占据首屏，渠道设置被推到下面。
  * 现在说明压成一句放在渠道表单底部（Key 存哪，是信任问题，得留着）。
  * 不用 inset:0 —— 那是 Chromium 87+ 的简写，老 CEP 会把整条规则丢掉，设置页会缩成内容宽。 */
-.settings{position:fixed;top:0;right:0;bottom:0;left:0;background:var(--bg);padding:14px 14px 28px;overflow:auto;z-index:2}
+.settings{position:static;background:var(--bg);padding:0;overflow:visible}
 .settings-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
 .settings-head h2{margin:0;font-size:14px;font-weight:600;letter-spacing:.02em;color:var(--text-bright)}
 .hidden{display:none!important}
@@ -407,8 +425,38 @@ details[open] summary{color:var(--text)}
    启动按钮放在分组标题右侧（标题即作用域），不占一整行。 */
 .mini{flex:none;margin-left:10px;padding:4px 9px;border:1px solid var(--line-strong);border-radius:6px;background:transparent;color:var(--text-dim);font:inherit;font-size:11px;cursor:pointer}
 .mini:hover{border-color:var(--accent);color:var(--accent)}
+.mini.danger{border-color:rgba(232,115,94,.45);color:var(--err)}
+.mini.danger:hover{border-color:var(--err);background:rgba(232,115,94,.12);color:var(--err)}
 .manual-token{margin-top:14px;border-top:1px solid var(--line)}
 .manual-token[open] summary{margin-bottom:10px}
+
+/* ── 多渠道按钮网格与模型点亮轨（设置页）───────────────────── */
+.channel-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:6px;margin:0 0 12px}
+.channel-card-btn{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;min-width:0;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text-dim);font:inherit;text-align:left;cursor:pointer;transition:background .12s,border-color .12s,color .12s}
+.channel-card-btn:hover{background:var(--surface-2);border-color:var(--line-strong);color:var(--text-bright)}
+.channel-card-btn.active{background:var(--surface-3);border-color:var(--line-strong);color:var(--text-bright);box-shadow:inset 0 -2px 0 0 var(--accent)}
+.channel-card-btn.add-btn{border-style:dashed;border-color:var(--line-strong);align-items:center;justify-content:center;color:var(--text-dim);min-height:42px;font-size:11.5px;font-weight:600}
+.channel-card-btn.add-btn:hover{border-color:var(--accent);color:var(--accent)}
+.channel-card-btn.add-btn.active{border-style:solid;border-color:var(--line-strong);color:var(--text-bright)}
+.ch-btn-top{display:flex;align-items:center;justify-content:space-between;width:100%;min-width:0}
+.ch-btn-title{font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ch-btn-dot{flex:none;width:5px;height:5px;margin-left:6px;border-radius:50%;background:var(--ok)}
+.ch-btn-dot.warn{background:var(--warn)}
+.ch-btn-meta{display:block;width:100%;margin-top:2px;font-size:10px;color:var(--text-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.channel-card-btn.active .ch-btn-meta{color:var(--text-dim)}
+
+.channel-edit-head{display:flex;align-items:center;justify-content:space-between;margin:2px 0 10px;padding-top:10px;border-top:1px solid var(--line)}
+.channel-edit-title{font-size:11px;font-weight:600;color:var(--text-dim);letter-spacing:.04em}
+.field-label{display:block;margin:0 0 6px;font-size:11px;font-weight:600;color:var(--text-dim);letter-spacing:.03em}
+
+.model-pick-track{display:flex;flex-wrap:wrap;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:2px;margin:0 0 8px}
+.model-pick-btn{flex:1 1 30%;min-width:0;margin:1px;border:0;border-radius:6px;background:transparent;color:var(--text-dim);padding:6px 6px;font:inherit;font-size:11.5px;cursor:pointer;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s,color .12s}
+.model-pick-btn:hover{color:var(--text-bright)}
+.model-pick-btn.bound{background:var(--surface-3);color:var(--text-bright);font-weight:600;box-shadow:inset 0 -2px 0 0 var(--accent)}
+
+.custom-add-row{display:flex;align-items:center;margin:0 0 12px}
+.custom-add-row input{flex:1 1 auto;min-width:0;margin-top:0}
+.custom-add-row .mini{margin-left:6px;padding:6px 10px;height:32px}
 
 /* ── 分段控件（设置页的渠道切换）───────────────────────────── */
 .segmented{display:grid;grid-template-columns:1fr 1fr;grid-gap:2px;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:3px;margin-bottom:12px}

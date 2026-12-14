@@ -276,10 +276,11 @@ test('v1 配置会被迁移：openai 块成为 gemini，aliyun 块被丢弃', ()
     bfl: { model: 'flux-2-pro-preview' }
   };
   const next = migrate(legacy);
-  assert.equal(next.version, 4);
-  assert.deepEqual(next.gemini.openai, undefined);
-  assert.equal(next.gemini.baseUrl, 'https://relay.example.com/v1');
-  assert.equal(next.gemini.name, '我的中转站');
+  assert.equal(next.version, 5);
+  assert.equal(next.channels.length, 1);
+  assert.equal(next.channels[0].baseUrl, 'https://relay.example.com/v1');
+  assert.equal(next.channels[0].name, '我的中转站');
+  assert.equal(next.channels[0].credTarget, 'Studio.AiImg.ThirdParty');
   assert.equal(next.bfl.model, 'flux-2-pro-preview');
   assert.equal(Object.prototype.hasOwnProperty.call(next, 'generate'), false, 'v3 不再存文生图路由');
   assert.equal(Object.prototype.hasOwnProperty.call(next, 'aliyun'), false, 'aliyun 块必须被丢掉');
@@ -290,7 +291,7 @@ test('v1 配置会被迁移：openai 块成为 gemini，aliyun 块被丢弃', ()
 // 所以只搬 bfl 凭据块——扩图本来就走它，行为不变。
 test('v1 里 kind=bfl 的用户升级后只留凭据，不再有文生图字段', () => {
   const next = migrate({ kind: 'bfl', bfl: { model: 'flux-pro-1.1' } });
-  assert.equal(next.version, 4);
+  assert.equal(next.version, 5);
   assert.equal(next.bfl.model, 'flux-pro-1.1');
   assert.equal(Object.prototype.hasOwnProperty.call(next, 'generate'), false);
 });
@@ -319,11 +320,11 @@ test('迁移结果会写回磁盘：aliyun 块不再留在配置里', async () =
   const store = createChannelStore({ dir, gemini: fakeStore(), bfl: fakeStore() });
   await store.describe();
   const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'channel.json'), 'utf8'));
-  assert.equal(onDisk.version, 4);
+  assert.equal(onDisk.version, 5);
   assert.equal(Object.prototype.hasOwnProperty.call(onDisk, 'aliyun'), false);
-  // 旧 openai 块就是现在的 gemini 块，一个字都不能丢——那是用户测通过的配置。
-  assert.equal(onDisk.gemini.model, 'gemini-3.1-flash-image');
-  assert.equal(onDisk.gemini.baseUrl, 'https://aiplatform.googleapis.com/v1');
+  // 旧 openai 块迁移为 channels[0]，一个字都不能丢——那是用户测通过的配置。
+  assert.equal(onDisk.channels[0].models[0], 'gemini-3.1-flash-image');
+  assert.equal(onDisk.channels[0].baseUrl, 'https://aiplatform.googleapis.com/v1');
   assert.equal(onDisk.bfl.model, 'flux-pro-1.1');
 });
 
@@ -334,7 +335,12 @@ test('resolveDraft builds a testable draft from unsaved panel input', async () =
   const store = createChannelStore({ dir, gemini, bfl: fakeStore() });
 
   const draft = await store.resolveDraft({ kind: 'openai', baseUrl: 'https://ai.example.com/v1', apiKey: 'sk-typed', model: 'gemini-3.1-flash-image', sizeMode: 'tier' });
-  assert.deepEqual(draft, { kind: 'openai', baseUrl: 'https://ai.example.com/v1', model: 'gemini-3.1-flash-image', apiKey: 'sk-typed', sizeMode: 'tier' });
+  assert.equal(draft.kind, 'openai');
+  assert.equal(draft.baseUrl, 'https://ai.example.com/v1');
+  assert.equal(draft.model, 'gemini-3.1-flash-image');
+  assert.equal(draft.apiKey, 'sk-typed');
+  assert.equal(draft.sizeMode, 'tier');
+  assert.equal(draft.protocol, 'openai');
   assert.equal(gemini.peek(), null, '测试不应该写凭据库');
   assert.equal(fs.existsSync(path.join(dir, 'channel.json')), false, '测试不应该写 channel.json');
 });
@@ -447,7 +453,7 @@ test('readiness 按操作判断，缺什么就说缺什么', async () => {
 test('describe 一次回两块配置和路由表，面板切 tab 才能立刻回填', async () => {
   const store = createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore() });
   const view = await store.describe();
-  assert.equal(view.version, 4);
+  assert.equal(view.version, 5);
   for (const key of ['gemini', 'bfl']) {
     assert.ok(view[key], '缺少 ' + key + ' 块');
     assert.equal(typeof view[key].hasKey, 'boolean');
@@ -472,12 +478,12 @@ test('凭据脚本的白名单覆盖代码里用到的每一个凭据槽', () =>
   assert.ok(targets.has('Studio.AiImg.BFL'), 'BFL 用自己的槽');
   const pattern = /ValidatePattern\('(\^Studio[^']+\$)'\)/.exec(script);
   assert.ok(pattern, '没找到校验正则，脚本结构可能变了');
-  const names = pattern[1].split('|').map((x) => x.replace(/[\^\$\\(\).]/g, '')).filter(Boolean);
+  const re = new RegExp(pattern[1]);
   for (const target of targets) {
-    const leaf = target.replace('Studio.AiImg.', '');
+    const sample = target.endsWith('.') ? target + 'sample-1' : target;
     assert.ok(
-      pattern[1].includes(leaf),
-      '凭据脚本不认识 ' + target + '：代码里在用它，但 ValidatePattern 白名单只有 ' + names.join(' / ')
+      re.test(sample),
+      '凭据脚本不认识 ' + target + '：代码里在用它，但 ValidatePattern 不匹配 ' + sample
     );
   }
 });
@@ -490,28 +496,30 @@ test('配置形状升到 v3：不再存「文生图用哪个」，路由表也�
   const store = createChannelStore({ dir, gemini: fakeStore(), bfl: fakeStore() });
   const view = await store.describe();
 
-  assert.equal(view.version, 4);
+  assert.equal(view.version, 5);
   assert.deepEqual(Object.keys(view.routes).sort(), ['cutout', 'decompose', 'editMasked', 'editWhole', 'expand', 'upscale']);
   assert.equal(view.gemini.sizeMode, undefined, '尺寸模式属于文生图，不该再回给面板');
 
   await store.save({ gemini: { ...GEMINI_BLOCK } });
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'channel.json'), 'utf8'));
-  assert.equal(saved.version, 4);
+  assert.equal(saved.version, 5);
   assert.equal(Object.prototype.hasOwnProperty.call(saved, 'generate'), false, 'generate 必须从磁盘上消失');
 });
 
-test('v2 配置迁移到 v3：generate 被清掉，凭据与内部字段原样保留', () => {
+test('v2 配置迁移到 v5：generate 被清掉，凭据迁移为默认渠道并保留 BFL', () => {
   const next = migrate({
     version: 2,
     generate: 'bfl',
     gemini: { baseUrl: 'https://aiplatform.googleapis.com/v1', model: 'gemini-3.1-flash-image', sizeMode: 'tier' },
     bfl: { baseUrl: 'https://api.bfl.ai', model: 'flux-pro-1.1' }
   });
-  assert.equal(next.version, 4);
+  assert.equal(next.version, 5);
   assert.equal(Object.prototype.hasOwnProperty.call(next, 'generate'), false);
-  // bfl.model 仍留在配置里：BFL 探针把它当「用户填的模型名」回显。
-  // sizeMode 则彻底不存了——它由模型名推导（sizeModeFor）。
-  assert.equal(next.gemini.sizeMode, undefined, 'v4 起尺寸拼法由模型推导，不再存');
+  assert.equal(next.channels.length, 1);
+  assert.equal(next.channels[0].id, 'default');
+  assert.equal(next.channels[0].credTarget, 'Studio.AiImg.ThirdParty');
+  assert.deepEqual(next.channels[0].models, ['gemini-3.1-flash-image']);
+  assert.equal(next.channels[0].sizeMode, undefined, 'v4+ 尺寸拼法由模型推导，不再存');
   assert.equal(next.bfl.model, 'flux-pro-1.1');
 });
 
@@ -534,8 +542,8 @@ test('尺寸拼法不再存盘，也不再出现在对外视图里', async () =>
   await store.save({ gemini: { ...GEMINI_BLOCK, sizeMode: 'pixels' } });
 
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'channel.json'), 'utf8'));
-  assert.equal(saved.version, 4);
-  assert.equal(saved.gemini.sizeMode, undefined, '面板发过来的 sizeMode 也不该被存下来');
+  assert.equal(saved.version, 5);
+  assert.equal(saved.channels[0].sizeMode, undefined, '面板发过来的 sizeMode 也不该被存下来');
 
   const view = await store.describe();
   assert.equal(view.gemini.sizeMode, undefined, '对外视图不暴露（面板没有这个控件）');

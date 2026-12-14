@@ -6,7 +6,7 @@ const uxp = require('uxp');
 const { createHost } = require('./photoshop-host');
 const { createClient } = require('./service-client');
 const { createController } = require('./panel');
-const { createChannelView, providerSummary, upscaleNote } = require('./channel-view');
+const { createChannelView, renderRouteSwitcher, providerSummary, upscaleNote } = require('./channel-view');
 const { createCompareView } = require('./compare-view');
 const BlendPresets = require('./blend-presets');
 
@@ -274,8 +274,8 @@ function modeChanged(mode) {
   document.querySelectorAll('.mode').forEach((button) => button.classList.toggle('active', button.getAttribute('data-mode') === mode));
   $('expand-directions').classList.toggle('hidden', mode !== 'expand');
   $('whole-row').classList.toggle('hidden', mode !== 'edit');
-  // 质量档只有编辑与溶图有：放大走 UPSCALE（忽略思考等级），扩图走 FLUX。
-  $('quality-row').classList.toggle('hidden', mode !== 'edit' && mode !== 'blend');
+  // 质量档用于编辑、溶图、抠图与分层（放大走 UPSCALE，扩图走 FLUX）。
+  $('quality-row').classList.toggle('hidden', mode !== 'edit' && mode !== 'blend' && mode !== 'cutout' && mode !== 'decompose');
   $('upscale-row').classList.toggle('hidden', mode !== 'upscale');
   $('upscale-note').classList.toggle('hidden', mode !== 'upscale');
   paintUpscaleRows(mode);
@@ -476,6 +476,7 @@ async function refreshDocument() {
     $('document').textContent = text;
     $('document').title = `${text} · RGB 8 位`;
     updateRunButton();
+    repaintProvider();
   } catch (error) { $('document').textContent = error.message; }
 }
 async function quickRoute() {
@@ -493,29 +494,43 @@ async function quickRoute() {
   } catch (error) { showError(error); }
 }
 
-// 顶部渠道条：打开面板就能看到「连没连上 / 走哪个渠道 / 当前模型」。
-// 这些信息原来只埋在设置页里，用户往往是点了生成、失败之后才发现 Key 没填。
-// 文案判定在共享模块里（两端同一份），这里只管把结果画到 DOM 上。
-// 一行拆两段：label 是固定类别，detail 是变化的那半截（模型名 / 下一步动作）。
-// detail 由 CSS 画成胶囊并用 tone 上色，所以状态色只出现在这一处。
-function paintProvider(label, detail, tone, title) {
-  const button = $('provider');
-  $('provider-label').textContent = label;
-  $('provider-chip').textContent = detail || '';
-  button.className = 'provider' + (tone ? ' ' + tone : '');
-  button.title = title || (detail ? `${label} · ${detail}` : label) + '　点击查看或修改';
+function openSettings() {
+  if ($('main-view')) $('main-view').classList.add('hidden');
+  $('settings').classList.remove('hidden');
+  channelView.load();
+}
+function closeSettings() {
+  $('settings').classList.add('hidden');
+  if ($('main-view')) $('main-view').classList.remove('hidden');
+  refreshProvider();
 }
 
-// 渠道视图缓存：渠道是按操作分配的，切模式时顶部这一行要跟着换内容，
-// 但没必要每切一次就重新请求一次 /v1/channel。
+function paintProvider(label, detail, tone) {
+  renderRouteSwitcher($('route-switcher'), null, controller.state().mode, lastCtx, {
+    errorLabel: label,
+    errorTag: detail || '点此查看',
+    errorTone: tone || 'error',
+    onOpenSettings: openSettings
+  });
+}
+
 let lastChannelView = null;
+
+async function selectActiveRoute(channelId, model) {
+  try {
+    lastChannelView = await service.saveChannel({ activeChannelId: channelId, activeModel: model });
+    repaintProvider();
+  } catch (error) { showError(error); }
+}
 
 function repaintProvider() {
   if (!lastChannelView) return;
-  const info = providerSummary(lastChannelView, controller.state().mode);
-  paintProvider(info.label, info.detail, info.tone, info.text);
-  // 渠道换了模型（NB3 ⇄ 3-pro-image），放大提示条的说法就得跟着换。
-  paintUpscaleNote();
+  const mode = controller.state().mode;
+  renderRouteSwitcher($('route-switcher'), lastChannelView, mode, lastCtx, {
+    onSelect: selectActiveRoute,
+    onOpenSettings: openSettings
+  });
+  paintUpscaleRows(mode);
 }
 
 async function refreshProvider() {
@@ -524,11 +539,10 @@ async function refreshProvider() {
     lastChannelView = await service.channel();
     repaintProvider();
   } catch (error) {
-    // 连不上和「连接码不对」要分开：前者要去开服务，后者只要重填码。
+    lastChannelView = null;
     const message = (error && error.message) || '';
-    // UXP 沙箱不允许起进程，这里没法像 CEP 那样一键启动，文案不能暗示可以。
-    if (/连接码无效/.test(message)) paintProvider('连接码无效', '点此重新填写', 'error', message);
-    else paintProvider('本地服务未连接', '点此查看', 'error', message || '无法连接本地服务');
+    if (/连接码无效/.test(message)) paintProvider('连接码无效', '点此重新填写', 'error');
+    else paintProvider('本地服务未连接', '点此查看', 'error');
   }
 }
 
@@ -610,20 +624,17 @@ $('cancel').addEventListener('click', () => controller.cancel().catch(showError)
 // 分层只有一个「应用」动作：一次把 N 层铺上去、一条历史记录。参数 0 只是占位，
 // accept() 在 decompose 分支里根本不看它（它铺的是 state.previews 全部）。
 if ($('apply-all-btn')) $('apply-all-btn').addEventListener('click', () => controller.accept(0).catch(showError));
-// 渠道切换放在面板里：换中转站/换模型不用改 openai.env、不用重开终端。
-const channelView = createChannelView({ $, service });
+const channelView = createChannelView({
+  $,
+  service,
+  onChanged: (view) => { lastChannelView = view; repaintProvider(); }
+});
 channelView.bind();
 $('settings-toggle').addEventListener('click', () => {
-  const hidden = $('settings').classList.toggle('hidden');
-  // 每次打开设置页都重新拉一次：渠道可能在别处（改过配置文件）已经变了。
-  if (!hidden) channelView.load();
+  if ($('settings').classList.contains('hidden')) openSettings();
+  else closeSettings();
 });
-$('settings-close').addEventListener('click', () => { $('settings').classList.add('hidden'); refreshProvider(); });
-// 整条可点：状态是「未连接」「未填 Key」时，用户的第一反应就是去改，别让他找齿轮。
-$('provider').addEventListener('click', () => {
-  $('settings').classList.remove('hidden');
-  channelView.load();
-});
+$('settings-close').addEventListener('click', closeSettings);
 $('save-token').addEventListener('click', () => {
   try {
     service.setToken($('client-token').value);

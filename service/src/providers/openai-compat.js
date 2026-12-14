@@ -310,7 +310,7 @@ const DEFAULT_DOWNLOAD_RETRY_DELAY_MS = 400;
 // 下载超时单独一套：图片 CDN 通常很快，卡住就是卡住了，没必要陪着等 5 分钟。
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 60 * 1000;
 
-function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model = 'gpt-image-1', allowedSizes = DEFAULT_ALLOWED_SIZES, maxPixels = 4 * 1024 * 1024, requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, imageField = 'image', maskField = 'mask', sizeMode = 'pixels', sizeParam = 'size', tierParam = 'image_size', aspectRatio, upstreamRetries = DEFAULT_UPSTREAM_RETRIES, upstreamRetryDelayMs = DEFAULT_UPSTREAM_RETRY_DELAY_MS, poolRetries = DEFAULT_POOL_RETRIES, poolRetryDelays = DEFAULT_POOL_RETRY_DELAYS, connectRetries = DEFAULT_CONNECT_RETRIES, connectRetryDelayMs = DEFAULT_CONNECT_RETRY_DELAY_MS, downloadAttempts = DEFAULT_DOWNLOAD_ATTEMPTS, downloadRetryDelayMs = DEFAULT_DOWNLOAD_RETRY_DELAY_MS, downloadTimeoutMs = DEFAULT_DOWNLOAD_TIMEOUT_MS } = {}) {
+function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model = 'gpt-image-1', protocol = 'openai', allowedSizes = DEFAULT_ALLOWED_SIZES, maxPixels = 4 * 1024 * 1024, requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, imageField = 'image', maskField = 'mask', sizeMode = 'pixels', sizeParam = 'size', tierParam = 'image_size', aspectRatio, upstreamRetries = DEFAULT_UPSTREAM_RETRIES, upstreamRetryDelayMs = DEFAULT_UPSTREAM_RETRY_DELAY_MS, poolRetries = DEFAULT_POOL_RETRIES, poolRetryDelays = DEFAULT_POOL_RETRY_DELAYS, connectRetries = DEFAULT_CONNECT_RETRIES, connectRetryDelayMs = DEFAULT_CONNECT_RETRY_DELAY_MS, downloadAttempts = DEFAULT_DOWNLOAD_ATTEMPTS, downloadRetryDelayMs = DEFAULT_DOWNLOAD_RETRY_DELAY_MS, downloadTimeoutMs = DEFAULT_DOWNLOAD_TIMEOUT_MS } = {}) {
   const root = normalizeBaseUrl(baseUrl);
   if (typeof apiKey !== 'string' || !apiKey) throw providerError('MISSING_API_KEY', '请先配置接口密钥。');
   if (!model) throw providerError('MISSING_MODEL', '请先配置模型名称。');
@@ -679,7 +679,62 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
     }
   }
 
+  function extractChatImages(payload) {
+    const items = [];
+    const choices = Array.isArray(payload && payload.choices) ? payload.choices : [];
+    for (const ch of choices) {
+      const msg = ch && ch.message;
+      if (!msg) continue;
+      if (Array.isArray(msg.images)) {
+        for (const img of msg.images) {
+          const url = typeof img === 'string' ? img : (img && (img.image_url && img.image_url.url || img.url));
+          if (url) items.push(url.startsWith('data:') ? { b64_json: url.split(',')[1] } : { url });
+        }
+      }
+      if (Array.isArray(msg.content)) {
+        for (const part of msg.content) {
+          const url = part && part.image_url && part.image_url.url;
+          if (url) items.push(url.startsWith('data:') ? { b64_json: url.split(',')[1] } : { url });
+        }
+      } else if (typeof msg.content === 'string') {
+        const dataRe = /data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=]+)/g;
+        let m;
+        while ((m = dataRe.exec(msg.content)) !== null) items.push({ b64_json: m[1] });
+        if (!items.length) {
+          const mdRe = /!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/g;
+          while ((m = mdRe.exec(msg.content)) !== null) items.push({ url: m[1] });
+        }
+      }
+    }
+    if (!items.length) {
+      throw providerError('PROVIDER_EMPTY', 'Chat 协议接口未返回图像内容，请确认该渠道支持在 /v1/chat/completions 返回图片，或切换为「原生 v1beta」协议。');
+    }
+    return { data: items };
+  }
+
   async function sendEdit({ images, mask, prompt, size, count, aspect }) {
+    if (String(protocol || '').toLowerCase() === 'chat') {
+      const content = [{ type: 'text', text: String(prompt || DEFAULT_FILL_PROMPT) }];
+      for (let index = 0; index < images.length; index++) {
+        const shrunk = await shrinkForUpload(images[index]);
+        content.push({
+          type: 'image_url',
+          image_url: { url: `data:${shrunk.type};base64,${shrunk.bytes.toString('base64')}` }
+        });
+      }
+      if (mask) {
+        content.push({
+          type: 'image_url',
+          image_url: { url: `data:image/png;base64,${Buffer.from(mask).toString('base64')}` }
+        });
+      }
+      const payload = await callApi('/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, messages: [{ role: 'user', content }] })
+      });
+      return extractChatImages(payload);
+    }
     const form = new FormData();
     form.append('model', model);
     form.append('prompt', String(prompt || DEFAULT_FILL_PROMPT));
@@ -713,7 +768,7 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
     // 放在最前面：连底图都不必解码。中转站的 /images/edits 是整张重画，而且会缩回
     // 请求尺寸，做不出「放大」——静默降级会让用户拿到一张原尺寸的图，界面还写着成功。
     if (job && job.operation === 'upscale') {
-      throw problem('INVALID_OPERATION', '放大目前只支持 Vertex AI 渠道（服务地址以 aiplatform.googleapis.com 开头）。');
+      throw problem('INVALID_OPERATION', '放大需要原生 Gemini / Vertex 协议（请将渠道协议切换为「原生 v1beta」或使用 Google 官方渠道）。');
     }
     const count = job.n || 1;
     // 四条操作都以底图为前提（契约层已经拦过），这里不必再判 job.image 是否存在。

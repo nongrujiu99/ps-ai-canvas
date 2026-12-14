@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('read', 'write', 'delete')]
     [string]$Operation,
-    [ValidatePattern('^Studio\.AiImg\.(ThirdParty|BFL|Test\.[0-9a-fA-F-]+)$')]
+    [ValidatePattern('^Studio\.AiImg\.(ThirdParty|BFL|Ch\.[A-Za-z0-9._-]+|Test\.[0-9a-fA-F-]+)$')]
     [string]$Target = 'Studio.AiImg.ThirdParty'
 )
 

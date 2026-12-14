@@ -158,13 +158,12 @@ function validateJob(input) {
     throw problem('UNSUPPORTED_OPTION', '只有放大有放大方式与增强强度。');
   }
 
-  // 质量档只属于「让模型改现有画面」的两个操作：放大走 UPSCALE（忽略思考等级，
-  // 传了也不生效，属于假旋钮）、扩图走 FLUX（没有这个概念）。
-  // 与其收下再丢掉，不如明确拒绝——这个项目最忌讳「收了却不生效」。
+  // 质量档用于支持思考等级的操作：编辑 / 溶图 / 抠图 / 拆层。
+  // 放大走 UPSCALE（不吃思考等级）、扩图走 FLUX（无此概念），继续明确拒绝。
   let quality;
   if (input.quality !== undefined) {
-    if (operation !== 'editMasked' && operation !== 'editWhole') {
-      throw problem('UNSUPPORTED_OPTION', '只有选区编辑与整张重绘有质量档。');
+    if (operation !== 'editMasked' && operation !== 'editWhole' && operation !== 'cutout' && operation !== 'decompose') {
+      throw problem('UNSUPPORTED_OPTION', '只有编辑、溶图、抠图与拆层有质量档。');
     }
     quality = String(input.quality).trim().toLowerCase();
     if (!QUALITY_LEVELS.has(quality)) {
@@ -244,7 +243,7 @@ function validateJob(input) {
     operation,
     prompt,
     n,
-    ...(operation === 'editMasked' ? { image: input.image, mask: input.mask } : {}),
+    ...(operation === 'editMasked' ? { image: input.image, mask: input.mask, ...(input.softMask ? { softMask: true } : {}) } : {}),
     ...(operation === 'editWhole' ? { image: input.image, strength: input.strength === undefined ? 0.5 : input.strength } : {}),
     ...(operation === 'expand' ? { image: input.image, ...(scales ? { scales } : { mask: input.mask }), ...(bounds ? { canvasBounds: bounds } : {}) } : {}),
     ...(operation === 'upscale' ? {
