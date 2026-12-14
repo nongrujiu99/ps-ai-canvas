@@ -606,3 +606,56 @@ test('describe().gemini.caps 按模型透出能力，面板不自己猜型号', 
   assert.equal(pro.upscale, false, '3-pro-image 没有超分，放大只能重绘');
   assert.equal(pro.thinking, false, '质量档对它无效，面板要靠这条决定发不发 thinkingLevel');
 });
+
+// ── 防卡顿回归：切模型不反复读 Windows 凭据管理器 ──────────────────────────
+// Windows 上每次读凭据管理器都要拉起一次 powershell.exe（~500ms）。
+// 切模型、切渠道、打开设置页根本没改 Key，如果 describe() 每次都重读凭据，
+// 用户在主面板点一下模型就会卡 1 秒以上。
+test('切换模型与重复 describe 命中凭据缓存，不反复读取；修改 Key 后立刻更新', async () => {
+  function countingStore(initial) {
+    let value = initial ? { ...initial } : null;
+    return {
+      readCount: 0,
+      async read() { this.readCount += 1; return value; },
+      async save(next) { value = { ...next }; },
+      async clear() { value = null; }
+    };
+  }
+  const gemini = countingStore({ apiKey: 'sk-initial' });
+  const bfl = countingStore({ apiKey: 'bfl-initial' });
+  const store = createChannelStore({ dir: tempDir(), gemini, bfl });
+
+  await store.save({
+    channel: {
+      id: 'default',
+      name: 'Gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      protocol: 'native',
+      models: ['gemini-nano-banana-3', 'gemini-3.1-flash-image', 'gemini-3-pro-image'],
+      activate: true
+    }
+  });
+
+  const models = ['gemini-3.1-flash-image', 'gemini-3-pro-image', 'gemini-nano-banana-3', 'gemini-3.1-flash-image', 'gemini-3-pro-image'];
+  for (const m of models) {
+    await store.save({ activeChannelId: 'default', activeModel: m });
+    await store.describe();
+  }
+  assert.ok(gemini.readCount <= 1, `切 5 次模型不应反复读 Gemini 凭据（实际读了 ${gemini.readCount} 次）`);
+  assert.ok(bfl.readCount <= 1, `切 5 次模型不应反复读 BFL 凭据（实际读了 ${bfl.readCount} 次）`);
+
+  // 修改 Key 后缓存必须同步更新，不能读到旧值
+  await store.save({
+    channel: {
+      id: 'default',
+      name: 'Gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      protocol: 'native',
+      apiKey: 'sk-updated',
+      models: ['gemini-nano-banana-3'],
+      activate: true
+    }
+  });
+  const resolved = await store.resolve('editMasked');
+  assert.equal(resolved.apiKey, 'sk-updated');
+});

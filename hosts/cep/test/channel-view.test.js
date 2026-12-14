@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createChannelView, renderRouteSwitcher, providerSummary, upscaleNote, shortModelName } = require('../js/channel-view');
+const { PANEL_VERSION, createChannelView, renderRouteSwitcher, renderVersionInfo, providerSummary, upscaleNote, shortModelName } = require('../js/channel-view');
 
 const IDS = [
   'channel-grid', 'channel-openai', 'channel-bfl', 'editing-head-title', 'delete-channel-btn',
@@ -208,4 +208,96 @@ test('providerSummary and upscaleNote remain accurate across modes and capabilit
   assert.match(upscaleNote(v, 'direct', 'standard'), /保持不变/);
   assert.match(upscaleNote(v, 'redraw', 'strong'), /证件、合同/);
   assert.equal(shortModelName('google/gemini-nano-banana-3'), 'NB3');
+});
+
+test('protocol buttons highlight Vertex AI on aiplatform URL and clear stale test status on edit/save', async () => {
+  const dom = fakeDom();
+  const protoBtns = ['native', 'vertex', 'openai'].map((p) => ({
+    className: 'seg',
+    disabled: false,
+    onclick: null,
+    getAttribute(name) { return name === 'data-proto' ? p : null; }
+  }));
+  dom.nodes['proto-buttons'].querySelectorAll = (sel) => (sel === '.seg' ? protoBtns : []);
+
+  const service = fakeService();
+  const view = createChannelView({ $: dom.$, service });
+  view.bind();
+  await view.load();
+
+  // 模拟之前残留的一条旧测试报错
+  dom.nodes['test-status'].textContent = '连不上旧地址';
+  dom.nodes['test-status'].className = 'status error';
+
+  // 改成 Vertex AI 地址时：Vertex AI 按钮自动点亮，且旧测试红字立刻清空
+  dom.nodes['base-url'].value = 'https://aiplatform.googleapis.com/v1';
+  dom.nodes['base-url'].oninput();
+
+  assert.equal(view.state.protocol, 'vertex');
+  assert.equal(protoBtns[0].className, 'seg');
+  assert.equal(protoBtns[1].className, 'seg active');
+  assert.equal(protoBtns[2].className, 'seg');
+  assert.equal(dom.nodes['protocol-chip'].textContent, 'Vertex AI');
+  assert.equal(dom.nodes['test-status'].textContent, '');
+
+  // 保存成功后也必须清掉旧的测试状态提示
+  dom.nodes['test-status'].textContent = '另一条旧报错';
+  await view.save();
+  assert.equal(dom.nodes['test-status'].textContent, '');
+});
+
+test('preset models adapt to protocol: OpenAI 通用 shows GPT 2.6/2.5/2 + Gemini presets, Vertex hides NB3', async () => {
+  const dom = fakeDom();
+  const protoBtns = ['native', 'vertex', 'openai'].map((p) => ({
+    className: 'seg',
+    disabled: false,
+    onclick: null,
+    getAttribute(name) { return name === 'data-proto' ? p : null; }
+  }));
+  dom.nodes['proto-buttons'].querySelectorAll = (sel) => (sel === '.seg' ? protoBtns : []);
+
+  const service = fakeService();
+  const view = createChannelView({ $: dom.$, service });
+  view.bind();
+  await view.load();
+
+  // 切换到 OpenAI 通用：出现 6 个预设（Gemini 3 个 + GPT 2.6 / 2.5 / 2）
+  protoBtns[2].onclick();
+  const openaiHtml = dom.nodes['model-route-pills'].innerHTML;
+  assert.match(openaiHtml, /gpt-image-2\.6/);
+  assert.match(openaiHtml, /gpt-image-2\.5/);
+  assert.match(openaiHtml, /data-model-id="gpt-image-2"/);
+  assert.match(openaiHtml, /GPT 2\.6/);
+  assert.match(openaiHtml, /GPT 2\.5/);
+  assert.match(openaiHtml, /GPT 2/);
+  assert.match(openaiHtml, /NB3/);
+
+  // 切换到 Vertex AI（清空 draftModels 后）：仅保留 3.1 Flash / 3 Pro
+  view.state.draftModels = ['gemini-3.1-flash-image'];
+  protoBtns[1].onclick();
+  const vertexHtml = dom.nodes['model-route-pills'].innerHTML;
+  assert.equal(vertexHtml.includes('gpt-image-2.6'), false);
+  assert.equal(vertexHtml.includes('gemini-nano-banana-3'), false);
+  assert.match(vertexHtml, /3\.1 Flash/);
+  assert.match(vertexHtml, /3 Pro/);
+
+  assert.equal(shortModelName('gpt-image-2.6'), 'GPT 2.6');
+  assert.equal(shortModelName('gpt-image-2.5'), 'GPT 2.5');
+  assert.equal(shortModelName('gpt-image-2'), 'GPT 2');
+});
+
+test('renderVersionInfo shows matched, mismatched warning, and offline states', () => {
+  const node = makeNode('version-info');
+
+  renderVersionInfo(node, '');
+  assert.match(node.textContent, /本地服务未连接/);
+  assert.equal(node.className, 'version-info');
+
+  renderVersionInfo(node, PANEL_VERSION);
+  assert.equal(node.textContent, `面板 v${PANEL_VERSION} · 服务 v${PANEL_VERSION}`);
+  assert.equal(node.className, 'version-info');
+
+  renderVersionInfo(node, '1.24.1');
+  assert.match(node.textContent, /版本不一致/);
+  assert.equal(node.className, 'version-info warn');
 });

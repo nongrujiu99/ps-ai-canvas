@@ -516,11 +516,50 @@ function paintProvider(label, detail, tone) {
 
 let lastChannelView = null;
 
+let routeSwitchSeq = 0;
+
+function applyOptimisticRoute(view, channelId, model) {
+  if (!view) return view;
+  const next = { ...view, activeChannelId: channelId, activeModel: model };
+  if (Array.isArray(view.channels)) {
+    const found = view.channels.find((c) => c && c.id === channelId);
+    if (found) {
+      const resolvedModel = model || (found.models && found.models[0]) || '';
+      next.activeModel = resolvedModel;
+      next.gemini = {
+        ...(view.gemini || {}),
+        channelId: found.id,
+        name: found.name,
+        baseUrl: found.baseUrl,
+        protocol: found.effectiveProtocol || found.protocol,
+        explicitProtocol: found.protocol,
+        model: resolvedModel,
+        caps: (found.modelCaps && found.modelCaps[resolvedModel]) || (view.gemini && view.gemini.caps),
+        hasKey: found.hasKey
+      };
+    }
+  }
+  return next;
+}
+
 async function selectActiveRoute(channelId, model) {
-  try {
-    lastChannelView = await service.saveChannel({ activeChannelId: channelId, activeModel: model });
+  const prevView = lastChannelView;
+  const seq = ++routeSwitchSeq;
+  if (prevView) {
+    lastChannelView = applyOptimisticRoute(prevView, channelId, model);
     repaintProvider();
-  } catch (error) { showError(error); }
+  }
+  try {
+    const view = await service.saveChannel({ activeChannelId: channelId, activeModel: model });
+    if (seq !== routeSwitchSeq) return;
+    lastChannelView = view;
+    repaintProvider();
+  } catch (error) {
+    if (seq !== routeSwitchSeq) return;
+    lastChannelView = prevView;
+    repaintProvider();
+    showError(error);
+  }
 }
 
 function repaintProvider() {

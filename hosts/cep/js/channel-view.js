@@ -14,21 +14,42 @@
   //   + .model-pick-track 模型点亮轨 + 自定义模型 ID + 删除渠道。
 
   var CONTROLS = ['base-url', 'openai-key', 'channel-name', 'new-model-id', 'add-model-btn', 'delete-channel-btn', 'bfl-key', 'bfl-base-url', 'bfl-name', 'save-channel'];
+  var PANEL_VERSION = '1.25.1';
   var DEFAULT_CHANNEL_NAME = 'Gemini';
   var DEFAULT_BFL_NAME = 'FLUX';
   var LARGE_EXPAND_PIXELS = 3 * 1048576;
 
-  var PRESET_MODELS = [
+  var GEMINI_PRESET_MODELS = [
     { id: 'gemini-nano-banana-3', label: 'NB3' },
     { id: 'gemini-3.1-flash-image', label: '3.1 Flash' },
     { id: 'gemini-3-pro-image', label: '3 Pro' }
   ];
 
+  var VERTEX_PRESET_MODELS = [
+    { id: 'gemini-3.1-flash-image', label: '3.1 Flash' },
+    { id: 'gemini-3-pro-image', label: '3 Pro' }
+  ];
+
+  var GPT_PRESET_MODELS = [
+    { id: 'gpt-image-2.6', label: 'GPT 2.6' },
+    { id: 'gpt-image-2.5', label: 'GPT 2.5' },
+    { id: 'gpt-image-2', label: 'GPT 2' }
+  ];
+
+  var PRESET_MODELS = GEMINI_PRESET_MODELS;
+
+  function presetModelsForProtocol(proto) {
+    var p = String(proto || 'native').trim().toLowerCase();
+    if (p === 'vertex') return VERTEX_PRESET_MODELS;
+    if (p === 'openai' || p === 'chat') return GEMINI_PRESET_MODELS.concat(GPT_PRESET_MODELS);
+    return GEMINI_PRESET_MODELS;
+  }
+
   var PROTOCOL_LABEL = {
     auto: '自动识别',
     native: '原生 v1beta',
     vertex: 'Vertex AI',
-    openai: 'Images /v1',
+    openai: 'OpenAI 通用',
     chat: 'Chat /v1'
   };
 
@@ -43,6 +64,9 @@
     if (/3\.1-flash/i.test(s)) return '3.1 Flash';
     if (/3-pro/i.test(s)) return '3 Pro';
     if (/2\.5-flash/i.test(s)) return '2.5 Flash';
+    if (/^gpt-image-2\.6$/i.test(s)) return 'GPT 2.6';
+    if (/^gpt-image-2\.5$/i.test(s)) return 'GPT 2.5';
+    if (/^gpt-image-2$/i.test(s)) return 'GPT 2';
     var tail = s.indexOf('/') >= 0 ? s.slice(s.lastIndexOf('/') + 1) : s;
     return tail.length > 16 ? tail.slice(0, 15) + '…' : tail;
   }
@@ -78,6 +102,23 @@
     return [];
   }
 
+  function renderVersionInfo(node, serviceVersion) {
+    if (!node) return;
+    var sv = String(serviceVersion || '').trim();
+    if (!sv) {
+      node.textContent = '面板 v' + PANEL_VERSION + ' · 本地服务未连接';
+      node.className = 'version-info';
+      return;
+    }
+    if (sv !== PANEL_VERSION) {
+      node.textContent = '面板 v' + PANEL_VERSION + ' · 服务 v' + sv + '（版本不一致，请重启服务或重装）';
+      node.className = 'version-info warn';
+      return;
+    }
+    node.textContent = '面板 v' + PANEL_VERSION + ' · 服务 v' + sv;
+    node.className = 'version-info';
+  }
+
   function escapeHtml(str) {
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
@@ -90,7 +131,8 @@
       kind: 'gemini',          // 'gemini' | 'bfl'
       editingId: '',           // '' = 新增渠道草稿；否则为已有渠道 id
       locked: false,
-      protocol: 'auto',
+      protocol: 'native',
+      protocolManual: false,
       draftModels: [],
       customModels: [],
       lastView: null
@@ -139,7 +181,8 @@
     }
 
     function allModelCandidates() {
-      var list = PRESET_MODELS.slice();
+      var eff = effectiveProtocol($('base-url') ? $('base-url').value : '', state.protocol);
+      var list = presetModelsForProtocol(eff).slice();
       var seen = {};
       var i;
       for (i = 0; i < list.length; i++) seen[list[i].id] = true;
@@ -255,7 +298,10 @@
         $('openai-key').value = '';
         $('openai-key').placeholder = (ch && ch.hasKey) ? '已独立加密保存，留空则沿用' : '输入后独立加密保存，不覆盖其他渠道';
       }
-      state.protocol = ch ? (ch.protocol || 'auto') : 'auto';
+      var rawProto = ch ? (ch.protocol || 'auto') : 'native';
+      var resolvedProto = ch ? effectiveProtocol(ch.baseUrl || '', rawProto) : 'native';
+      state.protocol = resolvedProto;
+      state.protocolManual = Boolean(ch && rawProto && rawProto !== 'auto');
       state.draftModels = ch && Array.isArray(ch.models) ? ch.models.slice() : ['gemini-nano-banana-3'];
       state.customModels = [];
       paintProtoButtons();
@@ -340,6 +386,7 @@
 
       paintChannelGrid(view);
       syncPaneVisibility();
+      renderVersionInfo($('version-info'), view && view.serviceVersion);
       return view;
     }
 
@@ -349,6 +396,7 @@
         setStatus('当前已配置：' + label(view) + '。');
         return view;
       }, function (error) {
+        renderVersionInfo($('version-info'), '');
         setStatus((error && error.message) || '无法读取渠道设置。', 'error');
       });
     }
@@ -469,6 +517,7 @@
         if (body.channel && view && view.activeChannelId) state.editingId = view.activeChannelId;
         apply(view);
         onChanged(view);
+        setTestStatus('', '');
         setStatus('已保存，主面板已同步生效。', 'ok');
         return view;
       }, function (error) {
@@ -510,6 +559,7 @@
 
     function bind() {
       if ($('save-channel')) $('save-channel').onclick = save;
+      renderVersionInfo($('version-info'), '');
       if ($('test-channel')) $('test-channel').onclick = test;
       if ($('delete-channel-btn')) $('delete-channel-btn').onclick = removeCurrent;
       if ($('add-model-btn')) $('add-model-btn').onclick = addCustomModel;
@@ -521,9 +571,21 @@
           }
         };
       }
+      function onBaseUrlChanged() {
+        var url = $('base-url') ? $('base-url').value : '';
+        var detected = protocolForUrl(url);
+        if (detected === 'native' || detected === 'vertex' || !state.protocolManual) {
+          state.protocol = detected;
+          paintProtoButtons();
+          paintModelPills();
+        } else {
+          paintProtocolChip();
+        }
+        setTestStatus('', '');
+      }
       if ($('base-url')) {
-        $('base-url').oninput = paintProtocolChip;
-        $('base-url').onchange = paintProtocolChip;
+        $('base-url').oninput = onBaseUrlChanged;
+        $('base-url').onchange = onBaseUrlChanged;
       }
       var wrap = $('proto-buttons');
       if (wrap && wrap.querySelectorAll) {
@@ -533,7 +595,10 @@
             return function () {
               if (state.locked) return;
               state.protocol = p;
+              state.protocolManual = true;
               paintProtoButtons();
+              paintModelPills();
+              setTestStatus('', '');
             };
           }(btns[i].getAttribute('data-proto')));
         }
@@ -720,8 +785,10 @@
   }
 
   return {
+    PANEL_VERSION: PANEL_VERSION,
     createChannelView: createChannelView,
     renderRouteSwitcher: renderRouteSwitcher,
+    renderVersionInfo: renderVersionInfo,
     providerSummary: providerSummary,
     upscaleNote: upscaleNote,
     shortModelName: shortModelName

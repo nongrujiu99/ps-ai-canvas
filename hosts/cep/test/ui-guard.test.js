@@ -224,3 +224,55 @@ test('只读倍率框保留实线框体，不许去边框或改成虚线', () =>
   assert.ok(!/border-style/.test(body), '只读态不要改边框样式，实线是四个方向统一的口径');
   assert.match(body, /color:var\(--text-dim\)/, '只读与可编辑的区别只剩数字颜色');
 });
+
+// 280px 窄面板下 4 列分段每格只有 ~60px，放长文案必然挤成省略号（v1.25 踩过「原生 v1b...」的坑）。
+test('窄屏分段控件防挤字：4 列分段只放短词，协议栏保持 3 项明确协议', () => {
+  for (const host of ['cep', 'uxp']) {
+    const html = fs.readFileSync(path.join(root, host, 'index.html'), 'utf8');
+    for (const m of html.matchAll(/<div[^>]*class="[^"]*\bsegmented\b[^"]*"[^>]*data-count="4"[^>]*>([\s\S]*?)<\/div>/g)) {
+      const labels = [...m[1].matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((b) => b[1].trim());
+      for (const text of labels) {
+        assert.ok(text.length <= 4,
+          `${host} 的 4 列分段按钮「${text}」过长（${text.length} 字）：280px 窄面板里会被挤成省略号，请改用 2 列或 3 列`);
+      }
+    }
+    const proto = html.match(/<div id="proto-buttons"[^>]*>([\s\S]*?)<\/div>/);
+    assert.ok(proto, host + ' 缺少 #proto-buttons');
+    assert.match(proto[0], /data-count="3"/, host + ' 的 #proto-buttons 应为 3 列一排');
+    const protos = [...proto[1].matchAll(/data-proto="([^"]+)"/g)].map((x) => x[1]);
+    assert.deepEqual(protos, ['native', 'vertex', 'openai'],
+      host + ' 的接口协议应保留 3 项明确协议（native / vertex / openai）');
+  }
+});
+
+// 绿色包覆盖升级曾因 Copy-Item 不带 \* 通配符，把新版 service 塞进 service\service，
+// 导致面板是新版、后台实际运行的是旧版。把脚本关键防线钉进测试，防止回退。
+test('绿色包安装脚本覆盖升级不会套娃，且包含链接保护与旧服务清理', () => {
+  const script = fs.readFileSync(path.join(root, '..', 'release', 'bundle', 'install.ps1'), 'utf8');
+  assert.equal(
+    /Copy-Item\s+-Path\s+\(Join-Path\s+\$root\s+\$name\)\s+-Destination\s+\(Join-Path\s+\$target\s+\$name\)/.test(script),
+    false,
+    'install.ps1 覆盖 runtime/service 时缺少 \\* 通配符，会导致目标已存在时套娃成 service\\service'
+  );
+  assert.match(script, /Join-Path\s+\$root\s+"\$name\\\*"/, 'install.ps1 必须用 "$name\\*" 通配符覆盖子目录内容');
+  assert.match(script, /ReparsePoint/, 'install.ps1 必须保护开发态 Junction/符号链接，避免误覆写仓库源码');
+  assert.match(script, /Stop-Process/, 'install.ps1 覆盖前必须停掉旧版后台本地服务进程');
+});
+
+// 防止发版时只改了某一个 manifest 或 package.json，导致设置页误报「前后端版本不一致」。
+test('前后端与两端清单版本号五处完全一致', () => {
+  const repoRoot = path.join(root, '..');
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
+  const svcPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'service', 'package.json'), 'utf8')).version;
+  const uxpManifest = JSON.parse(fs.readFileSync(path.join(root, 'uxp', 'manifest.json'), 'utf8')).version;
+  const cepXml = fs.readFileSync(path.join(root, 'cep', 'CSXS', 'manifest.xml'), 'utf8');
+  const cepBundle = (cepXml.match(/ExtensionBundleVersion="([^"]+)"/) || [])[1];
+  const cepExt = (cepXml.match(/<Extension\s+Id="org\.studio\.aiimg\.panel"\s+Version="([^"]+)"/) || [])[1];
+  const { PANEL_VERSION } = require(path.join(root, 'shared', 'channel-view.js'));
+
+  assert.equal(svcPkg, rootPkg, 'service/package.json 与根 package.json 版本不一致');
+  assert.equal(uxpManifest, rootPkg, 'hosts/uxp/manifest.json 与根 package.json 版本不一致');
+  assert.equal(cepBundle, rootPkg, 'CEP ExtensionBundleVersion 与根 package.json 版本不一致');
+  assert.equal(cepExt, rootPkg, 'CEP Extension Version 与根 package.json 版本不一致');
+  assert.equal(PANEL_VERSION, rootPkg, 'channel-view.js 的 PANEL_VERSION 与根 package.json 版本不一致');
+});

@@ -17,13 +17,40 @@ if (Get-Process -Name Photoshop -ErrorAction SilentlyContinue) {
 }
 
 New-Item -ItemType Directory -Force -Path (Join-Path $env:APPDATA 'Adobe\CEP\extensions') | Out-Null
+
+# 如果之前用开发版软链接/目录联结挂过，先只删链接本身，绝不顺着链接把仓库源码覆盖掉。
+if (Test-Path -LiteralPath $target) {
+  $targetItem = Get-Item -LiteralPath $target -Force
+  if ($targetItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    [IO.Directory]::Delete($target, $false)
+  }
+}
+
+# 覆盖前先停掉旧版从该目录拉起的后台本地服务，否则 runtime\node.exe 会被占用，
+# 且旧服务继续常驻会导致「面板已升级、后端仍是旧版」的错配。
+$runningServices = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+  Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($target, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+foreach ($proc in $runningServices) {
+  Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+}
+if ($runningServices) { Start-Sleep -Milliseconds 300 }
+
 New-Item -ItemType Directory -Force -Path $target | Out-Null
 
 # 逐文件覆盖而不是先删目录：升级时能保留用户已经填好的东西，
 # 也不会因为某个文件被占用就整个装不上。
+# 注意：必须带 \* 通配符，否则目标目录已存在时 PowerShell Copy-Item 会套娃复制成
+# service\service 和 runtime\runtime，导致旧版后端完全没被覆盖。
 Copy-Item -Path (Join-Path $root 'extension\*') -Destination $target -Recurse -Force
 foreach ($name in @('runtime', 'service')) {
-  Copy-Item -Path (Join-Path $root $name) -Destination (Join-Path $target $name) -Recurse -Force
+  $subTarget = Join-Path $target $name
+  New-Item -ItemType Directory -Force -Path $subTarget | Out-Null
+  Copy-Item -Path (Join-Path $root "$name\*") -Destination $subTarget -Recurse -Force
+  # 顺手清理旧版安装脚本遗留的套娃目录（service\service、runtime\runtime）
+  $nested = Join-Path $subTarget $name
+  if (Test-Path -LiteralPath $nested) {
+    Remove-Item -LiteralPath $nested -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }
 
 # 相对路径：面板按扩展目录解析，换盘符、换机器都不用改。

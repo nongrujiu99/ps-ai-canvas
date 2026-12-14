@@ -420,6 +420,8 @@ details[open] summary{color:var(--text)}
 /* 渠道表单里的说明文字是最后一个元素，下面紧接 .channel-actions（margin-top 只有 2px）。
  * 不补下边距的话，文字会贴到「保存」按钮上——FLUX 页那块说明就长到换行，视觉上像被裁掉一半。 */
 .channel-body .hint{margin:10px 0 10px}
+.version-info{margin:16px 0 2px;font-size:11px;line-height:1.5;color:var(--text-mute);text-align:center;font-variant-numeric:tabular-nums}
+.version-info.warn{color:var(--warn)}
 
 /* 本地服务：一行状态 + 一个文字按钮。它不是日常路径，只在服务没起来时才有用。
    启动按钮放在分组标题右侧（标题即作用域），不占一整行。 */
@@ -432,7 +434,7 @@ details[open] summary{color:var(--text)}
 
 /* ── 多渠道按钮网格与模型点亮轨（设置页）───────────────────── */
 .channel-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:6px;margin:0 0 12px}
-.channel-card-btn{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;min-width:0;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text-dim);font:inherit;text-align:left;cursor:pointer;transition:background .12s,border-color .12s,color .12s}
+.channel-card-btn{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;width:100%;min-width:0;overflow:hidden;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text-dim);font:inherit;text-align:left;cursor:pointer;transition:background .12s,border-color .12s,color .12s}
 .channel-card-btn:hover{background:var(--surface-2);border-color:var(--line-strong);color:var(--text-bright)}
 .channel-card-btn.active{background:var(--surface-3);border-color:var(--line-strong);color:var(--text-bright);box-shadow:inset 0 -2px 0 0 var(--accent)}
 .channel-card-btn.add-btn{border-style:dashed;border-color:var(--line-strong);align-items:center;justify-content:center;color:var(--text-dim);min-height:42px;font-size:11.5px;font-weight:600}

@@ -183,6 +183,10 @@ function createChannelStore({
   const envConfig = fromEnv(env);
   const locked = envConfig && isLockFlag(env) ? envConfig : null;
   const credCache = new Map();
+  // 进程内凭据缓存：读 Windows 凭据管理器每次要拉起一次 powershell.exe（~500ms），
+  // 切模型/切渠道/打开设置页根本没改 Key，缓存读结果并在 saveKey/clearKey 时同步更新，
+  // 把切换耗时从 ~1 秒降到毫秒级。
+  const keyValueCache = new WeakMap();
 
   function credStoreFor(channel) {
     const target = credTargetFor(channel && channel.id, channel && channel.credTarget);
@@ -216,12 +220,25 @@ function createChannelStore({
   }
 
   async function readKey(store) {
+    if (keyValueCache.has(store)) return keyValueCache.get(store);
     try {
       const value = await store.read();
-      return value && typeof value.apiKey === 'string' && value.apiKey ? value : null;
+      const hit = value && typeof value.apiKey === 'string' && value.apiKey ? value : null;
+      keyValueCache.set(store, hit);
+      return hit;
     } catch {
       return null;
     }
+  }
+
+  async function saveKey(store, apiKey) {
+    await store.save({ apiKey });
+    keyValueCache.set(store, { apiKey });
+  }
+
+  async function clearKey(store) {
+    await store.clear();
+    keyValueCache.set(store, null);
   }
 
   function routeFor(operation) {
@@ -524,7 +541,7 @@ function createChannelStore({
     if (!apiKey && !(await readKey(store))) {
       throw problem('INVALID_CHANNEL', '请填写 API Key。');
     }
-    if (apiKey) await store.save({ apiKey });
+    if (apiKey) await saveKey(store, apiKey);
 
     const record = {
       id,
@@ -551,7 +568,7 @@ function createChannelStore({
     const model = String(block.model || '').trim();
     const apiKey = String(block.apiKey || '').trim();
     if (!apiKey && !(await readKey(bfl))) throw problem('INVALID_CHANNEL', '请填写 API Key。');
-    if (apiKey) await bfl.save({ apiKey });
+    if (apiKey) await saveKey(bfl, apiKey);
     return { baseUrl, model, name: cleanName(block.name) };
   }
 
@@ -646,7 +663,7 @@ function createChannelStore({
 
     // 尝试清理该渠道独立的凭据槽（清理失败不阻断删除配置）
     try {
-      await credStoreFor(target).clear();
+      await clearKey(credStoreFor(target));
     } catch { /* 凭据可能本身就不存在 */ }
 
     const remaining = list.filter((c) => c && c.id !== id);

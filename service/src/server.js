@@ -3,6 +3,7 @@
 const http = require('node:http');
 const { timingSafeEqual } = require('node:crypto');
 const sharp = require('sharp');
+const SERVICE_VERSION = require('../package.json').version;
 const { validateJob, problem } = require('./contract');
 const { decodeCapture, inspectImage, prepareExpansion, previewPng } = require('./image-inspection');
 const { saneBounds, photoLikeBounds, deriveScales, rectifyExpandBounds } = require('./expand-compose');
@@ -64,7 +65,7 @@ function createServer({ jobManager, channelStore, channelTester, allowedOrigins 
   return http.createServer(async (req, res) => {
     const origin = req.headers.origin;
     if (req.url === '/health' && req.method === 'GET') {
-      send(res, 200, { status: 'ok' });
+      send(res, 200, { status: 'ok', version: SERVICE_VERSION });
       return;
     }
     if (origin && !isAllowedOrigin(origin, allowedOrigins)) {
@@ -189,16 +190,16 @@ function createServer({ jobManager, channelStore, channelTester, allowedOrigins 
         return;
       }
       if (req.method === 'GET' && path === '/v1/channel' && channelStore) {
-        send(res, 200, await channelStore.describe(), origin);
+        send(res, 200, Object.assign({ serviceVersion: SERVICE_VERSION }, await channelStore.describe()), origin);
         return;
       }
       if (req.method === 'PUT' && path === '/v1/channel' && channelStore) {
-        send(res, 200, await channelStore.save(await readJson(req)), origin);
+        send(res, 200, Object.assign({ serviceVersion: SERVICE_VERSION }, await channelStore.save(await readJson(req))), origin);
         return;
       }
       const deleteChannel = /^\/v1\/channel\/([^/]+)$/.exec(path);
       if (req.method === 'DELETE' && deleteChannel && channelStore && typeof channelStore.removeChannel === 'function') {
-        send(res, 200, await channelStore.removeChannel(decodeURIComponent(deleteChannel[1])), origin);
+        send(res, 200, Object.assign({ serviceVersion: SERVICE_VERSION }, await channelStore.removeChannel(decodeURIComponent(deleteChannel[1]))), origin);
         return;
       }
       // 只测不存：用户在设置页填完想先确认「这几项对不对」，不该逼他先保存。

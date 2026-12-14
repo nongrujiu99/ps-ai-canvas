@@ -180,11 +180,10 @@
           </div>
           <label for="channel-name">渠道简称 · 可留空<input id="channel-name" autocomplete="off" placeholder="如：Comfly 或 官方"></label>
           <span class="field-label">接口协议</span>
-          <div id="proto-buttons" class="segmented" data-count="4" role="group" aria-label="接口协议">
-            <button class="seg active" data-proto="auto" type="button">自动</button>
-            <button class="seg" data-proto="native" type="button">原生 v1beta</button>
-            <button class="seg" data-proto="openai" type="button">Images /v1</button>
-            <button class="seg" data-proto="chat" type="button">Chat /v1</button>
+          <div id="proto-buttons" class="segmented" data-count="3" role="group" aria-label="接口协议">
+            <button class="seg active" data-proto="native" type="button">原生 v1beta</button>
+            <button class="seg" data-proto="vertex" type="button">Vertex AI</button>
+            <button class="seg" data-proto="openai" type="button">OpenAI 通用</button>
           </div>
           <label for="base-url">服务地址<input id="base-url" autocomplete="off" placeholder="https://generativelanguage.googleapis.com"></label>
           <label for="openai-key">API Key<input id="openai-key" type="password" autocomplete="off" placeholder="输入后独立加密保存，不覆盖其他渠道"></label>
@@ -236,6 +235,7 @@
         </div>
         <p class="hint">自动跟随系统外观。PS 灰与 Photoshop 面板同色，并排时看不出拼接。</p>
       </div>
+      <p id="version-info" class="version-info"></p>
     </section>
 
   </main>

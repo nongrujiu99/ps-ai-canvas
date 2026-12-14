@@ -16,3 +16,5 @@ service/_[0-9a-z]*.png
 service/_[0-9a-z]*.jpg
 # 一次性验证脚本（硬编码本机路径）
 .tmp-*.js
+# 开发态实时同步链接到 hosts/cep 时写入的本机服务路径
+hosts/cep/service-path.json

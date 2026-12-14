@@ -53,3 +53,15 @@ foreach ($js in @((Join-Path $cep 'js\host.js'), (Join-Path $cep 'js\panel.js'),
   if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax failed: $js" }
 }
 Write-Output 'CEP, UXP and local service package checks passed.'
+
+# 防忘提醒：改了核心代码却还没记账到 docs/engineering-log.md 时打印提示（不阻断验证）。
+if (Get-Command 'git' -ErrorAction SilentlyContinue) {
+  $changed = & git -C $workspace status --porcelain 2>$null
+  if ($LASTEXITCODE -eq 0 -and $changed) {
+    $hasCoreChange = $changed | Where-Object { $_ -match '(^|\s)(hosts/(shared|cep/(index\.html|js/main\.js)|uxp/(index\.html|src/main\.js))|service/src/|release/)' }
+    $hasLogChange = $changed | Where-Object { $_ -match 'docs/engineering-log\.md' }
+    if ($hasCoreChange -and -not $hasLogChange) {
+      Write-Host '[REMIND] 检测到核心代码已改动，但 docs/engineering-log.md 尚未更新：交付前请追加本次改动、能力边界或踩坑记录。' -ForegroundColor Yellow
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 const https = require('node:https');
 const { normalizeBaseUrl } = require('./providers/openai-compat');
-const { isVertexChannel, isGeminiNativeBaseUrl, vertexGenerateUrl, PROBE_MODEL: VERTEX_PROBE_MODEL, isForeignKey, classifyNetError, connectHint } = require('./providers/vertex');
+const { isVertexChannel, isVertexBaseUrl, isGeminiNativeBaseUrl, vertexGenerateUrl, PROBE_MODEL: VERTEX_PROBE_MODEL, isForeignKey, classifyNetError, connectHint } = require('./providers/vertex');
 const { isBflChannel, bflRoot } = require('./providers/bfl');
 const { createNodeFetch } = require('./providers/node-fetch');
 const { problem } = require('./contract');
@@ -198,7 +198,16 @@ async function probeVertex(draft, { fetchImpl, timeoutMs }) {
     throw problem('CHANNEL_TEST_FAILED', 'HTTP 429：地址和 Key 是通的，但配额/频率被限了。稍等一会儿再测。');
   }
   if (!response.ok) {
-    throw problem('CHANNEL_TEST_FAILED', `渠道返回 HTTP ${response.status}：地址是通的，但这个请求被拒了。`);
+    const rawText = await readText(response);
+    let detail = '';
+    try {
+      const parsed = JSON.parse(rawText);
+      detail = String((parsed && parsed.error && parsed.error.message) || (parsed && parsed.message) || '').replace(/\s+/g, ' ').trim();
+    } catch {
+      detail = String(rawText || '').replace(/\s+/g, ' ').trim();
+    }
+    if (detail.length > 160) detail = detail.slice(0, 160) + '…';
+    throw problem('CHANNEL_TEST_FAILED', `渠道返回 HTTP ${response.status}${detail ? '：' + detail : '：地址是通的，但这个请求被拒了。'}`);
   }
 
   return {
@@ -344,11 +353,16 @@ function createChannelProbe({ fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS 
   };
 
   async function runProbe(draft) {
-    // Vertex 渠道不能去敲 /models（AQ. Key 必然 401），先分流。
-    if (isVertexChannel(draft)) return probeVertex(draft, { fetchImpl, timeoutMs });
+    // 只有 Google 官方直连（generativelanguage / aiplatform）不能敲 /models，走最小文本探针。
+    // 第三方中转站哪怕选了「原生 v1beta」，也应走免费的 GET /v1/models：既不花钱，也不会把
+    // "hi" 发给图像模型触发 HTTP 451（拒画非图像描述），还能顺带核对模型 ID 是否在列表里。
+    if (isVertexChannel(draft) && isVertexBaseUrl(draft.baseUrl)) {
+      return probeVertex(draft, { fetchImpl, timeoutMs });
+    }
     // BFL 同理：没有 /models，且 x-key 之外的鉴权头一律不认。
     if (isBflChannel(draft)) return probeBfl(draft, { fetchImpl: fetchImpl === fetch ? nativeFetch : fetchImpl, timeoutMs });
-    const root = normalizeBaseUrl(draft.baseUrl);
+    const rawRoot = normalizeBaseUrl(draft.baseUrl);
+    const root = draft.protocol === 'native' ? rawRoot.replace(/\/v1beta$/i, '/v1') : rawRoot;
     const started = Date.now();
     let response;
     try {

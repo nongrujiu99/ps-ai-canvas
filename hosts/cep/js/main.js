@@ -618,12 +618,54 @@
     });
   }
 
+  var routeSwitchSeq = 0;
+
+  function applyOptimisticRoute(view, channelId, model) {
+    if (!view) return view;
+    var next = Object.assign({}, view, {
+      activeChannelId: channelId,
+      activeModel: model
+    });
+    if (Array.isArray(view.channels)) {
+      var found = null;
+      for (var i = 0; i < view.channels.length; i++) {
+        if (view.channels[i] && view.channels[i].id === channelId) { found = view.channels[i]; break; }
+      }
+      if (found) {
+        var resolvedModel = model || (found.models && found.models[0]) || '';
+        next.activeModel = resolvedModel;
+        next.gemini = Object.assign({}, view.gemini || {}, {
+          channelId: found.id,
+          name: found.name,
+          baseUrl: found.baseUrl,
+          protocol: found.effectiveProtocol || found.protocol,
+          explicitProtocol: found.protocol,
+          model: resolvedModel,
+          caps: (found.modelCaps && found.modelCaps[resolvedModel]) || (view.gemini && view.gemini.caps),
+          hasKey: found.hasKey
+        });
+      }
+    }
+    return next;
+  }
+
   function selectActiveRoute(channelId, model) {
+    var prevView = lastChannelView;
+    var seq = ++routeSwitchSeq;
+    if (prevView) {
+      lastChannelView = applyOptimisticRoute(prevView, channelId, model);
+      paintProvider();
+    }
     service.saveChannel({ activeChannelId: channelId, activeModel: model }).then(function (view) {
+      if (seq !== routeSwitchSeq) return;
       lastChannelView = view;
       paintProvider();
-      paintUpscaleRows(controller.state().mode);
-    }, showError);
+    }, function (error) {
+      if (seq !== routeSwitchSeq) return;
+      lastChannelView = prevView;
+      paintProvider();
+      showError(error);
+    });
   }
 
   function paintProvider() {

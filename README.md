@@ -1,6 +1,6 @@
 # AI 图像工坊
 
-> 当前版本：**v1.25.0**。六操作面板 + 多渠道分段轨切换，文生图已下线。
+> 当前版本：**v1.25.1**。六操作面板 + 多渠道分段轨切换，支持 3 项明确协议、零卡顿切换与绿色包平滑覆盖升级；文生图已下线。
 
 Windows Photoshop 的 AI 图像面板：**选区编辑、溶图、扩图、放大、抠图、分层**六种操作。面板在 Photoshop 里运行，图像处理交给你本机的 Node.js 服务，服务再把任务转发给云端的图像模型；结果先回面板预览，确认后才写回 PSD。
 
@@ -109,6 +109,13 @@ dist/studio/
 ```
 
 关掉 Photoshop，双击 `dist/studio/install.bat`，再打开 **窗口 > 扩展 > AI 图像工坊**。
+
+如果想**手动复制目录安装**（CEP）：
+
+- **当前用户目录（推荐，无需管理员权限）**：`%APPDATA%\Adobe\CEP\extensions\org.studio.aiimg`（即 `C:\Users\<用户名>\AppData\Roaming\Adobe\CEP\extensions\org.studio.aiimg`）
+- **所有用户系统目录（需管理员权限）**：`C:\Program Files (x86)\Common Files\Adobe\CEP\extensions\org.studio.aiimg`
+
+> **手动复制提示**：若从绿色包 `dist/studio/` 手动复制，需将 `dist/studio/extension/*` 的内容放到目标目录 `org.studio.aiimg\` 下，并把 `dist/studio/runtime/` 和 `dist/studio/service/` 一并放进该目录（且确保 `service-path.json` 指向包内 `runtime\node.exe` 和 `service\src\main.js`）。同时需在注册表 `HKEY_CURRENT_USER\Software\Adobe\CSXS.8` ~ `CSXS.12` 中添加字符串值 `PlayerDebugMode = 1` 以允许加载未签名扩展。
 
 也可以只构建开发加载用的 CEP 包：`powershell -File .\release\build-cep.ps1`，然后按 Photoshop 版本安装：
 
