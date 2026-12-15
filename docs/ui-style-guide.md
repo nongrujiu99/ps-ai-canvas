@@ -179,7 +179,7 @@ font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",syst
 
 | 组件 | 结构要点 | 硬约束 |
 |---|---|---|
-| **页头 `.top`** | `.brand`（`.mark` 光环 + `.brand-text`：`h1` + `.document` 副标）+ 右侧 `.icon` 按钮 | 标题 14px，文档状态 11px 灰字，`text-overflow:ellipsis`。**不要**再引入 eyebrow 小字英文行或独立信息框 |
+| **页头 `.top`** | 左侧 `.brand`（`.mark` 标志 + `h1` 14px 标题）+ 右侧 `.top-actions`（`.document` 11px 读数胶囊 + `.icon` 带框设置按钮） | 单行两端对齐，280px 下 `.document` 自动 `ellipsis` 截断不撑破；右侧胶囊与带框按钮保持左右视觉平衡 |
 | **渠道信号行 `.provider`** | `.provider-label`（固定类别）+ `.provider-chip`（会变的半截，胶囊）+ `.provider-go`，只有 **上方**一条 1px 线 | 它是**状态**，不是输入框：无外框、无背景、圆角 0。状态 class：`.ok` / `.warn` / `.error` **只改胶囊的描边与字色**——不再单独放指示灯（两处同时变色＝重复表达）。整行是一个 `<button>`，胶囊是它的 `<span>`，**禁止**内部再套 `<button>`（嵌套按钮点击失效）。下方不画线，交给模式框自己的边框 |
 | **分段控件 `.modes` / `.segmented`** | 等分列数 = 项数（`.modes` 是 6 个模式 → `repeat(6,1fr)`；`.segmented` 由 `data-count` 决定：2 段走基础规则，3/4 段用 `data-count="3"` / `"4"`）。四段时每格 `grid-gap:2px`、容器 `--surface-2`，`.modes` 保持 12px（v1.24 六段时每格 39px，两个字约 24px，余 11px） | 当前项 `--surface-3` 底 + `box-shadow:inset 0 -2px 0 0 var(--accent)`。**用 inset 阴影画指示条**，不加元素、不做定位 |
 | **字段 `.field-head` + `textarea`** | 左 label 11px/600，右 `.hint-chip` 11px 灰 | textarea 最小高 82px，`resize:vertical`，焦点=琥珀边框 + 3px 光晕 |

@@ -126,18 +126,18 @@ body{margin:0;min-width:280px;background:var(--bg)}
  * 三条信息各占一行、三种字号，顶部三分之一全是元信息。现在合成一块：
  * 琥珀光环是品牌标记，标题 14px，文档尺寸退回 11px 副标——它是上下文，不是主内容。 */
 .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
-.brand{display:flex;align-items:center;min-width:0}
-.mark{flex:none;width:28px;height:28px;margin:0 10px 0 0;display:inline-flex;align-items:center;justify-content:center}
-.mark svg{width:28px;height:28px;display:block}
+.brand{display:flex;align-items:center;flex:none;margin-right:8px}
+.mark{flex:none;width:22px;height:22px;margin:0 8px 0 0;display:inline-flex;align-items:center;justify-content:center}
+.mark svg{width:22px;height:22px;display:block}
 .mark-fg{fill:var(--text-bright);stroke:var(--text-bright)}
 .mark-accent{fill:var(--accent);stroke:var(--accent)}
-.brand-text{min-width:0}
-h1{font-size:14px;line-height:1.25;margin:0;font-weight:600;letter-spacing:.01em;color:var(--text-bright)}
-.document{font-size:11px;color:var(--text-mute);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;letter-spacing:.02em}
+h1{font-size:14px;line-height:1.25;margin:0;font-weight:600;letter-spacing:.01em;color:var(--text-bright);white-space:nowrap}
+.top-actions{display:flex;align-items:center;justify-content:flex-end;flex:1 1 auto;min-width:0}
+.document{flex:0 1 auto;min-width:0;max-width:100%;padding:3px 7px;margin-right:6px;border:1px solid var(--line);border-radius:5px;background:var(--surface);font-size:11px;line-height:1.35;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;letter-spacing:.01em}
 
-.icon{flex:none;width:28px;height:28px;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--text-dim);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
-.icon:hover{background:var(--surface-2);border-color:var(--line);color:var(--text-bright)}
-.icon svg{width:15px;height:15px;display:block;fill:none;stroke:currentColor;stroke-width:1.5}
+.icon{flex:none;width:26px;height:26px;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.icon:hover{background:var(--surface-2);border-color:var(--line-strong);color:var(--text-bright)}
+.icon svg{width:14px;height:14px;display:block;fill:none;stroke:currentColor;stroke-width:1.6}
 
 /* ── 渠道行：一行读数，状态只交给右侧胶囊 ─────────────────────
  * 原来一行里堆了四样东西：指示灯 + 一整句话 + 箭头 + 上下两条线。而下面模式框
