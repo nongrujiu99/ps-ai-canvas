@@ -116,7 +116,7 @@
   - 定稿「`4.0px` 黄金平衡梯形基座 × 折叠光门 Ai」双形态矢量品牌标志：保存无框裸标 [docs/assets/logo-mark.svg](docs/assets/logo-mark.svg) 与圆角底座版 [docs/assets/logo-badge.svg](docs/assets/logo-badge.svg)。
   - 将面板页头 `.mark` 升级为该无框矢量 SVG（紧凑裁切 `viewBox="11 16 40 31"`），并重构 `.top` 为左右均衡的单行两端对齐布局（左：`.mark` + `h1`；右：`.top-actions` 包裹 `.document` 读数胶囊与带框 `.icon` 设置按钮；`.document` 改为紧凑尺寸 `W×H` + 左侧 `9×9` 虚线选区指示框 `.has-selection` 亮琥珀，280px 窄屏永不截断），同步修改 `hosts/shared/panel.css`、`hosts/cep/js/main.js`、`hosts/uxp/src/main.js`、`hosts/cep/index.html`、`hosts/uxp/index.html`、`docs/ui-template/skeleton.html`、`preview/live.html` 与 `docs/ui-style-guide.md`。
   - 重构 `README.md` 为官方产品级文档，配套生成自适应深浅模式的双主题 Hero Banner（`preview/hero-dark.png` / `preview/hero-light.png`）并接入新 Logo。
-  - 修复设置页渠道卡片网格 `.channel-grid` 在 Chromium 61 窄屏下被右侧长副标题撑出容器裁切的问题：从 CSS Grid 改为百分比 `flex-wrap` 两列等宽（`48.8%` + `max-width:48.8%`），并为 `.ch-btn-title` 补充 `flex:1 1 auto; min-width:0`，确保超长文本严格在卡片内以省略号收口而不顶破右侧边距。
+  - 修复设置页渠道卡片网格 `.channel-grid` 在 Chromium 61 窄屏下被右侧长副标题撑出容器裁切的问题：从 CSS Grid 改为百分比 `flex-wrap` 两列等宽（`48.8%` + `max-width:48.8%`），并为 `.ch-btn-title` 补充 `flex:1 1 auto; min-width:0`；同时在 `hosts/shared/channel-view.js` 新增 `PROTOCOL_SHORT`，将卡片副标题精简为 `3 模型 · v1beta` / `2 模型 · Vertex` / `3 模型 · OpenAI`，确保 280px 窄屏完整显示不省略、不裁切。
   - 生成 CEP/UXP 停靠栏透明底 PNG 图标（`23×23` / `46×46` 深浅主题及悬停态，存放于 `hosts/cep/icons/` 与 `hosts/uxp/icons/`），并配置 `hosts/cep/CSXS/manifest.xml` `<Icons>`、`hosts/uxp/manifest.json` `icons` 以及 `release/build-cep.ps1` / `release/build-uxp.ps1` 打包清单。
 - **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
 

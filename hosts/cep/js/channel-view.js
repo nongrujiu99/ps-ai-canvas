@@ -52,6 +52,14 @@
     openai: 'OpenAI 通用',
     chat: 'Chat /v1'
   };
+  // 280px 窄屏两列卡片内宽约 104px，副标题用精简短名，避免右侧裁切或省略号。
+  var PROTOCOL_SHORT = {
+    auto: '自动',
+    native: 'v1beta',
+    vertex: 'Vertex',
+    openai: 'OpenAI',
+    chat: 'Chat'
+  };
 
   function channelName(channel, fallback) {
     return String((channel && channel.name) || '').trim() || (fallback || DEFAULT_CHANNEL_NAME);
@@ -235,7 +243,7 @@
         var ch = list[i];
         var isActive = state.kind === 'gemini' && state.editingId === ch.id;
         var title = channelName(ch);
-        var meta = (ch.models && ch.models.length) ? (ch.models.length + ' 个模型 · ' + (PROTOCOL_LABEL[ch.effectiveProtocol] || ch.effectiveProtocol || '')) : '未启用模型';
+        var meta = (ch.models && ch.models.length) ? (ch.models.length + ' 模型 · ' + (PROTOCOL_SHORT[ch.effectiveProtocol] || PROTOCOL_LABEL[ch.effectiveProtocol] || ch.effectiveProtocol || '')) : '未启用模型';
         html += '<button type="button" class="channel-card-btn' + (isActive ? ' active' : '') + '" data-ch-id="' + escapeHtml(ch.id) + '">'
           + '<span class="ch-btn-top"><span class="ch-btn-title">' + escapeHtml(title) + '</span>'
           + '<span class="ch-btn-dot' + (ch.hasKey && ch.baseUrl ? '' : ' warn') + '"></span></span>'
