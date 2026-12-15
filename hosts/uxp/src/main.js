@@ -472,12 +472,17 @@ async function refreshDocument() {
   try {
     const ctx = await host.inspect();
     lastCtx = ctx;
-    const text = `${ctx.width} × ${ctx.height} · ${ctx.selectionBounds ? '有选区' : '无选区'}`;
-    $('document').textContent = text;
-    $('document').title = `${text} · RGB 8 位`;
+    const hasSel = !!ctx.selectionBounds;
+    const docEl = $('document');
+    docEl.textContent = `${ctx.width}×${ctx.height}`;
+    docEl.classList.toggle('has-selection', hasSel);
+    docEl.title = `${ctx.width} × ${ctx.height} · ${hasSel ? '有选区' : '无选区'} · RGB 8 位`;
     updateRunButton();
     repaintProvider();
-  } catch (error) { $('document').textContent = error.message; }
+  } catch (error) {
+    $('document').classList.remove('has-selection');
+    $('document').textContent = error.message;
+  }
 }
 async function quickRoute() {
   try {

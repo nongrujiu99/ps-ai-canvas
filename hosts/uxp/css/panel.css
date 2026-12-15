@@ -133,7 +133,10 @@ body{margin:0;min-width:280px;background:var(--bg)}
 .mark-accent{fill:var(--accent);stroke:var(--accent)}
 h1{font-size:14px;line-height:1.25;margin:0;font-weight:600;letter-spacing:.01em;color:var(--text-bright);white-space:nowrap}
 .top-actions{display:flex;align-items:center;justify-content:flex-end;flex:1 1 auto;min-width:0}
-.document{flex:0 1 auto;min-width:0;max-width:100%;padding:3px 7px;margin-right:6px;border:1px solid var(--line);border-radius:5px;background:var(--surface);font-size:11px;line-height:1.35;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;letter-spacing:.01em}
+.document{display:inline-flex;align-items:center;flex:0 1 auto;min-width:0;max-width:100%;padding:3px 7px;margin-right:6px;border:1px solid var(--line);border-radius:5px;background:var(--surface);font-size:11px;line-height:1.35;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;letter-spacing:.01em}
+.document::before{content:'';flex:none;width:9px;height:9px;margin-right:5px;border:1px dashed var(--text-mute);border-radius:2px;opacity:.55}
+.document.has-selection{color:var(--text)}
+.document.has-selection::before{border-color:var(--accent);opacity:1}
 
 .icon{flex:none;width:26px;height:26px;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 .icon:hover{background:var(--surface-2);border-color:var(--line-strong);color:var(--text-bright)}

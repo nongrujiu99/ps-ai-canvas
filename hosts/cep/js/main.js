@@ -526,12 +526,17 @@
   function refreshDocument() {
     host.inspect().then(function (ctx) {
       lastCtx = ctx;
-      var text = ctx.width + ' × ' + ctx.height + (ctx.selectionBounds ? ' · 有选区' : ' · 无选区');
-      $('document').textContent = text;
-      $('document').title = text + ' · RGB 8 位' + (ctx.build ? ' · 脚本 ' + ctx.build : '');
+      var hasSel = !!ctx.selectionBounds;
+      var docEl = $('document');
+      docEl.textContent = ctx.width + '×' + ctx.height;
+      docEl.classList.toggle('has-selection', hasSel);
+      docEl.title = ctx.width + ' × ' + ctx.height + (hasSel ? ' · 有选区' : ' · 无选区') + ' · RGB 8 位' + (ctx.build ? ' · 脚本 ' + ctx.build : '');
       updateRunButton();
       paintProvider();
-    }, function (error) { $('document').textContent = error.message; });
+    }, function (error) {
+      $('document').classList.remove('has-selection');
+      $('document').textContent = error.message;
+    });
   }
   // 面板加载后用户仍在 Photoshop 里改画布、拉选区，信息栏必须跟上，否则会一直显示旧状态。
   function liveRefresh() {
