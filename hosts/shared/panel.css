@@ -125,10 +125,10 @@ body{margin:0;min-width:280px;background:var(--bg)}
  * 原来这里是「小字英文 eyebrow + 大标题」两行，再加一个独立的文档信息框，
  * 三条信息各占一行、三种字号，顶部三分之一全是元信息。现在合成一块：
  * 琥珀光环是品牌标记，标题 14px，文档尺寸退回 11px 副标——它是上下文，不是主内容。 */
-.top{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:12px}
-.brand{display:flex;align-items:flex-start;min-width:0}
-.mark{flex:none;width:22px;height:22px;margin:0 9px 0 0;display:inline-flex;align-items:center;justify-content:center}
-.mark svg{width:22px;height:22px;display:block}
+.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.brand{display:flex;align-items:center;min-width:0}
+.mark{flex:none;width:28px;height:28px;margin:0 10px 0 0;display:inline-flex;align-items:center;justify-content:center}
+.mark svg{width:28px;height:28px;display:block}
 .mark-fg{fill:var(--text-bright);stroke:var(--text-bright)}
 .mark-accent{fill:var(--accent);stroke:var(--accent)}
 .brand-text{min-width:0}
