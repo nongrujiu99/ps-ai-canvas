@@ -14,6 +14,7 @@ New-Item -ItemType Directory -Force -Path $output | Out-Null
 # 「Cannot find module」，比 CEP 那句静默失效更容易发现，但同样是打包才暴露。
 $files = @(
   'manifest.json', 'index.html', 'css\panel.css',
+  'icons\icon-dark.png', 'icons\icon-dark@2x.png', 'icons\icon-dark-hover.png', 'icons\icon-light.png', 'icons\icon-light@2x.png', 'icons\icon-light-hover.png',
   'src\theme.js', 'src\blend-presets.js', 'src\compare-view.js',
   'src\main.js', 'src\panel.js', 'src\channel-view.js', 'src\photoshop-host.js', 'src\imaging-adapter.js', 'src\work-area.js', 'src\expansion-layout.js', 'src\service-client.js'
 )

@@ -15,6 +15,7 @@ New-Item -ItemType Directory -Force -Path $output | Out-Null
 # 的 script src 逐个对账，漏写就红。
 $files = @(
   'index.html', 'CSXS\manifest.xml', 'css\panel.css',
+  'icons\icon-dark.png', 'icons\icon-dark-hover.png', 'icons\icon-light.png', 'icons\icon-light-hover.png',
   'js\theme.js', 'js\blend-presets.js', 'js\compare-view.js',
   'js\CSInterface.js', 'js\host.js', 'js\service-client.js', 'js\panel.js', 'js\channel-view.js', 'js\local-service.js', 'js\main.js',
   'jsx\bridge.jsx', 'jsx\json2.js'
