@@ -420,3 +420,34 @@ test('upscale skips the selection and expansion gates but still keeps an origin 
     assert.ok(Buffer.isBuffer(seen.extra.origin) && seen.extra.origin.length > 0, '必须留下原图预览');
   }, true, { jobManager });
 });
+
+test('源码更新检测：磁盘 .js 文件新于服务启动时，/health 与 /v1/channel 标记 stale=true', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-stale-'));
+  const file = path.join(dir, 'sample.js');
+  fs.writeFileSync(file, 'module.exports = 1;\n');
+  const earlier = new Date(Date.now() - 10_000);
+  fs.utimesSync(file, earlier, earlier);
+
+  try {
+    await withServer(async ({ base }) => {
+      const h1 = await (await fetch(base + '/health')).json();
+      const c1 = await (await fetch(base + '/v1/channel', { headers })).json();
+      assert.equal(h1.stale, false);
+      assert.equal(c1.serviceStale, false);
+
+      // 模拟修改后端源码文件
+      const newer = new Date(Date.now() + 5_000);
+      fs.utimesSync(file, newer, newer);
+
+      const h2 = await (await fetch(base + '/health')).json();
+      const c2 = await (await fetch(base + '/v1/channel', { headers })).json();
+      assert.equal(h2.stale, true);
+      assert.equal(c2.serviceStale, true);
+    }, true, { server: { sourceDir: dir } });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

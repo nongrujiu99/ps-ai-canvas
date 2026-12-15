@@ -140,6 +140,9 @@
   var busyState = null;
   function statusText(state) {
     var text = state.message || '';
+    if (!text && state.status === 'idle' && StudioChannelView && StudioChannelView.blendModelHint) {
+      text = StudioChannelView.blendModelHint(lastChannelView, state.mode);
+    }
     if (busySince) {
       var seconds = Math.round((Date.now() - busySince) / 1000);
       text += (text ? '  ·  ' : '') + seconds + ' 秒';
@@ -326,18 +329,16 @@
     // 参数行与折叠区都只在有可见项时才出现，空壳比缺一块更容易让人以为面板坏了。
     hideEmptyParamRow();
     hideEmptyAdvanced();
-    // 溶图也必须是「必填」：留空时服务端只能兜一句「按提示词修改这张图」，模型自由发挥
-    // （真机 2026-12-11 空描述 + 框满画布，产品被整台重画）。描述框长得一模一样，
-    // 灰字 placeholder 又容易被当成已填，所以标签必须如实说。
-    $('prompt-hint').textContent = (mode === 'edit' && $('whole').checked) || mode === 'blend' ? '必填' : '可留空';
+    // 整张重绘必须是「必填」；溶图已内置服务端保真溶图底线，允许留空自动匹配环境光。
+    $('prompt-hint').textContent = (mode === 'edit' && $('whole').checked) ? '必填' : '可留空';
     // 扩图这一栏的措辞很要紧：写「右边加一盏台灯」它就会真的画一盏新的，右边立刻多出东西。
     // 提示里那句「只写材质和光线、别列物体」放在描述框下面的说明里（跟着输入框一起可见），
     // 占位符只留一个短例子——长句会整个被截断，还占满输入区。
     $('prompt').placeholder = mode === 'expand'
       ? '扩图：只写延伸区域的材质与光线（如：海边日落余晖、深色木地板延续），避免列新物体'
       : mode === 'blend'
-        // 溶图没有内置模板了，这一栏必须自己写：说清光从哪来、影子落在哪。
-        ? '溶图：写光从哪来、影子落在哪（如：午后左侧窗光，产品下方一层柔和接触阴影）'
+        // 溶图后端已自动附带主体保真底线：留空自动对齐环境光，手写可加强指定光位与阴影。
+        ? '溶图（可留空自动溶图）：留空自动对齐环境光与阴影；要加强再写光位/阴影（如：左侧柔光，底部加接触阴影）'
         : mode === 'cutout'
           // 抠图有内置提示词（contract 的 DEFAULT_CUTOUT_PROMPT），留空就是标准抠图；
           // 只有想缩小保留范围时才需要写，所以例子是「只保留…」而不是「抠出…」。
@@ -681,6 +682,11 @@
       onOpenSettings: openSettings
     });
     paintUpscaleRows(mode);
+    var cur = controller.state();
+    if (cur.status === 'idle' && !cur.message) {
+      $('status').textContent = statusText(cur);
+      $('status').className = 'status';
+    }
     var info = StudioChannelView.providerSummary(lastChannelView, mode);
     $('settings-status').textContent = info.tone === 'ok' ? '本地服务已连接。' : '已连接本地服务，但图像渠道还没配全。';
   }

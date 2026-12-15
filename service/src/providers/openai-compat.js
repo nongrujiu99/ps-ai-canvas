@@ -24,6 +24,7 @@ const { problem } = require('../contract');
 const { createTtlMap } = require('../ttl-map');
 const { composeExpand, expandStrips, extensionFidelity, saneBounds, snapToAllowedSize } = require('../expand-compose');
 const { buildExpandPrompt } = require('../expand-prompt');
+const { buildBlendPrompt } = require('../blend-prompt');
 
 function providerError(code, message) {
   return problem(code, message);
@@ -1017,12 +1018,14 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
           const base = canvas.width === apiSize.width && canvas.height === apiSize.height
             ? pngBytes
             : await sharp(pngBytes).resize(apiSize.width, apiSize.height, { fit: 'fill' }).png().toBuffer();
-          payload = await sendEdit({ images: [base], mask: inverted, prompt: job.prompt, size, count });
+          const editPrompt = job.softMask ? buildBlendPrompt(job.prompt) : job.prompt;
+          payload = await sendEdit({ images: [base], mask: inverted, prompt: editPrompt, size, count });
         } else {
           const base = canvas && (canvas.width !== apiSize.width || canvas.height !== apiSize.height)
             ? await sharp(pngBytes).resize(apiSize.width, apiSize.height, { fit: 'fill' }).png().toBuffer()
             : pngBytes;
-          payload = await sendEdit({ images: [base], prompt: job.prompt, size, count });
+          const editPrompt = job.softMask ? buildBlendPrompt(job.prompt) : job.prompt;
+          payload = await sendEdit({ images: [base], prompt: editPrompt, size, count });
         }
 
         const collected = images || await collectImages(payload);

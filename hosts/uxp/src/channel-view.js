@@ -20,19 +20,19 @@
   var LARGE_EXPAND_PIXELS = 3 * 1048576;
 
   var GEMINI_PRESET_MODELS = [
-    { id: 'gemini-nano-banana-3', label: 'NB3' },
-    { id: 'gemini-3.1-flash-image', label: '3.1 Flash' },
-    { id: 'gemini-3-pro-image', label: '3 Pro' }
+    { id: 'gemini-nano-banana-3', label: '香蕉 3' },
+    { id: 'gemini-3.1-flash-image', label: '香蕉 2' },
+    { id: 'gemini-3-pro-image', label: '香蕉 Pro' }
   ];
 
   var VERTEX_PRESET_MODELS = [
-    { id: 'gemini-3.1-flash-image', label: '3.1 Flash' },
-    { id: 'gemini-3-pro-image', label: '3 Pro' }
+    { id: 'gemini-3.1-flash-image', label: '香蕉 2' },
+    { id: 'gemini-3-pro-image', label: '香蕉 Pro' }
   ];
 
   var GPT_PRESET_MODELS = [
-    { id: 'gpt-image-2.6', label: 'GPT 2.6' },
-    { id: 'gpt-image-2.5', label: 'GPT 2.5' },
+    { id: 'gpt-image-2.6-sunburst', label: 'GPT 2.6' },
+    { id: 'gpt-image-2.5-sunburst', label: 'GPT 2.5' },
     { id: 'gpt-image-2', label: 'GPT 2' }
   ];
 
@@ -68,12 +68,12 @@
   function shortModelName(id) {
     var s = String(id || '').trim();
     if (!s) return '未选模型';
-    if (/nano-banana-3|\bnb3\b/i.test(s)) return 'NB3';
-    if (/3\.1-flash/i.test(s)) return '3.1 Flash';
-    if (/3-pro/i.test(s)) return '3 Pro';
-    if (/2\.5-flash/i.test(s)) return '2.5 Flash';
-    if (/^gpt-image-2\.6$/i.test(s)) return 'GPT 2.6';
-    if (/^gpt-image-2\.5$/i.test(s)) return 'GPT 2.5';
+    if (/nano-banana-3|\bnb3\b/i.test(s)) return '香蕉 3';
+    if (/3\.1-flash/i.test(s)) return '香蕉 2';
+    if (/3-pro/i.test(s)) return '香蕉 Pro';
+    if (/2\.5-flash/i.test(s)) return '香蕉 1';
+    if (/^gpt-image-2\.6(?:[-_].+)?$/i.test(s)) return 'GPT 2.6';
+    if (/^gpt-image-2\.5(?:[-_].+)?$/i.test(s)) return 'GPT 2.5';
     if (/^gpt-image-2$/i.test(s)) return 'GPT 2';
     var tail = s.indexOf('/') >= 0 ? s.slice(s.lastIndexOf('/') + 1) : s;
     return tail.length > 16 ? tail.slice(0, 15) + '…' : tail;
@@ -110,7 +110,7 @@
     return [];
   }
 
-  function renderVersionInfo(node, serviceVersion) {
+  function renderVersionInfo(node, serviceVersion, serviceStale) {
     if (!node) return;
     var sv = String(serviceVersion || '').trim();
     if (!sv) {
@@ -120,6 +120,11 @@
     }
     if (sv !== PANEL_VERSION) {
       node.textContent = '面板 v' + PANEL_VERSION + ' · 服务 v' + sv + '（版本不一致，请重启服务或重装）';
+      node.className = 'version-info warn';
+      return;
+    }
+    if (serviceStale) {
+      node.textContent = '面板 v' + PANEL_VERSION + ' · 服务代码已更新，请重启服务';
       node.className = 'version-info warn';
       return;
     }
@@ -394,7 +399,7 @@
 
       paintChannelGrid(view);
       syncPaneVisibility();
-      renderVersionInfo($('version-info'), view && view.serviceVersion);
+      renderVersionInfo($('version-info'), view && view.serviceVersion, !!(view && view.serviceStale));
       return view;
     }
 
@@ -792,6 +797,16 @@
     return '重绘放大：构图与主体保持，纹理、小字、LOGO 可能与原图不同。';
   }
 
+  function blendModelHint(view, mode) {
+    if (mode !== 'blend' || !view || !view.gemini) return '';
+    var model = String(view.activeModel || view.gemini.model || '').trim();
+    if (!model) return '';
+    if (/nano-banana-3|\bnb3\b/i.test(model)) return '';
+    var caps = view.gemini.caps;
+    if (caps && caps.thinking && model === view.gemini.model) return '';
+    return '提示：当前模型不支持质量档，溶图建议切到「香蕉 3」效果更稳。';
+  }
+
   return {
     PANEL_VERSION: PANEL_VERSION,
     createChannelView: createChannelView,
@@ -799,6 +814,7 @@
     renderVersionInfo: renderVersionInfo,
     providerSummary: providerSummary,
     upscaleNote: upscaleNote,
+    blendModelHint: blendModelHint,
     shortModelName: shortModelName
   };
 }));

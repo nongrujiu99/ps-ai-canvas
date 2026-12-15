@@ -6,7 +6,7 @@ const uxp = require('uxp');
 const { createHost } = require('./photoshop-host');
 const { createClient } = require('./service-client');
 const { createController } = require('./panel');
-const { createChannelView, renderRouteSwitcher, providerSummary, upscaleNote } = require('./channel-view');
+const { createChannelView, renderRouteSwitcher, providerSummary, upscaleNote, blendModelHint } = require('./channel-view');
 const { createCompareView } = require('./compare-view');
 const BlendPresets = require('./blend-presets');
 
@@ -142,6 +142,7 @@ let busySince = 0;
 let busyState = null;
 function statusText(state) {
   let text = state.message || '';
+  if (!text && state.status === 'idle') text = blendModelHint(lastChannelView, state.mode);
   if (busySince) text += (text ? '  ·  ' : '') + Math.round((Date.now() - busySince) / 1000) + ' 秒';
   return text;
 }
@@ -300,15 +301,13 @@ function modeChanged(mode) {
   // 参数行与折叠区都只在有可见项时才出现。
   hideEmptyParamRow();
   hideEmptyAdvanced();
-  // 溶图也必须是「必填」：留空时服务端只能兜一句「按提示词修改这张图」，模型自由发挥
-  // （真机 2026-12-11 空描述 + 框满画布，产品被整台重画）。描述框长得一模一样，
-  // 灰字 placeholder 又容易被当成已填，所以标签必须如实说。
-  $('prompt-hint').textContent = (mode === 'edit' && $('whole').checked) || mode === 'blend' ? '必填' : '可留空';
+  // 整张重绘必须是「必填」；溶图已内置服务端保真溶图底线，允许留空自动匹配环境光。
+  $('prompt-hint').textContent = (mode === 'edit' && $('whole').checked) ? '必填' : '可留空';
   $('prompt').placeholder = mode === 'expand'
     ? '扩图：只写延伸区域的材质与光线（如：海边日落余晖、深色木地板延伸），避免列新物体'
     : mode === 'blend'
-      // 溶图没有内置模板了，这一栏必须自己写：说清光从哪来、影子落在哪。
-      ? '溶图：写光从哪来、影子落在哪（如：午后左侧窗光，产品下方一层柔和接触阴影）'
+      // 溶图后端已自动附带主体保真底线：留空自动对齐环境光，手写可加强指定光位与阴影。
+      ? '溶图（可留空自动溶图）：留空自动对齐环境光与阴影；要加强再写光位/阴影（如：左侧柔光，底部加接触阴影）'
       : mode === 'cutout'
         // 抠图有内置提示词（contract 的 DEFAULT_CUTOUT_PROMPT），留空就是标准抠图；
         // 只有想缩小保留范围时才需要写。
@@ -575,6 +574,11 @@ function repaintProvider() {
     onOpenSettings: openSettings
   });
   paintUpscaleRows(mode);
+  const cur = controller.state();
+  if (cur.status === 'idle' && !cur.message) {
+    $('status').textContent = statusText(cur);
+    $('status').className = 'status';
+  }
 }
 
 async function refreshProvider() {

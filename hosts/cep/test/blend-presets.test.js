@@ -23,11 +23,21 @@ const reset = () => global.localStorage.clear();
 // 一句空话」——内容一旦被删成「优化画面」，模型会什么都不做，用户的原话是「跑了没效果」。
 // 溶图这边相反：内置已经全部删除（2026-11-19 用户要求），所以第一条改成守「确实一条不剩」。
 
-test('溶图不预置任何模板（内置全删，且没有默认模板可回落）', () => {
-  assert.equal(presets.builtinFor('blend').length, 0, '溶图不该再有预制模板');
-  assert.equal(presets.defaultId('blend'), '', '没有内置就不该有默认 id');
-  assert.equal(presets.promptFor('blend', 'contact'), '', '删掉的老 id 不能复活成一段文字');
+test('溶图内置高频保真模板（手持/桌面），仍不设默认自动填充', () => {
+  const items = presets.builtinFor('blend');
+  assert.ok(items.length >= 3, '应内置手持与桌面溶图模板');
+  assert.equal(presets.defaultId('blend'), '', '溶图仍不设默认自动填充，保留留空自动溶图');
+  assert.equal(presets.promptFor('blend', 'contact'), '', '已删掉的老 id 不能复活成一段文字');
   assert.equal(presets.promptFor('blend', ''), '', '「不使用模板」必须是空，不能偷偷塞一段');
+  const ids = items.map((item) => item.id);
+  assert.equal(new Set(ids).size, ids.length, 'blend 里有重复 id，下拉会选不中');
+  for (const item of items) {
+    assert.ok(item.label && item.label.length <= 8, '标签要在 280px 面板里放得下：' + item.label);
+    assert.ok(item.prompt.length >= 25 && item.prompt.length <= 200,
+      '提示词要够具体又不能长到被截断：' + item.id + ' 长度 ' + item.prompt.length);
+    assert.match(item.prompt, /阴影|投影|光影/, item.id + ' 必须包含明确的光影/阴影动作');
+    assert.doesNotMatch(item.prompt, /仅做细微|轻微/, item.id + ' 不应写弱化词导致模型几乎不动');
+  }
 });
 
 test('选区编辑内置模板的 id 唯一、标签放得下、提示词长度合适', () => {

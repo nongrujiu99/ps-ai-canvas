@@ -29,6 +29,7 @@ const {
 } = require('../image-inspection');
 const { composeExpand, expandStrips, saneBounds, detailEnergy } = require('../expand-compose');
 const { buildExpandPrompt } = require('../expand-prompt');
+const { buildBlendPrompt } = require('../blend-prompt');
 const { aspectForCanvas, ratioValue } = require('./openai-compat');
 
 // 连通性探针专用模型。Express Mode 不给列模型，只能拿一个确定存在的小模型试。
@@ -987,7 +988,8 @@ function createVertexProvider({
       return submitMaskedEdit(pngBytes, maskBytes, info, canvas, maskPrompt, job.quality);
     }
     if (job.operation === 'editMasked' && selection) {
-      const prompt = String(job.prompt || '').trim() || DEFAULT_EDIT_PROMPT;
+      const rawPrompt = String(job.prompt || '').trim();
+      const prompt = job.softMask ? buildBlendPrompt(rawPrompt) : (rawPrompt || DEFAULT_EDIT_PROMPT);
       if (useHardMask) return submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, job.quality);
       // 没有遮罩能力的老模型只能靠选区矩形：同样是「框满整张 = 整图重绘」，一样要拦。
       rejectWholeCanvas(((selection.right - selection.left) * (selection.bottom - selection.top))

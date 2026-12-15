@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { PANEL_VERSION, createChannelView, renderRouteSwitcher, renderVersionInfo, providerSummary, upscaleNote, shortModelName } = require('../js/channel-view');
+const { PANEL_VERSION, createChannelView, renderRouteSwitcher, renderVersionInfo, providerSummary, upscaleNote, blendModelHint, shortModelName } = require('../js/channel-view');
 
 const IDS = [
   'channel-grid', 'channel-openai', 'channel-bfl', 'editing-head-title', 'delete-channel-btn',
@@ -176,16 +176,16 @@ test('renderRouteSwitcher renders single track when each channel has 1 model, an
     activeModel: 'gemini-nano-banana-3'
   });
   renderRouteSwitcher(box, singlePerCh, 'edit', { width: 1024, height: 1024 });
-  assert.match(box.innerHTML, /Comfly · NB3/);
-  assert.match(box.innerHTML, /官方 · 3\.1 Flash/);
+  assert.match(box.innerHTML, /Comfly · 香蕉 3/);
+  assert.match(box.innerHTML, /官方 · 香蕉 2/);
   assert.equal(box.innerHTML.includes('track-sub'), false);
 
   // 2. 存在多模型渠道且当前选中多模型渠道 → 上轨渠道 + 下轨模型
   const multiModel = sampleView({ activeChannelId: 'official-1', activeModel: 'gemini-3-pro-image' });
   renderRouteSwitcher(box, multiModel, 'edit', { width: 1024, height: 1024 });
   assert.equal(box.innerHTML.includes('track-sub'), true);
-  assert.match(box.innerHTML, /3\.1 Flash/);
-  assert.match(box.innerHTML, /3 Pro/);
+  assert.match(box.innerHTML, /香蕉 2/);
+  assert.match(box.innerHTML, /香蕉 Pro/);
 
   // 3. 常规扩图（≤3MP）→ FLUX 读数条
   renderRouteSwitcher(box, multiModel, 'expand', { width: 1024, height: 1024 });
@@ -207,7 +207,10 @@ test('providerSummary and upscaleNote remain accurate across modes and capabilit
   assert.equal(providerSummary(v, 'expand').tone, 'warn'); // bfl.hasKey = false
   assert.match(upscaleNote(v, 'direct', 'standard'), /保持不变/);
   assert.match(upscaleNote(v, 'redraw', 'strong'), /证件、合同/);
-  assert.equal(shortModelName('google/gemini-nano-banana-3'), 'NB3');
+  assert.equal(shortModelName('google/gemini-nano-banana-3'), '香蕉 3');
+  assert.equal(shortModelName('gemini-3.1-flash-image'), '香蕉 2');
+  assert.equal(shortModelName('gemini-3-pro-image'), '香蕉 Pro');
+  assert.equal(shortModelName('gemini-2.5-flash-image'), '香蕉 1');
 });
 
 test('protocol buttons highlight Vertex AI on aiplatform URL and clear stale test status on edit/save', async () => {
@@ -261,28 +264,29 @@ test('preset models adapt to protocol: OpenAI 通用 shows GPT 2.6/2.5/2 + Gemin
   view.bind();
   await view.load();
 
-  // 切换到 OpenAI 通用：出现 6 个预设（Gemini 3 个 + GPT 2.6 / 2.5 / 2）
+  // 切换到 OpenAI 通用：出现 6 个预设（香蕉 3/2/Pro + GPT 2.6 / 2.5 / 2）
   protoBtns[2].onclick();
   const openaiHtml = dom.nodes['model-route-pills'].innerHTML;
-  assert.match(openaiHtml, /gpt-image-2\.6/);
-  assert.match(openaiHtml, /gpt-image-2\.5/);
+  assert.match(openaiHtml, /data-model-id="gpt-image-2\.6-sunburst"/);
+  assert.match(openaiHtml, /data-model-id="gpt-image-2\.5-sunburst"/);
   assert.match(openaiHtml, /data-model-id="gpt-image-2"/);
   assert.match(openaiHtml, /GPT 2\.6/);
   assert.match(openaiHtml, /GPT 2\.5/);
   assert.match(openaiHtml, /GPT 2/);
-  assert.match(openaiHtml, /NB3/);
+  assert.match(openaiHtml, /香蕉 3/);
 
-  // 切换到 Vertex AI（清空 draftModels 后）：仅保留 3.1 Flash / 3 Pro
+  // 切换到 Vertex AI（清空 draftModels 后）：仅保留 香蕉 2 / 香蕉 Pro
   view.state.draftModels = ['gemini-3.1-flash-image'];
   protoBtns[1].onclick();
   const vertexHtml = dom.nodes['model-route-pills'].innerHTML;
   assert.equal(vertexHtml.includes('gpt-image-2.6'), false);
   assert.equal(vertexHtml.includes('gemini-nano-banana-3'), false);
-  assert.match(vertexHtml, /3\.1 Flash/);
-  assert.match(vertexHtml, /3 Pro/);
+  assert.match(vertexHtml, /香蕉 2/);
+  assert.match(vertexHtml, /香蕉 Pro/);
 
-  assert.equal(shortModelName('gpt-image-2.6'), 'GPT 2.6');
-  assert.equal(shortModelName('gpt-image-2.5'), 'GPT 2.5');
+  assert.equal(shortModelName('gpt-image-2.6-flare'), 'GPT 2.6');
+  assert.equal(shortModelName('gpt-image-2.6-sunburst'), 'GPT 2.6');
+  assert.equal(shortModelName('gpt-image-2.5-flare'), 'GPT 2.5');
   assert.equal(shortModelName('gpt-image-2'), 'GPT 2');
 });
 
@@ -300,4 +304,17 @@ test('renderVersionInfo shows matched, mismatched warning, and offline states', 
   renderVersionInfo(node, '1.24.1');
   assert.match(node.textContent, /版本不一致/);
   assert.equal(node.className, 'version-info warn');
+
+  renderVersionInfo(node, PANEL_VERSION, true);
+  assert.match(node.textContent, /服务代码已更新，请重启服务/);
+  assert.equal(node.className, 'version-info warn');
+});
+
+test('blendModelHint suggests 香蕉 3 on non-thinking models in blend mode only', () => {
+  const flashView = { activeModel: 'gemini-3.1-flash-image', gemini: { model: 'gemini-3.1-flash-image', caps: { thinking: false } } };
+  const nb3View = { activeModel: 'gemini-nano-banana-3', gemini: { model: 'gemini-nano-banana-3', caps: { thinking: true } } };
+
+  assert.match(blendModelHint(flashView, 'blend'), /香蕉 3/);
+  assert.equal(blendModelHint(flashView, 'edit'), '');
+  assert.equal(blendModelHint(nb3View, 'blend'), '');
 });

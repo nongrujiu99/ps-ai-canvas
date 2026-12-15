@@ -85,14 +85,9 @@
       Object.keys(patch).forEach(function (key) { state[key] = patch[key]; });
       notify(Object.assign({}, state));
     }
-    function ensurePrompt(value, mode) {
-      // 溶图必须写：留空时服务端只会兜一句「按提示词修改这张图」，而提示词本来就是空的，
-      // 模型于是自由发挥——真机 2026-12-11 就是空描述 + 框满画布，产品被整台重画。
-      // 所以这一栏从「建议填」改成「必填」，且说清楚该写什么。
+    function ensurePrompt(value) {
       if (!value || !value.trim()) {
-        throw mode === 'blend'
-          ? issue('PROMPT_REQUIRED', '溶图要写清光从哪来、影子落在哪——留空等于让模型自由重画。')
-          : issue('PROMPT_REQUIRED', '请先输入画面描述。');
+        throw issue('PROMPT_REQUIRED', '请先输入画面描述。');
       }
     }
     function poll(jobId) {
@@ -203,9 +198,8 @@
           throw issue('INVALID_MODE', '这个操作模式已经下线，请重新打开面板。');
         }
         if (whole) ensurePrompt(prompt);
-        // 溶图没有「留空也能跑」的余地：它提交的 operation 与选区编辑相同，唯一差别就是
-        // 这句提示词。留空提交不是「默认溶图」，是「让模型自己决定画什么」。
-        if (mode === 'blend') ensurePrompt(prompt, 'blend');
+        // 溶图支持留空（2026-12-15）：服务端已内置中性溶图保真底线（softMask=true），
+        // 留空时模型会自动匹配周围环境光与接触阴影；手写则在此基础上定向加强。
         // 每个操作都只出 1 张（模型一次也只回一个候选），「再来一批」是重新提交，
         // 不是多候选——所以这里只剩「已经有结果、还要再跑一次」这一种收费确认。
         if (state.status === 'preview' && !confirmCost()) throw issue('COST_DECLINED', '已取消额外生成请求。');

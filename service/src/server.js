@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const http = require('node:http');
 const { timingSafeEqual } = require('node:crypto');
 const sharp = require('sharp');
@@ -27,9 +29,32 @@ function isAllowedOrigin(origin, allowedOrigins) {
   });
 }
 
-function createServer({ jobManager, channelStore, channelTester, allowedOrigins = [], clientToken, maxBodyBytes = 160 * 1024 * 1024 }) {
+function latestSourceMtime(dir) {
+  let max = 0;
+  function walk(current) {
+    let entries;
+    try { entries = fs.readdirSync(current, { withFileTypes: true }); }
+    catch { return; }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && /\.js$/i.test(entry.name)) {
+        try {
+          const m = fs.statSync(full).mtimeMs;
+          if (m > max) max = m;
+        } catch {}
+      }
+    }
+  }
+  walk(dir);
+  return max;
+}
+
+function createServer({ jobManager, channelStore, channelTester, allowedOrigins = [], clientToken, maxBodyBytes = 160 * 1024 * 1024, sourceDir = __dirname }) {
   if (!clientToken || typeof clientToken !== 'string') throw new Error('Local connection token is required');
   const expectedToken = Buffer.from(clientToken);
+  const bootSourceMtime = latestSourceMtime(sourceDir);
+  const isServiceStale = () => bootSourceMtime > 0 && latestSourceMtime(sourceDir) > bootSourceMtime;
   function send(res, status, body, origin) {
     if (origin) res.setHeader('Access-Control-Allow-Origin', origin);
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -65,7 +90,7 @@ function createServer({ jobManager, channelStore, channelTester, allowedOrigins 
   return http.createServer(async (req, res) => {
     const origin = req.headers.origin;
     if (req.url === '/health' && req.method === 'GET') {
-      send(res, 200, { status: 'ok', version: SERVICE_VERSION });
+      send(res, 200, { status: 'ok', version: SERVICE_VERSION, stale: isServiceStale() });
       return;
     }
     if (origin && !isAllowedOrigin(origin, allowedOrigins)) {
@@ -190,16 +215,16 @@ function createServer({ jobManager, channelStore, channelTester, allowedOrigins 
         return;
       }
       if (req.method === 'GET' && path === '/v1/channel' && channelStore) {
-        send(res, 200, Object.assign({ serviceVersion: SERVICE_VERSION }, await channelStore.describe()), origin);
+        send(res, 200, Object.assign({ serviceVersion: SERVICE_VERSION, serviceStale: isServiceStale() }, await channelStore.describe()), origin);
         return;
       }
       if (req.method === 'PUT' && path === '/v1/channel' && channelStore) {
-        send(res, 200, Object.assign({ serviceVersion: SERVICE_VERSION }, await channelStore.save(await readJson(req))), origin);
+        send(res, 200, Object.assign({ serviceVersion: SERVICE_VERSION, serviceStale: isServiceStale() }, await channelStore.save(await readJson(req))), origin);
         return;
       }
       const deleteChannel = /^\/v1\/channel\/([^/]+)$/.exec(path);
       if (req.method === 'DELETE' && deleteChannel && channelStore && typeof channelStore.removeChannel === 'function') {
-        send(res, 200, Object.assign({ serviceVersion: SERVICE_VERSION }, await channelStore.removeChannel(decodeURIComponent(deleteChannel[1]))), origin);
+        send(res, 200, Object.assign({ serviceVersion: SERVICE_VERSION, serviceStale: isServiceStale() }, await channelStore.removeChannel(decodeURIComponent(deleteChannel[1]))), origin);
         return;
       }
       // 只测不存：用户在设置页填完想先确认「这几项对不对」，不该逼他先保存。

@@ -66,20 +66,24 @@ test('blend without a product selection refuses before spending a request', asyn
   assert.equal(calls.filter((x) => x[0] === 'start').length, 0);
 });
 
-// 真机 2026-12-11：溶图描述框空着提交（placeholder 是灰字，容易被当成已填），
-// 服务端只能兜一句「按提示词修改这张图」，模型于是自由重画——用户看到「产品不见了」。
-// 溶图与选区编辑唯一的差别就是这句提示词，空着交钱等于买了一张没要求的图。
-test('blend refuses an empty description, while plain edit still allows it', async () => {
+// 溶图已内置服务端保真底线（softMask=true），留空时自动匹配周围环境光与接触阴影；
+// 整图重绘（whole=true）仍必须填写描述，防止误重画整张图。
+test('blend allows an empty description for auto lighting blend, with softMask enabled', async () => {
   const { calls, host, service } = fake();
   const controller = createController({ host, service, wait: async () => {} });
   controller.setMode('blend');
-  await assert.rejects(controller.run({ prompt: '   ' }), { code: 'PROMPT_REQUIRED' });
-  assert.equal(calls.length, 0, '拦在抓图之前，连 capture 都不该发生');
-  // 选区编辑留空仍合法：它走的是「自然补全」，这是有意义的默认行为。
+  await controller.run({ prompt: '   ' });
+  const startCall = calls.find((x) => x[0] === 'start');
+  assert.ok(startCall, '溶图留空应正常发起任务');
+  assert.equal(startCall[1].operation, 'editMasked');
+  assert.equal(startCall[1].softMask, true);
+  assert.equal(startCall[1].prompt, '');
+  // 选区编辑留空仍合法：它走的是「自然补全」，且不带 softMask。
   const edit = fake();
   const editController = createController({ host: edit.host, service: edit.service, wait: async () => {} });
   await editController.run({ mode: 'edit', prompt: '' });
   assert.equal(edit.calls.filter((x) => x[0] === 'start').length, 1);
+  assert.equal(edit.calls.find((x) => x[0] === 'start')[1].softMask, undefined);
 });
 
 test('whole repaint requires a user description, and the retired generate mode is refused outright', async () => {

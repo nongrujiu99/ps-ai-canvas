@@ -92,6 +92,12 @@
 - **修复**：仅 Google 官方域名（`isVertexBaseUrl(draft.baseUrl)`）走 `probeVertex`；第三方中转站（含 `原生 v1beta`）统一走免费 `GET /v1/models` 核对 Key 与模型列表；`probeVertex` 非 200 时解析并展示上游 `error.message`（截断至 160 字）。
 - **守护测试**：`service/test/channel-probe.test.js` + `service/test/multichannel-nb3.test.js`。
 
+### 坑 #7：溶图模式写简短「融入环境」被轻量模型画成半透明玻璃/融化
+- **现象**：在溶图模式下用 `3.1 Flash` 输入「让手中蓝色的产品融入环境，光影柔和」，模型把选区内的手部和蓝色产品画成半透明玻璃/水波融化质感，并在桌面脑补出折射光斑。
+- **根因**：溶图链路原本将用户短句原样发给模型，无主体保真底线；轻量模型（不支持 thinking）将「融入环境」按物理字面理解成光学隐形/透明化。
+- **修复**：新增 `service/src/blend-prompt.js` 封装通用溶图主体保真底线（锁结构/轮廓/固有色/原有材质特性，严禁把不透明物体画成透明/融化，不写死具体光位或材质），在 `vertex.js` 与 `openai-compat.js` 仅对 `softMask=true`（溶图）自动包裹；同步优化 CEP/UXP 溶图占位提示，引导用户只需写光线方向、冷暖色温和影子。
+- **守护测试**：`service/test/blend-prompt.test.js`。
+
 ---
 
 ## 四、变更日志（Changelog）
@@ -118,6 +124,44 @@
   - 重构 `README.md` 为官方产品级文档，配套生成自适应深浅模式的双主题 Hero Banner（`preview/hero-dark.png` / `preview/hero-light.png`）并接入新 Logo。
   - 修复设置页渠道卡片网格 `.channel-grid` 在 Chromium 61 窄屏下被右侧长副标题撑出容器裁切的问题：从 CSS Grid 改为百分比 `flex-wrap` 两列等宽（`48.8%` + `max-width:48.8%`），并为 `.ch-btn-title` 补充 `flex:1 1 auto; min-width:0`；同时在 `hosts/shared/channel-view.js` 新增 `PROTOCOL_SHORT`，将卡片副标题精简为 `3 模型 · v1beta` / `2 模型 · Vertex` / `3 模型 · OpenAI`，确保 280px 窄屏完整显示不省略、不裁切。
   - 生成 CEP/UXP 停靠栏透明底 PNG 图标（`23×23` / `46×46` 深浅主题及悬停态，存放于 `hosts/cep/icons/` 与 `hosts/uxp/icons/`），并配置 `hosts/cep/CSXS/manifest.xml` `<Icons>`、`hosts/uxp/manifest.json` `icons` 以及 `release/build-cep.ps1` / `release/build-uxp.ps1` 打包清单。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-15 · 溶图通用保真底线与输入提示优化
+- **改了什么**：
+  - 新增 [service/src/blend-prompt.js](service/src/blend-prompt.js)，封装中性通用的溶图保真前缀 `BLEND_FIDELITY_PREFIX` 与 `buildBlendPrompt()`（严格锁定选区主体形态、结构、Logo 与原有材质特性，禁止把不透明物体画成透明/融化，不写死具体光位与材质）。
+  - 在 [service/src/providers/vertex.js](service/src/providers/vertex.js) 与 [service/src/providers/openai-compat.js](service/src/providers/openai-compat.js) 中接入 `buildBlendPrompt`，仅对溶图模式（`softMask: true`）生效，普通选区编辑与用户自定义模板均原样透传、互不干扰。
+  - 同步更新 [hosts/shared/panel.js](hosts/shared/panel.js)、[hosts/cep/js/main.js](hosts/cep/js/main.js) 与 [hosts/uxp/src/main.js](hosts/uxp/src/main.js)：放开溶图模式「画面描述」可留空（留空由 `BLEND_AUTO_SUFFIX` 自动引导模型对齐环境光与阴影，手写或选模板则定向加强），面板标签改为「可留空」并更新占位提示。
+- **防回归测试**：新增 [service/test/blend-prompt.test.js](service/test/blend-prompt.test.js)（3 条用例，覆盖 `buildBlendPrompt` 拼接/留空自动溶图/幂等/通用性、Vertex 与 OpenAI 通用渠道的溶图 vs 普通编辑差异），并更新 [hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js) 验证溶图留空正常带 `softMask: true` 发起任务。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-15 · 本地服务源码更新检测与同步自动清旧进程
+- **改了什么**：
+  - [service/src/server.js](service/src/server.js) 启动时记录 `service/src/**/*.js` 最新修改时间，在 `/health`（`stale`）与 `/v1/channel`（`serviceStale`）中实时回报磁盘源码是否新于当前运行进程。
+  - [hosts/shared/channel-view.js](hosts/shared/channel-view.js) 的 `renderVersionInfo` 接入 `serviceStale`，代码已更新时在设置页底部版本栏亮黄提示「服务代码已更新，请重启服务」。
+  - [scripts/sync-shared.js](scripts/sync-shared.js) 在非 `--check` 同步模式下自动精准停止指向本仓库 `service/src/main.js` 的旧 `node.exe` 进程，避免改完后端未重启导致前后端错配。
+- **防回归测试**：[service/test/server.test.js](service/test/server.test.js) 新增 `源码更新检测` 用例，[hosts/cep/test/channel-view.test.js](hosts/cep/test/channel-view.test.js) 补充 `serviceStale` 黄字警告断言。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-15 · 光影模板内置手持/桌面保真预设 & 松绑过度保守措辞
+- **改了什么**：
+  - 在 [hosts/shared/blend-presets.js](hosts/shared/blend-presets.js) 的 `builtin.blend` 新增 4 条高频保真溶图模板（`通用·光影融合`、`桌面·接触阴影`、`手持·棚拍柔光`、`手持·自然侧光`），默认选项仍保持「不使用模板，自己写」（`defaults.blend = ''`），不干扰留空自动溶图。
+  - 真机实测发现后端前缀「严禁重绘」与模板「仅做细微 / 轻微」双重叠加会让模型不敢改动像素导致效果不明显；精简 [service/src/blend-prompt.js](service/src/blend-prompt.js) 仅用一句锁形状/Logo/不透明性，模板专注写明可见的高光、暗面压暗、接触阴影与消除贴图感。
+  - 将 `blend-presets.js` 纳入 [scripts/sync-shared.js](scripts/sync-shared.js) 一键同步清单，确保 CEP / UXP 逐字节一致。
+- **防回归测试**：更新 [hosts/cep/test/blend-presets.test.js](hosts/cep/test/blend-presets.test.js) 与 [service/test/blend-prompt.test.js](service/test/blend-prompt.test.js)，增加禁止「严禁重绘 / 仅做细微 / 轻微」等压制词的守护断言。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-15 · 前端模型名统一为香蕉系列 & 溶图模型建议提示
+- **改了什么**：
+  - [hosts/shared/channel-view.js](hosts/shared/channel-view.js) 将前端所有渠道展示的 Gemini 模型短名统一改为：`gemini-nano-banana-3` → `香蕉 3`、`gemini-3.1-flash-image` → `香蕉 2`、`gemini-3-pro-image` → `香蕉 Pro`、`gemini-2.5-flash-image` → `香蕉 1`（后端真实模型 ID 与接口拉取完全不变，悬停 `title` 仍可见原始 ID）。
+  - 在 [hosts/shared/channel-view.js](hosts/shared/channel-view.js) 新增 `blendModelHint(view, mode)` 并接入 [hosts/cep/js/main.js](hosts/cep/js/main.js) 与 [hosts/uxp/src/main.js](hosts/uxp/src/main.js)：溶图模式下选中非「香蕉 3」等不支持质量档的模型时，闲置状态栏自动提示「当前模型不支持质量档，溶图建议切到「香蕉 3」效果更稳」，切回「香蕉 3」或其他模式自动消失。
+- **防回归测试**：更新 [hosts/cep/test/channel-view.test.js](hosts/cep/test/channel-view.test.js) 覆盖香蕉系列短名映射与 `blendModelHint` 行为。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-15 · GPT 预设内部模型 ID 匹配中转高质量档（sunburst）
+- **改了什么**：
+  - [hosts/shared/channel-view.js](hosts/shared/channel-view.js) 将 GPT 预设内部模型 ID 对齐为中转高质量精修档 `gpt-image-2.6-sunburst`、`gpt-image-2.5-sunburst`、`gpt-image-2`，前端按钮显示保持 `GPT 2.6` / `GPT 2.5` / `GPT 2` 不变（`shortModelName` 同时兼容 `-sunburst` / `-flare` 等变体）。
+  - [service/src/channel-store.js](service/src/channel-store.js) 在 `cleanModels` 中平滑迁移旧版已保存的裸名 `gpt-image-2.6` / `gpt-image-2.5` 为 `-sunburst` 精修档，老配置无需重配（手动添加的 `-flare` 等自定义变体原样保留）。
+  - [service/src/channel-probe.js](service/src/channel-probe.js) 优化未命中模型时的候选列表排序，优先把包含目标前缀的真实模型名排在最前。
 - **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
 
 ---

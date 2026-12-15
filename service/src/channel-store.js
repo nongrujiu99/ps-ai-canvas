@@ -70,12 +70,25 @@ function effectiveProtocol(baseUrl, protocol) {
   return 'openai';
 }
 
+// 旧版预设曾写入裸名 gpt-image-2.6 / gpt-image-2.5，中转站高质量精修档实际模型 ID 为 -sunburst 变体；
+// 归一化让老配置无需重配即可命中高质量档，手动添加的其他变体（如 -flare）原样保留。
+const LEGACY_MODEL_ALIASES = {
+  'gpt-image-2.6': 'gpt-image-2.6-sunburst',
+  'gpt-image-2.5': 'gpt-image-2.5-sunburst'
+};
+
+function canonicalModelId(id) {
+  const s = String(id || '').trim();
+  if (!s) return '';
+  return LEGACY_MODEL_ALIASES[s.toLowerCase()] || s;
+}
+
 function cleanModels(list, fallbackModel) {
   const seen = new Set();
   const out = [];
   const raw = Array.isArray(list) ? list : (fallbackModel ? [fallbackModel] : []);
   for (const item of raw) {
-    const id = String(item || '').trim();
+    const id = canonicalModelId(item);
     if (id && !seen.has(id)) {
       seen.add(id);
       out.push(id);
@@ -635,7 +648,7 @@ function createChannelStore({
         next.activeModel = '';
       } else {
         next.activeChannelId = target.id;
-        const reqModel = payload.activeModel !== undefined ? String(payload.activeModel || '').trim() : next.activeModel;
+        const reqModel = payload.activeModel !== undefined ? canonicalModelId(payload.activeModel) : canonicalModelId(next.activeModel);
         next.activeModel = target.models.includes(reqModel) ? reqModel : (target.models[0] || '');
       }
     }

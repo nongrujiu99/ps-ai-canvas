@@ -418,13 +418,18 @@ function createChannelProbe({ fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS 
       .map(bareId);
     const wanted = bareId(draft.model).toLowerCase();
     const modelFound = ids.some((id) => id.toLowerCase() === wanted);
+    const similar = modelFound ? [] : (() => {
+      const matched = wanted ? ids.filter((id) => id.toLowerCase().includes(wanted)) : [];
+      const hinted = ids.filter((id) => IMAGE_HINT.test(id) && !matched.includes(id));
+      return matched.concat(hinted).slice(0, 6);
+    })();
     return {
       ok: true,
       status: response.status,
       model: draft.model,
       modelFound,
       modelCount: ids.length,
-      similar: modelFound ? [] : ids.filter((id) => IMAGE_HINT.test(id)).slice(0, 6),
+      similar,
       latencyMs
     };
   }
