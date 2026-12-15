@@ -1,17 +1,25 @@
 <div align="center">
 
-# AI 图像工坊 · PS AI Canvas
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="preview/hero-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="preview/hero-light.png">
+  <img src="preview/hero-dark.png" width="100%" alt="AI 图像工坊 · PS AI Canvas">
+</picture>
 
-**面向 Adobe Photoshop 的原生 AI 图像处理工作台**
-
-选区编辑 · 光影溶图 · 智能扩图 · 超分放大 · 透明抠图 · 图层拆解
+<br>
 
 [![Version](https://img.shields.io/badge/version-v1.25.1-d99026?style=flat-square)](https://github.com/nongrujiu99/ps-ai-canvas/releases/tag/v1.25.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-2b313a?style=flat-square)](#环境要求)
 [![Photoshop](https://img.shields.io/badge/Photoshop-CC%202018%20--%202025%2B%20(CEP%20%26%20UXP)-2b313a?style=flat-square)](#快速安装)
 [![Node.js](https://img.shields.io/badge/Node.js-20.9%2B-3c873a?style=flat-square)](#环境要求)
 
-[快速安装](#快速安装) · [核心能力](#核心能力) · [使用教程](#使用教程) · [故障排查](#故障排查) · [开发者文档](#开发者说明)
+<p>
+  <a href="#快速安装"><b>快速安装</b></a> &nbsp;·&nbsp;
+  <a href="#核心能力">核心能力</a> &nbsp;·&nbsp;
+  <a href="#使用教程">使用教程</a> &nbsp;·&nbsp;
+  <a href="#故障排查">故障排查</a> &nbsp;·&nbsp;
+  <a href="#开发者说明">开发者文档</a>
+</p>
 
 </div>
 
