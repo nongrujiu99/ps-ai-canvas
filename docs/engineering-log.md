@@ -111,6 +111,13 @@
   - Comfly（`https://ai.comfly.org`，`原生 v1beta` + `NB3`）：`/v1/models` 命中全部 Gemini 预设；2048×2048 透明底抠图实测成功；分层实测第 1 层成功拆出透明挖空背景，第 2 层因中转长连接连续 `UND_ERR_SOCKET` / `ECONNRESET` 中断并正确触发止损（保留第 1 层）；直通超分（`task=UPSCALE`）确认 Comfly 上游网关不支持（稳定 HTTP 502），重绘放大不受影响。
 - **验证**：`npm run sync` + `npm run verify:all` 全绿（前端 171 项 + 后端 330 项，共 501 项测试 0 失败）。
 
+### 2026-12-15 · 双形态品牌 Logo 落盘与 README 升级
+- **改了什么**：
+  - 定稿「`4.0px` 黄金平衡梯形基座 × 折叠光门 Ai」双形态矢量品牌标志：保存无框裸标 [docs/assets/logo-mark.svg](docs/assets/logo-mark.svg) 与圆角底座版 [docs/assets/logo-badge.svg](docs/assets/logo-badge.svg)。
+  - 将面板页头 `.mark` 升级为该无框矢量 SVG，颜色绑定 `var(--text-bright)` / `var(--accent)` 以自适应深色 / PS 灰 / 浅色三套主题，同步修改 `hosts/shared/panel.css`、`hosts/cep/index.html`、`hosts/uxp/index.html`、`docs/ui-template/skeleton.html`、`preview/live.html`。
+  - 重构 `README.md` 为官方产品级文档，配套生成自适应深浅模式的双主题 Hero Banner（`preview/hero-dark.png` / `preview/hero-light.png`）并接入新 Logo。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
 ---
 
 ## 五、后续记录模板（每次改动追加）

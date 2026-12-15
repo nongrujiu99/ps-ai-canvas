@@ -127,8 +127,10 @@ body{margin:0;min-width:280px;background:var(--bg)}
  * 琥珀光环是品牌标记，标题 14px，文档尺寸退回 11px 副标——它是上下文，不是主内容。 */
 .top{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:12px}
 .brand{display:flex;align-items:flex-start;min-width:0}
-.mark{flex:none;width:20px;height:20px;margin:1px 9px 0 0;border:1px solid var(--accent);border-radius:50%;position:relative;opacity:.9}
-.mark::after{content:'';position:absolute;left:5px;top:5px;right:5px;bottom:5px;border-radius:50%;background:var(--accent)}
+.mark{flex:none;width:22px;height:22px;margin:0 9px 0 0;display:inline-flex;align-items:center;justify-content:center}
+.mark svg{width:22px;height:22px;display:block}
+.mark-fg{fill:var(--text-bright);stroke:var(--text-bright)}
+.mark-accent{fill:var(--accent);stroke:var(--accent)}
 .brand-text{min-width:0}
 h1{font-size:14px;line-height:1.25;margin:0;font-weight:600;letter-spacing:.01em;color:var(--text-bright)}
 .document{font-size:11px;color:var(--text-mute);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;letter-spacing:.02em}
