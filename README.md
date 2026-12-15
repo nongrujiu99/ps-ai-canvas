@@ -1,12 +1,13 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="preview/hero-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="preview/hero-light.png">
-  <img src="preview/hero-dark.png" width="100%" alt="AI 图像工坊 · PS AI Canvas">
-</picture>
+<img src="docs/assets/logo-badge.svg" width="104" height="104" alt="AI 图像工坊 Logo">
 
-<br>
+<h1>AI 图像工坊 · PS AI Canvas</h1>
+
+<p>
+  <b>面向 Adobe Photoshop 的原生 AI 图像处理工作台</b><br>
+  选区编辑 · 光影溶图 · 智能扩图 · 超分放大 · 透明抠图 · 图层拆解
+</p>
 
 [![Version](https://img.shields.io/badge/version-v1.25.1-d99026?style=flat-square)](https://github.com/nongrujiu99/ps-ai-canvas/releases/tag/v1.25.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-2b313a?style=flat-square)](#环境要求)
