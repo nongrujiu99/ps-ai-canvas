@@ -438,18 +438,18 @@ details[open] summary{color:var(--text)}
 .manual-token[open] summary{margin-bottom:10px}
 
 /* ── 多渠道按钮网格与模型点亮轨（设置页）───────────────────── */
-.channel-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-gap:6px;margin:0 0 12px}
-.channel-card-btn{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;width:100%;min-width:0;overflow:hidden;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text-dim);font:inherit;text-align:left;cursor:pointer;transition:background .12s,border-color .12s,color .12s}
+.channel-grid{display:flex;flex-wrap:wrap;justify-content:space-between;margin:0 0 6px}
+.channel-card-btn{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;flex:0 0 48.8%;width:48.8%;max-width:48.8%;min-width:0;margin:0 0 6px;overflow:hidden;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text-dim);font:inherit;text-align:left;cursor:pointer;transition:background .12s,border-color .12s,color .12s}
 .channel-card-btn:hover{background:var(--surface-2);border-color:var(--line-strong);color:var(--text-bright)}
 .channel-card-btn.active{background:var(--surface-3);border-color:var(--line-strong);color:var(--text-bright);box-shadow:inset 0 -2px 0 0 var(--accent)}
 .channel-card-btn.add-btn{border-style:dashed;border-color:var(--line-strong);align-items:center;justify-content:center;color:var(--text-dim);min-height:42px;font-size:11.5px;font-weight:600}
 .channel-card-btn.add-btn:hover{border-color:var(--accent);color:var(--accent)}
 .channel-card-btn.add-btn.active{border-style:solid;border-color:var(--line-strong);color:var(--text-bright)}
 .ch-btn-top{display:flex;align-items:center;justify-content:space-between;width:100%;min-width:0}
-.ch-btn-title{font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ch-btn-title{flex:1 1 auto;min-width:0;font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ch-btn-dot{flex:none;width:5px;height:5px;margin-left:6px;border-radius:50%;background:var(--ok)}
 .ch-btn-dot.warn{background:var(--warn)}
-.ch-btn-meta{display:block;width:100%;margin-top:2px;font-size:10px;color:var(--text-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.ch-btn-meta{display:block;width:100%;max-width:100%;margin-top:2px;font-size:10px;color:var(--text-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .channel-card-btn.active .ch-btn-meta{color:var(--text-dim)}
 
 .channel-edit-head{display:flex;align-items:center;justify-content:space-between;margin:2px 0 10px;padding-top:10px;border-top:1px solid var(--line)}
