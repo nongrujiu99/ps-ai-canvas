@@ -60,11 +60,16 @@ const DEFAULT_CUTOUT_PROMPT = '把画面主体完整保留下来，背景变成�
 
 // 拆层的层数范围。2 层等于「主体 + 背景」，和抠图重复；7 层以上模型只会把同一块
 // 画面拆成几张相似的图，用户付了 7 张的钱却拿到 7 张差不多的东西。
-const LAYER_MIN = 3;
+const LAYER_MIN = 2;
 const LAYER_MAX = 6;
 const DEFAULT_LAYERS = 4;
+// 2 层是最常见的「背景 + 前景主体」二分法，单独命名避免落成「背景 + 中景」漏掉主体。
+const TWO_LAYER_NAMES = [
+  '背景（不含前景主体的完整环境、墙面、桌面与背景）',
+  '前景主体（画面最主要的人或物）'
+];
 // 按「由远到近」排：背景 → 中景 → 前景主体 → 细节 → 文字 → 光效。
-// 层数少时取前 N 条，所以 3 层永远是「背景 / 中景 / 主体」这套最稳的切法。
+// 3 层及以上取前 N 条，所以 3 层永远是「背景 / 中景 / 主体」这套最稳的切法。
 const LAYER_NAMES = [
   '背景（天空、墙面、地面等大面积的底）',
   '中景（环境与次要物体）',
@@ -75,7 +80,8 @@ const LAYER_NAMES = [
 ];
 
 function decomposePrompt(index, total, userText) {
-  const name = LAYER_NAMES[index] || ('第 ' + (index + 1) + ' 层');
+  const names = total === 2 ? TWO_LAYER_NAMES : LAYER_NAMES;
+  const name = names[index] || ('第 ' + (index + 1) + ' 层');
   const context = String(userText || '').trim();
   return '这是把同一张画面拆成 ' + total + ' 个可单独调整的图层（由远到近）中的第 '
     + (index + 1) + ' 层。'

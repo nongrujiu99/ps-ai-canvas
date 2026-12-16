@@ -164,6 +164,44 @@
   - [service/src/channel-probe.js](service/src/channel-probe.js) 优化未命中模型时的候选列表排序，优先把包含目标前缀的真实模型名排在最前。
 - **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
 
+### 2026-12-16 · 清空全部内置预制模板（只保留用户自定义模板）
+- **改了什么**：
+  - 按用户要求清空 [hosts/shared/blend-presets.js](hosts/shared/blend-presets.js) 中 `builtin.blend` 与 `builtin.edit` 全部预制模板，下拉框仅保留「(不使用模板，自己写)」与用户自己保存的自定义模板（`localStorage` 中的已有自定义模板完全不受影响）。
+- **防回归测试**：更新 [hosts/cep/test/blend-presets.test.js](hosts/cep/test/blend-presets.test.js) 验证两类内置均为空且自定义模板保存/读取/删除/容错正常。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-16 · 「整张重绘」提至参数行与质量并排常显 & 修复勾选免画选区
+- **改了什么**：
+  - 将 `#whole-row`（`#whole`）从 `#advanced` 折叠区移入 `#param-row`，与 `#quality-row` 左右并排常显（左「质量」、右「重绘范围 · 整张重绘」，仅编辑模式显示，其他模式自动隐藏；CEP 空 `#advanced` 自动收起），同步更新 [docs/ui-style-guide.md](docs/ui-style-guide.md)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[preview/live.html](preview/live.html)、[hosts/shared/panel.css](hosts/shared/panel.css)、[hosts/cep/index.html](hosts/cep/index.html) 与 [hosts/uxp/index.html](hosts/uxp/index.html)。
+  - 修复 [hosts/cep/js/main.js](hosts/cep/js/main.js) 与 [hosts/uxp/src/main.js](hosts/uxp/src/main.js) 中 `updateRunButton` 漏判 `#whole.checked` 导致勾选「整张重绘」后无选区仍置灰成「请先框选区域」的 Bug；勾选后按钮立即恢复可点击状态，并同步切换输入框占位提示。
+- **防回归测试**：更新 [hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js) 守卫 `#whole` 必须在 `#param-row` 中且不得退回 `#advanced`。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-16 · 分层模式新增「2 层」选项（背景 + 前景主体）
+- **改了什么**：
+  - [service/src/contract.js](service/src/contract.js) 将 `LAYER_MIN` 从 3 放宽到 2，并为 `total === 2` 新增专属两层命名（第 1 层完整背景、第 2 层前景主体，避免误用 3 层列表拆成背景+中景）。
+  - 同步更新 [service/src/providers/vertex.js](service/src/providers/vertex.js)、[hosts/shared/panel.js](hosts/shared/panel.js)、[hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html) 与 [preview/live.html](preview/live.html) 增加 `2 层` 下拉选项。
+- **防回归测试**：更新 [service/test/contract.test.js](service/test/contract.test.js) 覆盖 `layers: 2` 合法性、2 层提示词语义及 `layers: 1` 拒绝。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-16 · 修复溶图内置提示词「暗面压暗」导致浅色产品发灰发脏
+- **改了什么**：
+  - 真机实测逆光浅蓝产品溶图时，后端前缀里的「暗面压暗」会把浅色背光面直接压黑发灰并叠加粗噪点；修改 [service/src/blend-prompt.js](service/src/blend-prompt.js) 移除「暗面压暗」，改为强调「保持产品固有色彩干净通透、不发灰不发黑无杂色噪点、保护表面丝印文字图标、通过柔和环境漫反射与接触缝隙干净阴影完成融合」。
+- **防回归测试**：更新 [service/test/blend-prompt.test.js](service/test/blend-prompt.test.js) 增加禁止「暗面压暗」并要求「干净通透」的守护断言。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-16 · 溶图与无遮罩编辑上下文贴回增加自适应平滑羽化
+- **改了什么**：
+  - 在 [service/src/image-inspection.js](service/src/image-inspection.js) 新增 `blendRegionFeathered()`，在 30% 上下文裁剪贴回时对不贴画布边界的内侧外沿使用 smoothstep 平滑羽化（按留白自适应 4~48px，严格不侵入用户选区核心），并接入 [service/src/providers/vertex.js](service/src/providers/vertex.js) 替代原先的 0px 硬矩形覆盖，消除溶图及 `香蕉 2` / `香蕉 Pro` 局部编辑的方框硬接缝。
+- **防回归测试**：[service/test/image-inspection.test.js](service/test/image-inspection.test.js) 新增 `blendRegionFeathered` 用例，校验选区核心 100% 保留新图、外沿平滑羽化、取景外逐字节不变。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-16 · 生成预览与停止合并为单按钮三态切换
+- **改了什么**：
+  - [hosts/shared/panel.css](hosts/shared/panel.css) 新增 `.primary.is-stop`（复用 `--surface` 与 `--err` 1px 语义红边框，高度与 `.primary` 逐像素一致）。
+  - [hosts/cep/js/main.js](hosts/cep/js/main.js) 与 [hosts/uxp/src/main.js](hosts/uxp/src/main.js) 将 `#run` 改为单按钮三态切换（闲置琥珀 `生成预览` / 提交中禁用灰 `正在提交…` 防双击误取消 / 运行中红框 `停止生成` 点击触发 `controller.cancel()`），`#cancel` 保持隐藏不再并排挤压按钮宽度。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
 ---
 
 ## 五、后续记录模板（每次改动追加）

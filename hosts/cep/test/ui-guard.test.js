@@ -165,16 +165,16 @@ test('常显参数行只放质量档与输出档位，且已下线的参数不�
     const html = fs.readFileSync(path.join(root, host, 'index.html'), 'utf8');
     const row = html.match(/<div id="param-row" class="param-row">([\s\S]*?)<\/div>/);
     assert.ok(row, host + ' 缺少 #param-row（质量档与输出档位必须并排常显）');
-    for (const id of ['quality', 'upscale-tier']) {
+    for (const id of ['quality', 'whole', 'upscale-tier']) {
       assert.ok(row[1].includes('id="' + id + '"'), host + ' 的参数行里缺少 #' + id);
     }
     for (const id of ['count', 'seed', 'size', 'strength']) {
       assert.equal(html.includes('id="' + id + '"'), false,
         host + ' 里还留着 #' + id + '：它只服务已下线的文生图，留着就是假旋钮');
     }
-    const details = html.match(/<details id="advanced">([\s\S]*?)<\/details>/);
+    const details = html.match(/<details id="advanced"[^>]*>([\s\S]*?)<\/details>/);
     assert.ok(details, host + ' 缺少 #advanced');
-    for (const id of ['quality', 'upscale-tier']) {
+    for (const id of ['quality', 'whole', 'upscale-tier']) {
       assert.ok(!details[1].includes('id="' + id + '"'),
         host + ' 把 #' + id + ' 塞回「更多选项」了——它是常显参数，不是高级项');
     }

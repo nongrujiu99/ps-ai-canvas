@@ -323,3 +323,35 @@ test('混合时遮罩外的像素逐字节不变，遮罩内换成模型结果',
   // alpha 保持原样（不因为混合把不透明区变透明）
   assert.equal(px(b, 300, 300)[3], 255);
 });
+
+test('blendRegionFeathered：选区核心 100% 保留新图，上下文外沿平滑羽化回原图，取景外逐字节不变', async () => {
+  const { blendRegionFeathered } = require('../src/image-inspection');
+  const width = 600, height = 600;
+  const before = await sharp({ create: { width, height, channels: 3, background: '#102030' } }).png().toBuffer();
+  const region = { left: 100, top: 100, right: 500, bottom: 500 };
+  const selection = { left: 200, top: 200, right: 400, bottom: 400 };
+  const edited = await sharp({ create: { width: 400, height: 400, channels: 3, background: '#f08040' } }).png().toBuffer();
+
+  const out = await blendRegionFeathered(before, edited, region, selection, { width, height });
+  const a = await sharp(before).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const b = await sharp(out).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const px = (buf, x, y) => {
+    const i = (y * width + x) * 4;
+    return [buf.data[i], buf.data[i + 1], buf.data[i + 2], buf.data[i + 3]];
+  };
+
+  // 取景框之外逐字节一致
+  assert.deepEqual(px(b, 50, 50), px(a, 50, 50));
+  assert.deepEqual(px(b, 99, 300), px(a, 99, 300));
+  assert.deepEqual(px(b, 500, 300), px(a, 500, 300));
+  // 选区内部（含选区边缘）100% 为新图，不被羽化稀释
+  assert.deepEqual(px(b, 300, 300).slice(0, 3), [240, 128, 64]);
+  assert.deepEqual(px(b, 200, 300).slice(0, 3), [240, 128, 64]);
+  // 刚进取景框的边缘处（x=100）几乎贴近原图（平滑过渡，无 0px 硬跳变）
+  const edge = px(b, 100, 300);
+  const orig = px(a, 100, 300);
+  assert.ok(Math.abs(edge[0] - orig[0]) < 15, `边缘应平滑接近原图，不应硬跳变: ${edge} vs ${orig}`);
+  // 羽化带中段（x=124）应介于原图与新图之间
+  const mid = px(b, 124, 300);
+  assert.ok(mid[0] > orig[0] + 20 && mid[0] < 220, `羽化中段应处于平滑过渡值: ${mid}`);
+});

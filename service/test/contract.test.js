@@ -110,13 +110,15 @@ test('抠图只吃底图：选区、倍率、档位、修改幅度一律拒绝',
   assert.throws(() => validateJob({ operation: 'cutout' }), { code: 'IMAGE_REQUIRED' });
 });
 
-test('拆层的层数只在 3~6 之间，且一定有默认值', () => {
+test('拆层的层数在 2~6 之间，且一定有默认值；2 层专拆背景与前景主体', () => {
+  const { decomposePrompt } = require('../src/contract');
   assert.equal(validateJob({ operation: 'decompose', image }).layers, 4, '不传就按 4 层');
+  assert.equal(validateJob({ operation: 'decompose', image, layers: 2 }).layers, 2);
   assert.equal(validateJob({ operation: 'decompose', image, layers: 3 }).layers, 3);
   assert.equal(validateJob({ operation: 'decompose', image, layers: '6' }).layers, 6, '表单里的字符串也是数字');
-  // 2 层等于「主体 + 背景」，和抠图重复；7 层以上模型给不出真正的独立内容，
-  // 只会把同一块画面拆成几张相似的图，用户付了 7 张的钱。
-  assert.throws(() => validateJob({ operation: 'decompose', image, layers: 2 }), { code: 'INVALID_LAYERS' });
+  assert.match(decomposePrompt(0, 2, ''), /背景/);
+  assert.match(decomposePrompt(1, 2, ''), /前景主体/);
+  assert.throws(() => validateJob({ operation: 'decompose', image, layers: 1 }), { code: 'INVALID_LAYERS' });
   assert.throws(() => validateJob({ operation: 'decompose', image, layers: 7 }), { code: 'INVALID_LAYERS' });
   assert.throws(() => validateJob({ operation: 'decompose', image, layers: '很多' }), { code: 'INVALID_LAYERS' });
 });

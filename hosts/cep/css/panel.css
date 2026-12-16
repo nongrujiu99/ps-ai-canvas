@@ -289,6 +289,14 @@ details[open] summary{color:var(--text)}
 .param-row label.wide{flex-grow:1.6}
 .param-row label>span{display:block;margin-bottom:5px;font-size:11px;font-weight:600;color:var(--text-dim);letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .param-row select,.param-row input{display:block;width:100%;padding:6px 7px;background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);font-size:12px;font-variant-numeric:tabular-nums;outline:none}
+/* 参数行内的复选开关（整张重绘）：与同排 select 等高对齐，不另占折叠区 */
+.param-row label.param-check{cursor:pointer}
+.param-row label.param-check>.check-box{display:flex;align-items:center;margin:0;padding:6px 8px;background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);font-size:12px;font-weight:400;letter-spacing:0;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:border-color .12s}
+.param-row label.param-check:hover>.check-box{border-color:var(--text-mute)}
+.param-row label.param-check input[type=checkbox]{-webkit-appearance:none;appearance:none;flex:none;width:14px;height:14px;padding:0;margin:0 6px 0 0;border:1px solid var(--text-mute);border-radius:4px;background:var(--surface-2);position:relative;cursor:pointer}
+.param-row label.param-check input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent)}
+.param-row label.param-check input[type=checkbox]:checked::after{content:'';position:absolute;left:4px;top:1px;width:4px;height:7px;border:solid var(--accent-text);border-width:0 2px 2px 0;transform:rotate(42deg)}
+.param-row label.param-check>.check-box>span{overflow:hidden;text-overflow:ellipsis}
 
 /* ── 主操作 ─────────────────────────────────────────────────
  * 生成期间只剩一个禁用的按钮，「停止」从整宽按钮降级成右侧窄按钮：
@@ -301,6 +309,8 @@ details[open] summary{color:var(--text)}
 .primary{background:var(--accent);color:var(--accent-text);letter-spacing:.03em}
 .primary:hover{background:var(--accent-hover)}
 .primary:disabled{background:var(--surface-3);color:var(--text-mute);cursor:default}
+.primary.is-stop{background:var(--surface);color:var(--err);border:1px solid var(--err);padding:10px 12px}
+.primary.is-stop:hover{background:var(--surface-2);border-color:var(--err);color:var(--err)}
 .secondary{background:var(--surface-3);color:var(--text);border:1px solid var(--line-strong)}
 .secondary:hover{border-color:var(--accent);color:var(--accent)}
 .secondary:disabled,.quiet:disabled{opacity:.4;cursor:not-allowed}

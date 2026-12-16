@@ -74,10 +74,11 @@
       <div id="param-row" class="param-row">
         <!-- 三档是真接通的：thinkingLevel MINIMAL / MEDIUM / HIGH，实测 8.7s / 9.9s / 14.4s。 -->
         <label id="quality-row" for="quality"><span>质量</span><select id="quality"><option value="minimal">快速</option><option value="medium" selected>标准</option><option value="high">精细</option></select></label>
+        <label id="whole-row" class="param-check" for="whole"><span>重绘范围</span><span class="check-box"><input id="whole" type="checkbox"><span>整张重绘</span></span></label>
         <!-- 档位不叫「2 倍 / 4 倍」：模型对倍数只是「约」，实测 4:3 的 4K 回来是 3.32×。 -->
         <label id="upscale-mode-row" class="wide hidden" for="upscale-mode"><span>放大方式</span><select id="upscale-mode"><option value="direct">超分（保真）</option><option value="redraw">重绘（增强细节）</option></select></label>
         <label id="upscale-row" class="wide hidden" for="upscale-tier"><span>输出档位</span><select id="upscale-tier"><option value="4K">4K · 约4800</option><option value="2K">2K · 约2400</option></select></label>
-        <label id="layers-row" class="hidden" for="layers"><span>层数</span><select id="layers"><option value="3">3 层</option><option value="4" selected>4 层</option><option value="5">5 层</option><option value="6">6 层</option></select></label>
+        <label id="layers-row" class="hidden" for="layers"><span>层数</span><select id="layers"><option value="2">2 层</option><option value="3">3 层</option><option value="4" selected>4 层</option><option value="5">5 层</option><option value="6">6 层</option></select></label>
       </div>
       <!-- 增强强度只在「放大 → 重绘」时出现：它不是倍率旋钮，而是「提示词主体 + thinkingLevel」
            的联合档位（轻=MINIMAL / 标准=MEDIUM / 强=HIGH）。超分不吃任何文本，三档对它全是假旋钮，
@@ -88,7 +89,6 @@
       <details id="advanced">
         <summary>更多选项</summary>
         <div class="advanced-fields">
-          <label id="whole-row" for="whole"><input id="whole" type="checkbox"><span>整张画面重绘</span></label>
           <label for="cost-confirm"><input id="cost-confirm" type="checkbox"><span>额外请求不再确认</span></label>
         </div>
       </details>

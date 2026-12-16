@@ -14,15 +14,16 @@
 //    Gemini 原生 / Vertex AI / OpenAI 通用全渠道一致生效。
 
 const BLEND_FIDELITY_PREFIX =
-  '摄影级溶图融合：保持选区内主体的形状、轮廓、Logo与原有材质特性（不透明物体不变透明），'
-  + '重点重新匹配真实光影，做出清晰可见的受光面高光、暗面压暗、环境色温统一、边缘环境反光与扎实自然的接触阴影，彻底消除合成贴图感。';
+  '商业摄影级溶图融合：保持选区内主体的形状、轮廓、表面丝印文字图标与原有材质特性（不透明物体不变透明），'
+  + '保持产品固有色彩干净通透、不发灰不发黑无杂色噪点；'
+  + '按周围环境光方向自然统一受光边缘、柔和通透的环境漫反射与接触缝隙处的干净阴影，消除合成贴图感。';
 
-const BLEND_AUTO_SUFFIX = '请根据周围背景的主光方向、明暗对比与冷暖色温，主动完成真实光影与阴影融合。';
+const BLEND_AUTO_SUFFIX = '请根据周围背景的主光方向与冷暖色温，自然完成通透干净的光影与阴影融合。';
 
 function buildBlendPrompt(userPrompt) {
   const clean = String(userPrompt || '').trim();
   if (!clean) return BLEND_FIDELITY_PREFIX + BLEND_AUTO_SUFFIX;
-  if (clean.indexOf('摄影级溶图融合') >= 0) return clean;
+  if (clean.indexOf('商业摄影级溶图融合') >= 0) return clean;
   return BLEND_FIDELITY_PREFIX + '具体光影要求：' + clean;
 }
 

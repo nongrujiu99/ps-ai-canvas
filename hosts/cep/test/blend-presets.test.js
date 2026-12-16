@@ -23,48 +23,15 @@ const reset = () => global.localStorage.clear();
 // 一句空话」——内容一旦被删成「优化画面」，模型会什么都不做，用户的原话是「跑了没效果」。
 // 溶图这边相反：内置已经全部删除（2026-11-19 用户要求），所以第一条改成守「确实一条不剩」。
 
-test('溶图内置高频保真模板（手持/桌面），仍不设默认自动填充', () => {
-  const items = presets.builtinFor('blend');
-  assert.ok(items.length >= 3, '应内置手持与桌面溶图模板');
-  assert.equal(presets.defaultId('blend'), '', '溶图仍不设默认自动填充，保留留空自动溶图');
-  assert.equal(presets.promptFor('blend', 'contact'), '', '已删掉的老 id 不能复活成一段文字');
-  assert.equal(presets.promptFor('blend', ''), '', '「不使用模板」必须是空，不能偷偷塞一段');
-  const ids = items.map((item) => item.id);
-  assert.equal(new Set(ids).size, ids.length, 'blend 里有重复 id，下拉会选不中');
-  for (const item of items) {
-    assert.ok(item.label && item.label.length <= 8, '标签要在 280px 面板里放得下：' + item.label);
-    assert.ok(item.prompt.length >= 25 && item.prompt.length <= 200,
-      '提示词要够具体又不能长到被截断：' + item.id + ' 长度 ' + item.prompt.length);
-    assert.match(item.prompt, /阴影|投影|光影/, item.id + ' 必须包含明确的光影/阴影动作');
-    assert.doesNotMatch(item.prompt, /仅做细微|轻微/, item.id + ' 不应写弱化词导致模型几乎不动');
-  }
-});
-
-test('选区编辑内置模板的 id 唯一、标签放得下、提示词长度合适', () => {
-  const items = presets.builtinFor('edit');
-  assert.ok(items.length >= 4, 'edit 内置模板太少，下拉会很空');
-  const ids = items.map((item) => item.id);
-  assert.equal(new Set(ids).size, ids.length, 'edit 里有重复 id，下拉会选不中');
-  for (const item of items) {
-    assert.ok(item.label && item.label.length <= 8, '标签要在 280px 面板里放得下：' + item.label);
-    assert.ok(item.prompt.length >= 25 && item.prompt.length <= 200,
-      '提示词要够具体又不能长到被截断：' + item.id + ' 长度 ' + item.prompt.length);
-  }
-});
-
-test('选区编辑模板点名选区，并锁住不该变的东西', () => {
-  for (const item of presets.builtinFor('edit')) {
-    assert.match(item.prompt, /选区/, item.id + ' 没有指明改动范围');
-    assert.match(item.prompt, /保持|保留|维持/, item.id + ' 没有锁住要保留的部分');
-  }
-});
-
-test('模板里不出现「不要」开头的连篇禁令', () => {
-  // 上一版的长模板通篇「不要改这不要改那」，模型最省事的解法就是什么都不做。
-  for (const item of presets.builtinFor('edit')) {
-    const negatives = (item.prompt.match(/不要/g) || []).length;
-    assert.ok(negatives <= 2, item.id + ' 的否定句太多：' + negatives + ' 处');
-  }
+test('溶图与选区编辑均不预置任何模板（内置全清空，只保留自定义模板）', () => {
+  assert.equal(presets.builtinFor('blend').length, 0, '溶图不应有预制模板');
+  assert.equal(presets.builtinFor('edit').length, 0, '选区编辑不应有预制模板');
+  assert.equal(presets.defaultId('blend'), '', '溶图没有默认 id');
+  assert.equal(presets.defaultId('edit'), '', '编辑没有默认 id');
+  assert.equal(presets.promptFor('blend', 'scene-universal'), '', '已删掉的溶图预制 id 不能复活');
+  assert.equal(presets.promptFor('edit', 'remove'), '', '已删掉的编辑预制 id 不能复活');
+  assert.equal(presets.promptFor('blend', ''), '', '「不使用模板」必须是空');
+  assert.equal(presets.promptFor('edit', ''), '', '「不使用模板」必须是空');
 });
 
 test('保存自定义模板：命名取第一句，能原样读回来', () => {
@@ -105,14 +72,15 @@ test('两类模板互不串台', () => {
   assert.equal(presets.customFor('edit').length, 1);
 });
 
-test('promptFor：内置取原文，选中的自定义按原样返回，未知 id 返回空', () => {
+test('promptFor：选中的自定义按原样返回，未知或已删除 id 返回空', () => {
   reset();
-  const clean = presets.builtinFor('edit').find((item) => item.id === 'clean');
-  assert.equal(presets.promptFor('edit', 'clean'), clean.prompt);
   const mine = presets.save('blend', '午后左侧窗光，产品下方一层柔和接触阴影。');
   assert.equal(presets.promptFor('blend', mine.id), mine.prompt, '自己存的模板必须能原样取回');
-  // 两类都没有默认模板了：未知 id / 空 id 一律返回空串，面板就不会用它覆盖描述框。
+  const editMine = presets.save('edit', '移除选区中手里的物品，自然填充，手的姿势保持不变');
+  assert.equal(presets.promptFor('edit', editMine.id), editMine.prompt);
+  // 两类都没有预制和默认模板：未知 id / 空 id 一律返回空串，面板就不会用它覆盖描述框。
   assert.equal(presets.promptFor('blend', 'nope'), '');
+  assert.equal(presets.promptFor('edit', 'clean'), '');
   assert.equal(presets.promptFor('edit', 'nope'), '');
 });
 
@@ -126,11 +94,11 @@ test('存不进去时返回 null，不假装成功', () => {
   }
 });
 
-test('坏掉的本地数据只丢坏的那条，内置模板照常可用', () => {
+test('坏掉的本地数据只丢坏的那条，有效自定义模板照常可用', () => {
   reset();
   global.localStorage.setItem(presets.storageKey, '{不是 json');
   assert.equal(presets.customFor('blend').length, 0);
-  assert.ok(presets.builtinFor('edit').length >= 4, '坏数据不该连累内置');
+  assert.equal(presets.builtinFor('edit').length, 0);
 
   global.localStorage.setItem(presets.storageKey, JSON.stringify({
     blend: [{ name: '没有 prompt' }, null, { id: 'ok', name: '好的', prompt: '留着' }]

@@ -285,7 +285,7 @@
         }
         if (prepared.operation === 'decompose') {
           // 层数只在这里落地：面板的 select 值是字符串，服务端只认整数。
-          job.layers = Number(prepared.layers) >= 3 && Number(prepared.layers) <= 6 ? Number(prepared.layers) : 4;
+          job.layers = Number(prepared.layers) >= 2 && Number(prepared.layers) <= 6 ? Number(prepared.layers) : 4;
         }
         if (prepared.operation === 'expand' && !job.mask) {
           job.scales = prepared.scales || input.scales || { top: 1, right: 1, bottom: 1, left: 1 };

@@ -25,7 +25,7 @@ const { problem, DEFAULT_UPSCALE_PROMPT, UPSCALE_STRENGTH_PROMPTS, DEFAULT_CUTOU
 const { createTtlMap } = require('../ttl-map');
 const {
   decodeCapture, inspectImage, buildExpandInput,
-  binaryMaskPng, planMaskFrame, blendMaskRegion
+  binaryMaskPng, planMaskFrame, blendMaskRegion, blendRegionFeathered
 } = require('../image-inspection');
 const { composeExpand, expandStrips, saneBounds, detailEnergy } = require('../expand-compose');
 const { buildExpandPrompt } = require('../expand-prompt');
@@ -880,7 +880,7 @@ function createVertexProvider({
     const { pngBytes } = await decodeCapture(job.image, job.mask);
     const info = await inspectImage(pngBytes);
     const canvas = { width: info.width, height: info.height };
-    const total = Math.min(6, Math.max(3, Number(job.layers) || 4));
+    const total = Math.min(6, Math.max(2, Number(job.layers) || 4));
     const view = { left: 0, top: 0, right: canvas.width, bottom: canvas.height };
     const sources = [];
     let tier = '';
@@ -1003,14 +1003,12 @@ function createVertexProvider({
         bottom: Math.min(canvas.height, selection.bottom + marginY)
       };
       const rendered = await renderRegion(pngBytes, region, region, prompt, job.quality);
-      const patched = await sharp(pngBytes)
-        .composite([{ input: rendered.bytes, left: region.left, top: region.top }])
-        .png().toBuffer();
+      const patched = await blendRegionFeathered(pngBytes, rendered.bytes, region, selection, canvas);
       const taskId = 'vertex-' + randomUUID();
       pending.set(taskId, { source: patched, composite: null });
       process.stderr.write('[vertex] 选区编辑 画布 ' + canvas.width + 'x' + canvas.height
         + ' 只送选区 ' + (region.right - region.left) + 'x' + (region.bottom - region.top)
-        + '（含 30% 上下文），选区外原样贴回\n');
+        + '（含 30% 上下文，边缘平滑羽化贴回）\n');
       return { taskId, size: canvas.width + '*' + canvas.height, notice: '',
         // 送出去的是「选区 + 30% 上下文」那一块，出图尺寸按那块的大小算钱。
         cost: { channel: 'openai', label: 'gemini', model, imageCount: 1, tier: imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height) } };

@@ -95,9 +95,10 @@
            放大方式与输出档位只在放大出现；三项都不可见时（扩图走 FLUX）整块收起。 -->
       <div id="param-row" class="param-row">
         <label id="quality-row" for="quality"><span>质量</span><select id="quality"><option value="minimal">快速</option><option value="medium" selected>标准</option><option value="high">精细</option></select></label>
+        <label id="whole-row" class="param-check" for="whole"><span>重绘范围</span><span class="check-box"><input id="whole" type="checkbox"><span>整张重绘</span></span></label>
         <label id="upscale-mode-row" class="wide hidden" for="upscale-mode"><span>放大方式</span><select id="upscale-mode"><option value="direct">超分（保真）</option><option value="redraw">重绘（增强细节）</option></select></label>
         <label id="upscale-row" class="wide hidden" for="upscale-tier"><span>输出档位</span><select id="upscale-tier"><option value="4K">4K · 约4800</option><option value="2K">2K · 约2400</option></select></label>
-        <label id="layers-row" class="hidden" for="layers"><span>层数</span><select id="layers"><option value="3">3 层</option><option value="4" selected>4 层</option><option value="5">5 层</option><option value="6">6 层</option></select></label>
+        <label id="layers-row" class="hidden" for="layers"><span>层数</span><select id="layers"><option value="2">2 层</option><option value="3">3 层</option><option value="4" selected>4 层</option><option value="5">5 层</option><option value="6">6 层</option></select></label>
       </div>
       <!-- 增强强度只在「放大 → 重绘」时出现：它不是倍率旋钮，而是「提示词主体 + thinkingLevel」
            的联合档位（轻=MINIMAL / 标准=MEDIUM / 强=HIGH）。超分不吃任何文本，三档对它全是假旋钮，
@@ -105,11 +106,9 @@
       <div id="upscale-strength-row" class="param-row hidden">
         <label for="upscale-strength"><span>增强强度</span><select id="upscale-strength"><option value="light">轻 · 只补纹理</option><option value="standard" selected>标准 · 补纹理与材质</option><option value="strong">强 · 救糊图</option></select></label>
       </div>
-      <details id="advanced">
+      <details id="advanced" class="hidden">
         <summary>更多选项</summary>
-        <div class="advanced-fields">
-          <label id="whole-row" for="whole"><input id="whole" type="checkbox"><span>整张画面重绘</span></label>
-        </div>
+        <div class="advanced-fields"></div>
       </details>
 
       <div class="actions">

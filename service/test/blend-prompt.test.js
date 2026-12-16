@@ -36,10 +36,11 @@ test('buildBlendPrompt 自动附加通用主体保真底线，保留用户光影
   assert.ok(wrapped.startsWith(BLEND_FIDELITY_PREFIX));
   assert.match(wrapped, /保持选区内主体/);
   assert.match(wrapped, /不透明物体不变透明/);
+  assert.match(wrapped, /干净通透/);
   assert.match(wrapped, /消除合成贴图感/);
   assert.match(wrapped, /具体光影要求：让手中蓝色的产品融入环境，光影柔和$/);
-  // 不写死具体光位或材质，且不用“严禁重绘/仅做细微”把模型压到不敢动
-  assert.doesNotMatch(wrapped, /棚拍光|左侧窗光|哑光材质|严禁重绘|仅做细微/);
+  // 不写死具体光位或材质，且不用“暗面压暗/严禁重绘/仅做细微”导致浅色发脏或模型不动
+  assert.doesNotMatch(wrapped, /棚拍光|左侧窗光|哑光材质|暗面压暗|严禁重绘|仅做细微/);
   // 幂等：已包裹的文本不再重复拼接
   assert.equal(buildBlendPrompt(wrapped), wrapped);
   // 空输入自动溶图兜底

@@ -517,6 +517,68 @@ async function blendMaskRegion(originalPng, editedPng, maskPng, region, options 
   return sharp(originalPng).composite([{ input: patched, left: region.left, top: region.top }]).png().toBuffer();
 }
 
+// 30% 上下文裁剪贴回的自适应边缘羽化（溶图与无原生遮罩模型共用）：
+// 选区核心区保持 100% 新图（不稀释接触阴影与编辑结果），仅在不贴画布边界的上下文留白外沿
+// 用 smoothstep 平滑过渡回原图，彻底消除 0px 硬矩形接缝。
+async function blendRegionFeathered(originalPng, editedPng, region, selection, canvas) {
+  const width = region.right - region.left;
+  const height = region.bottom - region.top;
+  if (width < 1 || height < 1) throw problem('INVALID_REGION', '编辑区域无效。');
+  const crop = { left: region.left, top: region.top, width, height };
+  const original = await sharp(originalPng).extract(crop).ensureAlpha().raw()
+    .toBuffer({ resolveWithObject: true });
+  const edited = await sharp(editedPng).resize(width, height, { fit: 'fill' }).ensureAlpha().raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const sel = selection || region;
+  const cw = (canvas && canvas.width) || region.right;
+  const ch = (canvas && canvas.height) || region.bottom;
+  const featherOf = (touchesCanvasEdge, pad) => {
+    if (touchesCanvasEdge || pad <= 0) return 0;
+    return Math.min(48, Math.max(4, Math.round(pad * 0.65)));
+  };
+  const fL = featherOf(region.left <= 0, Math.max(0, sel.left - region.left));
+  const fR = featherOf(region.right >= cw, Math.max(0, region.right - sel.right));
+  const fT = featherOf(region.top <= 0, Math.max(0, sel.top - region.top));
+  const fB = featherOf(region.bottom >= ch, Math.max(0, region.bottom - sel.bottom));
+
+  const smooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+  const wx = new Float32Array(width);
+  for (let x = 0; x < width; x++) {
+    const wl = fL > 0 && x < fL ? smooth((x + 0.5) / fL) : 1;
+    const wr = fR > 0 && (width - 1 - x) < fR ? smooth((width - 0.5 - x) / fR) : 1;
+    wx[x] = wl * wr;
+  }
+  const wy = new Float32Array(height);
+  for (let y = 0; y < height; y++) {
+    const wt = fT > 0 && y < fT ? smooth((y + 0.5) / fT) : 1;
+    const wb = fB > 0 && (height - 1 - y) < fB ? smooth((height - 0.5 - y) / fB) : 1;
+    wy[y] = wt * wb;
+  }
+
+  const channels = original.info.channels;
+  const out = Buffer.from(original.data);
+  for (let y = 0; y < height; y++) {
+    const rowW = wy[y];
+    for (let x = 0; x < width; x++) {
+      const a = rowW * wx[x];
+      if (a <= 0) continue;
+      const i = (y * width + x) * channels;
+      if (a >= 1) {
+        out[i] = edited.data[i];
+        out[i + 1] = edited.data[i + 1];
+        out[i + 2] = edited.data[i + 2];
+      } else {
+        out[i] = Math.round(original.data[i] * (1 - a) + edited.data[i] * a);
+        out[i + 1] = Math.round(original.data[i + 1] * (1 - a) + edited.data[i + 1] * a);
+        out[i + 2] = Math.round(original.data[i + 2] * (1 - a) + edited.data[i + 2] * a);
+      }
+    }
+  }
+  const patched = await sharp(out, { raw: { width, height, channels } }).png().toBuffer();
+  return sharp(originalPng).composite([{ input: patched, left: region.left, top: region.top }]).png().toBuffer();
+}
+
 module.exports = {
   decodeCapture,
   inspectImage,
@@ -526,6 +588,7 @@ module.exports = {
   binaryMaskPng,
   planMaskFrame,
   blendMaskRegion,
+  blendRegionFeathered,
   MASK_MAX_PIXELS,
   MASK_MIN_SIDE
 };

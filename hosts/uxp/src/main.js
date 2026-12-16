@@ -177,20 +177,30 @@ function setScalesDerived(derived) {
 function updateRunButton(busyOverride) {
   const runBtn = $('run');
   if (!runBtn) return;
-  const mode = controller.state().mode;
-  const busy = busyOverride !== undefined ? busyOverride
-    : ['preparing', 'submitting', 'running'].includes(controller.state().status);
-  // 选区编辑和溶图都要选区：前者是「改哪里」，后者是「哪个是产品」。
-  const needsSelection = (mode === 'edit' || mode === 'blend') && lastCtx && !lastCtx.selectionBounds && !busy;
-  if (busy) {
+  const s = controller.state();
+  const mode = s.mode;
+  const running = s.status === 'running';
+  const submitting = s.status === 'preparing' || s.status === 'submitting';
+  const busy = busyOverride !== undefined ? busyOverride : (running || submitting);
+  // 选区编辑（未勾整张重绘）和溶图需要选区；勾选「整张重绘」走 editWhole，无需画选区。
+  const wholeEdit = mode === 'edit' && $('whole') && $('whole').checked;
+  const needsSelection = ((mode === 'edit' && !wholeEdit) || mode === 'blend') && lastCtx && !lastCtx.selectionBounds && !busy;
+  if (running) {
+    runBtn.disabled = false;
+    runBtn.classList.add('is-stop');
+    if (runBtn.textContent !== '停止生成') runBtn.textContent = '停止生成';
+  } else if (busy) {
     runBtn.disabled = true;
-    // 文案在 render() 里管（重试 / 生成预览），这里不干扰
+    runBtn.classList.remove('is-stop');
+    if (runBtn.textContent !== '正在提交…') runBtn.textContent = '正在提交…';
   } else if (needsSelection) {
     runBtn.disabled = true;
+    runBtn.classList.remove('is-stop');
     runBtn.textContent = '请先框选区域';
   } else {
     runBtn.disabled = false;
-    const label = controller.state().status === 'error' ? '重试' : '生成预览';
+    runBtn.classList.remove('is-stop');
+    const label = s.status === 'error' ? '重试' : '生成预览';
     if (runBtn.textContent !== label) runBtn.textContent = label;
   }
 }
@@ -211,7 +221,8 @@ function render(state) {
   $('status').className = 'status' + (state.status === 'error' ? ' error' : state.status === 'applied' ? ' ok' : '');
   // 失败后把按钮改成「重试」，无选区时置灰并提示——统一交给 updateRunButton。
   updateRunButton(busy);
-  $('cancel').classList.toggle('hidden', state.status !== 'running');
+  // 单按钮切换形态：停止动作已合并至 #run（is-stop 红框态），#cancel 始终保持隐藏。
+  if ($('cancel')) $('cancel').classList.add('hidden');
   renderPreviews(state);
 }
 setInterval(() => { if (busySince && busyState) $('status').textContent = statusText(busyState); }, 1000);
@@ -319,7 +330,9 @@ function modeChanged(mode) {
             // 重绘放大的描述是**追加句**：留空就按强度模板跑，写了只是补「这张图要注意什么」。
             // 不写成像正文的句子——灰字被当成已填过一次（溶图那次事故）。
             ? '重绘放大：可留空（默认按强度模板）；要补就写这张图要注意的（如：清掉 JPEG 压缩块，让布料纹理更清楚）'
-            : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
+            : $('whole') && $('whole').checked
+              ? '整张重绘（无需选区）：描述要如何调整整张画面（如：把背景换成日落海边，保持主体不变）'
+              : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
   // 切换模式后按选区状态重新评估按钮——用户很可能在没有选区时切到「选区编辑」。
   updateRunButton();
   // 渠道按操作分配：切到扩图，顶部要显示 FLUX 的状态，不能还留着 Gemini。
@@ -667,7 +680,13 @@ document.addEventListener('keydown', (event) => {
 });
 $('history-prev').addEventListener('click', () => controller.navHistory(-1));
 $('history-next').addEventListener('click', () => controller.navHistory(1));
-$('run').addEventListener('click', () => controller.run(values()).catch(showError));
+$('run').addEventListener('click', () => {
+  if (controller.state().status === 'running') {
+    controller.cancel().catch(showError);
+    return;
+  }
+  controller.run(values()).catch(showError);
+});
 $('cancel').addEventListener('click', () => controller.cancel().catch(showError));
 // 分层只有一个「应用」动作：一次把 N 层铺上去、一条历史记录。参数 0 只是占位，
 // accept() 在 decompose 分支里根本不看它（它铺的是 state.previews 全部）。
