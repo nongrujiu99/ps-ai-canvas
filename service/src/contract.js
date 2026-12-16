@@ -45,6 +45,9 @@ const UPSCALE_STRENGTH_PROMPTS = {
 // （hosts/shared/blend-presets.js 的模板表），不需要服务端认识这个概念。
 // 旧面板若还发 kind:'blend'，会在 OPERATIONS 这里被明确拒绝——不静默改操作。
 
+const { RETOUCH_STRENGTHS } = require('./retouch-prompt');
+const { PORTRAIT_STRENGTHS } = require('./portrait-prompt');
+
 // 质量档：面板上的「快速 / 标准 / 精细」三个词，映射到 Gemini 的 thinkingLevel。
 // 这张表是**唯一真值**，provider 只认这里产出的三个小写词，不自己再判一遍。
 // 2026-12-11 真机实测：三档都返回 200，耗时 8.7s / 9.9s / 14.4s，思考 token 316 / 748 / 2065。
@@ -164,6 +167,39 @@ function validateJob(input) {
     throw problem('UNSUPPORTED_OPTION', '只有放大有放大方式与增强强度。');
   }
 
+  let retouchStrength;
+  if (input.retouchStrength !== undefined) {
+    if (operation !== 'editMasked' && operation !== 'editWhole') {
+      throw problem('UNSUPPORTED_OPTION', '只有编辑与产品精修支持精修强度。');
+    }
+    retouchStrength = String(input.retouchStrength).trim().toLowerCase();
+    if (!RETOUCH_STRENGTHS.has(retouchStrength)) {
+      throw problem('INVALID_RETOUCH_STRENGTH', '精修强度只能是 clean / texture / studio。');
+    }
+  }
+
+  let portraitStrength;
+  if (input.portraitStrength !== undefined) {
+    if (operation !== 'editMasked' && operation !== 'editWhole') {
+      throw problem('UNSUPPORTED_OPTION', '只有编辑与人像精修支持精修强度。');
+    }
+    if (retouchStrength !== undefined) {
+      throw problem('UNSUPPORTED_OPTION', '产品精修强度与人像精修强度不能同时指定。');
+    }
+    portraitStrength = String(input.portraitStrength).trim().toLowerCase();
+    if (!PORTRAIT_STRENGTHS.has(portraitStrength)) {
+      throw problem('INVALID_PORTRAIT_STRENGTH', '人像精修强度只能是 natural / texture / studio。');
+    }
+  }
+
+  let protectMask;
+  if (input.protectMask !== undefined) {
+    if (operation !== 'editWhole') {
+      throw problem('UNSUPPORTED_OPTION', '只有整张精修支持保护选区。');
+    }
+    protectMask = input.protectMask;
+  }
+
   // 质量档用于支持思考等级的操作：编辑 / 溶图 / 抠图 / 拆层。
   // 放大走 UPSCALE（不吃思考等级）、扩图走 FLUX（无此概念），继续明确拒绝。
   let quality;
@@ -201,7 +237,7 @@ function validateJob(input) {
   const n = 1;
 
   let prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-  if (!prompt && operation === 'editWhole') {
+  if (!prompt && operation === 'editWhole' && !retouchStrength && !portraitStrength) {
     throw problem('PROMPT_REQUIRED', '请先输入画面描述。');
   }
   if (!prompt && operation === 'editMasked') prompt = DEFAULT_FILL_PROMPT;
@@ -249,8 +285,8 @@ function validateJob(input) {
     operation,
     prompt,
     n,
-    ...(operation === 'editMasked' ? { image: input.image, mask: input.mask, ...(input.softMask ? { softMask: true } : {}) } : {}),
-    ...(operation === 'editWhole' ? { image: input.image, strength: input.strength === undefined ? 0.5 : input.strength } : {}),
+    ...(operation === 'editMasked' ? { image: input.image, mask: input.mask, ...(input.softMask ? { softMask: true } : {}), ...(retouchStrength ? { retouchStrength } : {}), ...(retouchStrength && input.whiteBg ? { whiteBg: true } : {}), ...(portraitStrength ? { portraitStrength } : {}) } : {}),
+    ...(operation === 'editWhole' ? { image: input.image, strength: input.strength === undefined ? 0.5 : input.strength, ...(retouchStrength ? { retouchStrength } : {}), ...(retouchStrength && input.whiteBg ? { whiteBg: true } : {}), ...(portraitStrength ? { portraitStrength } : {}), ...(protectMask ? { protectMask } : {}) } : {}),
     ...(operation === 'expand' ? { image: input.image, ...(scales ? { scales } : { mask: input.mask }), ...(bounds ? { canvasBounds: bounds } : {}) } : {}),
     ...(operation === 'upscale' ? {
       image: input.image,

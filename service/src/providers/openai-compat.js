@@ -19,12 +19,14 @@
 
 const { randomUUID } = require('node:crypto');
 const sharp = require('sharp');
-const { decodeCapture, inspectImage, buildExpandInput } = require('../image-inspection');
+const { decodeCapture, inspectImage, buildExpandInput, applyProtectMask } = require('../image-inspection');
 const { problem } = require('../contract');
 const { createTtlMap } = require('../ttl-map');
 const { composeExpand, expandStrips, extensionFidelity, saneBounds, snapToAllowedSize } = require('../expand-compose');
 const { buildExpandPrompt } = require('../expand-prompt');
 const { buildBlendPrompt } = require('../blend-prompt');
+const { buildRetouchPrompt } = require('../retouch-prompt');
+const { buildPortraitPrompt } = require('../portrait-prompt');
 
 function providerError(code, message) {
   return problem(code, message);
@@ -1018,13 +1020,21 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
           const base = canvas.width === apiSize.width && canvas.height === apiSize.height
             ? pngBytes
             : await sharp(pngBytes).resize(apiSize.width, apiSize.height, { fit: 'fill' }).png().toBuffer();
-          const editPrompt = job.softMask ? buildBlendPrompt(job.prompt) : job.prompt;
+          const editPrompt = job.portraitStrength
+            ? buildPortraitPrompt(job.prompt, job.portraitStrength)
+            : job.retouchStrength
+              ? buildRetouchPrompt(job.prompt, job.retouchStrength, { whiteBg: !!job.whiteBg })
+              : job.softMask ? buildBlendPrompt(job.prompt) : job.prompt;
           payload = await sendEdit({ images: [base], mask: inverted, prompt: editPrompt, size, count });
         } else {
           const base = canvas && (canvas.width !== apiSize.width || canvas.height !== apiSize.height)
             ? await sharp(pngBytes).resize(apiSize.width, apiSize.height, { fit: 'fill' }).png().toBuffer()
             : pngBytes;
-          const editPrompt = job.softMask ? buildBlendPrompt(job.prompt) : job.prompt;
+          const editPrompt = job.portraitStrength
+            ? buildPortraitPrompt(job.prompt, job.portraitStrength)
+            : job.retouchStrength
+              ? buildRetouchPrompt(job.prompt, job.retouchStrength, { whiteBg: !!job.whiteBg })
+              : job.softMask ? buildBlendPrompt(job.prompt) : job.prompt;
           payload = await sendEdit({ images: [base], prompt: editPrompt, size, count });
         }
 
@@ -1070,9 +1080,14 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
             // 结果尺寸常被服务端改掉（固定档位、或 16 的倍数对齐），
             // 一律缩回画布尺寸，CEP 侧才敢按画布坐标裁切。
             const meta = await sharp(image).metadata();
-            results.push(meta.width === canvas.width && meta.height === canvas.height
+            let resized = meta.width === canvas.width && meta.height === canvas.height
               ? await sharp(image).png().toBuffer()
-              : await sharp(image).resize(canvas.width, canvas.height, { fit: 'fill' }).png().toBuffer());
+              : await sharp(image).resize(canvas.width, canvas.height, { fit: 'fill' }).png().toBuffer();
+            if (job.operation === 'editWhole' && job.protectMask) {
+              const { pngBytes: protectBytes } = await decodeCapture(job.protectMask, undefined);
+              resized = await applyProtectMask(pngBytes, resized, protectBytes, canvas);
+            }
+            results.push(resized);
           } else {
             results.push(await sharp(image).png().toBuffer());
           }

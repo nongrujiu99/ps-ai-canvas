@@ -45,6 +45,8 @@
   var lastState = null;
   // 缓存最近一次 host.inspect() 的结果，用于按钮状态判断（refreshDocument 每秒刷新）。
   var lastCtx = null;
+  // 编辑子模式：'edit'（普通编辑）| 'retouch'（产品精修）| 'portrait'（人像精修）。
+  var editSubmode = 'edit';
   // 生成期间显示占位卡。之前预览区在等待时是整块空白，用户分不清「在跑」还是
   // 「点了没反应」——状态栏那行小字在一个高面板里太容易被忽略。
   var placeholder = null;
@@ -141,7 +143,7 @@
   function statusText(state) {
     var text = state.message || '';
     if (!text && state.status === 'idle' && StudioChannelView && StudioChannelView.blendModelHint) {
-      text = StudioChannelView.blendModelHint(lastChannelView, state.mode);
+      text = StudioChannelView.blendModelHint(lastChannelView, state.mode, editSubmode);
     }
     if (busySince) {
       var seconds = Math.round((Date.now() - busySince) / 1000);
@@ -189,9 +191,25 @@
     var running = s.status === 'running';
     var submitting = s.status === 'preparing' || s.status === 'submitting';
     var busy = busyOverride !== undefined ? busyOverride : (running || submitting);
-    // 选区编辑（未勾整张重绘）和溶图需要选区；勾选「整张重绘」走 editWhole，无需画选区。
-    var wholeEdit = mode === 'edit' && $('whole') && $('whole').checked;
-    var needsSelection = ((mode === 'edit' && !wholeEdit) || mode === 'blend') && lastCtx && !lastCtx.selectionBounds && !busy;
+    // 选区编辑（未勾整张重绘、非精修）和溶图需要选区；产品/人像精修免选区自动整图精修。
+    var retouch = mode === 'edit' && editSubmode === 'retouch';
+    var portrait = mode === 'edit' && editSubmode === 'portrait';
+    var isRetouchAny = retouch || portrait;
+    var hasSel = !!(lastCtx && lastCtx.selectionBounds);
+    if ($('retouch-protect-row')) {
+      $('retouch-protect-row').classList.toggle('hidden', !(retouch || (portrait && hasSel)));
+    }
+    if ($('retouch-white-bg-row')) {
+      $('retouch-white-bg-row').classList.toggle('hidden', !retouch);
+    }
+    if ($('retouch-protect-label')) {
+      $('retouch-protect-label').classList.toggle('hidden', !(isRetouchAny && hasSel));
+    }
+    if ($('retouch-protect-text')) {
+      $('retouch-protect-text').textContent = portrait ? '锁五官/细节' : '锁 Logo/文字';
+    }
+    var wholeEdit = mode === 'edit' && !isRetouchAny && $('whole') && $('whole').checked;
+    var needsSelection = ((mode === 'edit' && !isRetouchAny && !wholeEdit) || mode === 'blend') && lastCtx && !lastCtx.selectionBounds && !busy;
     if (running) {
       runBtn.disabled = false;
       runBtn.classList.add('is-stop');
@@ -304,10 +322,25 @@
     // 换了模式，上次推导出来的倍率就不作数了：不清掉的话，切到别的模式再切回
     // 「扩图」，框里还留着上一张画布的读数，看着像刚算出来的。
     setScalesDerived(false);
-    var buttons = document.querySelectorAll('.mode');
-    for (var i = 0; i < buttons.length; i++) buttons[i].classList.toggle('active', buttons[i].getAttribute('data-mode') === mode);
+    var buttons = document.querySelectorAll('.mode:not(.mode-more)');
+    var activeToolId = mode === 'edit' ? editSubmode : mode;
+    for (var i = 0; i < buttons.length; i++) {
+      var tid = buttons[i].getAttribute('data-tool-id') || buttons[i].getAttribute('data-mode');
+      buttons[i].classList.toggle('active', tid === activeToolId);
+    }
+    if (typeof applyModeOverflow === 'function') applyModeOverflow();
+    var retouch = mode === 'edit' && editSubmode === 'retouch';
+    var portrait = mode === 'edit' && editSubmode === 'portrait';
+    var isRetouchAny = retouch || portrait;
+    var hasSel = !!(lastCtx && lastCtx.selectionBounds);
     $('expand-directions').classList.toggle('hidden', mode !== 'expand');
-    $('whole-row').classList.toggle('hidden', mode !== 'edit');
+    $('whole-row').classList.toggle('hidden', mode !== 'edit' || isRetouchAny);
+    if ($('retouch-strength-row')) $('retouch-strength-row').classList.toggle('hidden', !retouch);
+    if ($('portrait-strength-row')) $('portrait-strength-row').classList.toggle('hidden', !portrait);
+    if ($('retouch-protect-row')) $('retouch-protect-row').classList.toggle('hidden', !(retouch || (portrait && hasSel)));
+    if ($('retouch-white-bg-row')) $('retouch-white-bg-row').classList.toggle('hidden', !retouch);
+    if ($('retouch-protect-label')) $('retouch-protect-label').classList.toggle('hidden', !(isRetouchAny && hasSel));
+    if ($('retouch-protect-text')) $('retouch-protect-text').textContent = portrait ? '锁五官/细节' : '锁 Logo/文字';
     // 质量档用于编辑、溶图、抠图与分层（放大走 UPSCALE，扩图走 FLUX）。
     $('quality-row').classList.toggle('hidden', mode !== 'edit' && mode !== 'blend' && mode !== 'cutout' && mode !== 'decompose');
     $('upscale-row').classList.toggle('hidden', mode !== 'upscale');
@@ -328,7 +361,7 @@
     var kind = presetKind(mode);
     $('blend-preset-row').classList.toggle('hidden', !kind);
     if (kind) {
-      if ($('preset-label')) $('preset-label').textContent = kind === 'blend' ? '光影模板' : '编辑模板';
+      if ($('preset-label')) $('preset-label').textContent = kind === 'blend' ? '光影模板' : (portrait ? '人像模板' : retouch ? '精修模板' : '编辑模板');
       fillPresets(kind);
       // 切到溶图时，如果上次选过自己存的模板，把它的文本填回描述框（只在框是空的时候）。
       // 内置已经没有了，presetText() 常常是空串——空串就不动，别把「没内容」写进去。
@@ -337,8 +370,8 @@
     // 参数行与折叠区都只在有可见项时才出现，空壳比缺一块更容易让人以为面板坏了。
     hideEmptyParamRow();
     hideEmptyAdvanced();
-    // 整张重绘必须是「必填」；溶图已内置服务端保真溶图底线，允许留空自动匹配环境光。
-    $('prompt-hint').textContent = (mode === 'edit' && $('whole').checked) ? '必填' : '可留空';
+    // 整张重绘必须是「必填」；产品精修、人像精修与溶图均内置服务端保真底线，允许留空。
+    $('prompt-hint').textContent = (mode === 'edit' && !isRetouchAny && $('whole').checked) ? '必填' : '可留空';
     // 扩图这一栏的措辞很要紧：写「右边加一盏台灯」它就会真的画一盏新的，右边立刻多出东西。
     // 提示里那句「只写材质和光线、别列物体」放在描述框下面的说明里（跟着输入框一起可见），
     // 占位符只留一个短例子——长句会整个被截断，还占满输入区。
@@ -358,11 +391,16 @@
               // 重绘放大的描述是**追加句**：留空就按强度模板跑，写了只是补「这张图要注意什么」。
               // 不写成像正文的句子——灰字被当成已填过一次（溶图那次事故）。
               ? '重绘放大：可留空（默认按强度模板）；要补就写这张图要注意的（如：清掉 JPEG 压缩块，让布料纹理更清楚）'
-              : $('whole') && $('whole').checked
-                ? '整张重绘（无需选区）：描述要如何调整整张画面（如：把背景换成日落海边，保持主体不变）'
-                : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
+              : portrait
+                ? '人像精修（可留空自动精修）：无选区自动修整张；有选区可局部修或勾选下方保护选区锁五官/细节'
+                : retouch
+                  ? '产品精修（可留空自动精修）：无选区自动修整张；有选区可局部修或勾选下方保护选区锁 Logo/文字'
+                  : $('whole') && $('whole').checked
+                    ? '整张重绘（无需选区）：描述要如何调整整张画面（如：把背景换成日落海边，保持主体不变）'
+                    : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
     // 切换模式后按选区状态重新评估按钮——用户很可能在没有选区时切到「选区编辑」。
     updateRunButton();
+    if (busyState && busyState.status === 'idle') $('status').textContent = statusText(busyState);
     // 渠道按操作分配：切到扩图，顶部要显示 FLUX 的状态，不能还留着 Gemini。
     paintProvider();
   }
@@ -373,8 +411,18 @@
     // 「不使用模板」不兜底：那是明确的手写意图，替他把文字塞回去等于改了他的输入。
     // （2026-11-19 起溶图没有内置模板，所以默认状态下这里不产生任何文本。）
     if (mode === 'blend' && !presetPick.manual && !prompt.trim()) prompt = presetText();
+    var retouch = mode === 'edit' && editSubmode === 'retouch';
+    var portrait = mode === 'edit' && editSubmode === 'portrait';
+    var isRetouchAny = retouch || portrait;
     return {
-      mode: mode, prompt: prompt, whole: $('whole').checked,
+      mode: mode, prompt: prompt, whole: !isRetouchAny && $('whole').checked,
+      retouch: retouch,
+      portrait: portrait,
+      hasSelection: !!(lastCtx && lastCtx.selectionBounds),
+      retouchStrength: retouch && $('retouch-strength') ? $('retouch-strength').value : undefined,
+      portraitStrength: portrait && $('portrait-strength') ? $('portrait-strength').value : undefined,
+      whiteBg: !!(retouch && $('retouch-white-bg') && $('retouch-white-bg').checked),
+      protectSelection: !!(isRetouchAny && lastCtx && lastCtx.selectionBounds && $('retouch-protect') && $('retouch-protect').checked),
       // 质量档是 thinkingLevel 的真实映射（快速/标准/精细），只有编辑与溶图会带出去。
       quality: $('quality').value,
       tier: $('upscale-tier') ? $('upscale-tier').value : undefined,
@@ -726,8 +774,155 @@
     });
   }
 
-  var buttons = document.querySelectorAll('.mode');
-  for (var i = 0; i < buttons.length; i++) buttons[i].addEventListener('click', function () { modeChanged(this.getAttribute('data-mode')); });
+  var MODE_ORDER_KEY = 'studio-ai-image.mode-order.v1';
+  var modeNav = $('modes-nav') || document.querySelector('.modes');
+  var suppressModeClick = false;
+  var modesMoreOpen = false;
+  var modesMoreBtn = null;
+  function getModeButtons() {
+    if (!modeNav) return [];
+    return Array.prototype.slice.call(modeNav.querySelectorAll('.mode:not(.mode-more)'));
+  }
+  function applyModeOverflow() {
+    if (!modeNav) return;
+    var list = getModeButtons();
+    if (list.length <= 8) {
+      if (modesMoreBtn && modesMoreBtn.parentNode) modesMoreBtn.parentNode.removeChild(modesMoreBtn);
+      for (var a = 0; a < list.length; a++) list[a].classList.remove('mode-overflow-hidden');
+      return;
+    }
+    if (!modesMoreBtn) {
+      modesMoreBtn = document.createElement('button');
+      modesMoreBtn.type = 'button';
+      modesMoreBtn.className = 'mode mode-more';
+      modesMoreBtn.title = '展开或收起更多功能入口';
+      modesMoreBtn.addEventListener('click', function () {
+        modesMoreOpen = !modesMoreOpen;
+        applyModeOverflow();
+      });
+    }
+    // 将「更多」按钮固定在第 8 格（索引 7），前 7 格常驻，第 8 项及以后受展开态控制。
+    modeNav.insertBefore(modesMoreBtn, list[7] || null);
+    var activeHidden = null;
+    for (var b = 0; b < list.length; b++) {
+      var isOverflow = b >= 7;
+      list[b].classList.toggle('mode-overflow-hidden', isOverflow && !modesMoreOpen);
+      if (isOverflow && list[b].classList.contains('active')) activeHidden = list[b];
+    }
+    var hasActive = !!(activeHidden && !modesMoreOpen);
+    modesMoreBtn.classList.toggle('open', modesMoreOpen);
+    modesMoreBtn.classList.toggle('has-active', hasActive);
+    var activeName = activeHidden && activeHidden.querySelector('span') ? activeHidden.querySelector('span').textContent : '更多';
+    var iconSvg = modesMoreOpen
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>';
+    modesMoreBtn.innerHTML = (hasActive ? '<i class="mode-more-dot" aria-hidden="true"></i>' : '') + iconSvg + '<span></span>';
+    var moreLabel = modesMoreBtn.querySelector('span');
+    if (moreLabel) moreLabel.textContent = modesMoreOpen ? '收起' : (hasActive ? activeName : '更多');
+  }
+  function saveModeOrder() {
+    if (!modeNav) return;
+    try {
+      var list = getModeButtons();
+      var ids = [];
+      for (var k = 0; k < list.length; k++) {
+        var id = list[k].getAttribute('data-tool-id') || list[k].getAttribute('data-mode');
+        if (id) ids.push(id);
+      }
+      window.localStorage.setItem(MODE_ORDER_KEY, JSON.stringify(ids));
+    } catch (e) {}
+  }
+  function restoreModeOrder() {
+    if (!modeNav) return;
+    try {
+      var raw = window.localStorage.getItem(MODE_ORDER_KEY);
+      if (!raw) return;
+      var saved = JSON.parse(raw);
+      if (!Array.isArray(saved) || !saved.length) return;
+      var map = {};
+      var list = getModeButtons();
+      for (var k = 0; k < list.length; k++) {
+        var id = list[k].getAttribute('data-tool-id') || list[k].getAttribute('data-mode');
+        if (id) map[id] = list[k];
+      }
+      for (var j = 0; j < saved.length; j++) {
+        if (map[saved[j]]) modeNav.appendChild(map[saved[j]]);
+      }
+    } catch (e) {}
+  }
+  function bindModeDragSort() {
+    if (!modeNav) return;
+    var dragSrc = null, dragTarget = null, startX = 0, startY = 0, moved = false;
+    function clearDrag() {
+      if (dragSrc) dragSrc.classList.remove('dragging');
+      if (dragTarget) dragTarget.classList.remove('drag-over');
+      dragSrc = null; dragTarget = null; moved = false;
+    }
+    modeNav.addEventListener('mousedown', function (e) {
+      if (e.button !== 0) return;
+      var el = e.target;
+      while (el && el !== modeNav && (!el.classList || !el.classList.contains('mode'))) el = el.parentNode;
+      if (!el || el === modeNav || el.classList.contains('mode-more')) return;
+      dragSrc = el;
+      startX = e.clientX;
+      startY = e.clientY;
+      moved = false;
+    });
+    document.addEventListener('mousemove', function (e) {
+      if (!dragSrc) return;
+      if (!moved && Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY) < 6) return;
+      if (!moved) {
+        moved = true;
+        dragSrc.classList.add('dragging');
+      }
+      var list = getModeButtons();
+      var hit = null;
+      for (var k = 0; k < list.length; k++) {
+        if (list[k].classList.contains('mode-overflow-hidden')) continue;
+        var r = list[k].getBoundingClientRect();
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+          hit = list[k];
+          break;
+        }
+      }
+      if (dragTarget && dragTarget !== hit) dragTarget.classList.remove('drag-over');
+      dragTarget = hit && hit !== dragSrc ? hit : null;
+      if (dragTarget) dragTarget.classList.add('drag-over');
+    });
+    document.addEventListener('mouseup', function () {
+      if (!dragSrc) return;
+      if (moved) {
+        suppressModeClick = true;
+        setTimeout(function () { suppressModeClick = false; }, 60);
+        if (dragTarget && dragTarget !== dragSrc) {
+          var list = getModeButtons();
+          var srcIdx = list.indexOf(dragSrc);
+          var dstIdx = list.indexOf(dragTarget);
+          if (srcIdx >= 0 && dstIdx >= 0) {
+            if (srcIdx < dstIdx) modeNav.insertBefore(dragSrc, dragTarget.nextSibling);
+            else modeNav.insertBefore(dragSrc, dragTarget);
+            saveModeOrder();
+            applyModeOverflow();
+          }
+        }
+      }
+      clearDrag();
+    });
+  }
+  restoreModeOrder();
+  applyModeOverflow();
+  bindModeDragSort();
+
+  var buttons = getModeButtons();
+  for (var i = 0; i < buttons.length; i++) {
+    buttons[i].addEventListener('click', function () {
+      if (suppressModeClick) return;
+      var m = this.getAttribute('data-mode');
+      var sub = this.getAttribute('data-edit-sub');
+      if (m === 'edit') editSubmode = (sub === 'retouch' || sub === 'portrait') ? sub : 'edit';
+      modeChanged(m);
+    });
+  }
   $('whole').addEventListener('change', function () { modeChanged(controller.state().mode); });
   // 放大方式一改，描述框与强度块要立刻跟着变；不该走整个 modeChanged（那会顺带清掉扩图倍率的推导）。
   if ($('upscale-mode')) $('upscale-mode').addEventListener('change', function () { paintUpscaleRows(controller.state().mode); });
@@ -870,4 +1065,53 @@
   initPresets();
   modeChanged('edit');
   refreshDocument();
+
+  // 开发态自动热刷新（仅软链开发目录生效，绿色包无 ../shared/panel.js 自动跳过）：
+  // 用 mtime.getTime() + sessionStorage 防重复刷新，发现源码更新且面板空闲时仅单次 reload。
+  (function initDevHotReload() {
+    if (!extRoot || typeof require !== 'function') return;
+    try {
+      var fs = require('fs');
+      var path = require('path');
+      var realExt = fs.realpathSync(extRoot);
+      if (!fs.existsSync(path.resolve(realExt, '..', 'shared', 'panel.js'))) return;
+      var scanMtime = function () {
+        var max = 0;
+        var check = function (p) {
+          try {
+            var st = fs.statSync(p);
+            var m = st && st.mtime ? st.mtime.getTime() : 0;
+            if (m > max) max = m;
+          } catch (e) {}
+        };
+        check(path.join(realExt, 'index.html'));
+        check(path.join(realExt, 'css', 'panel.css'));
+        try {
+          var jsDir = path.join(realExt, 'js');
+          var files = fs.readdirSync(jsDir);
+          for (var i = 0; i < files.length; i++) {
+            if (/\.js$/i.test(files[i])) check(path.join(jsDir, files[i]));
+          }
+        } catch (e) {}
+        return max;
+      };
+      var bootMtime = scanMtime();
+      if (!bootMtime) return;
+      try {
+        var prev = Number(window.sessionStorage.getItem('studio.devHotMtime') || 0);
+        if (prev > bootMtime) bootMtime = prev;
+        window.sessionStorage.setItem('studio.devHotMtime', String(bootMtime));
+      } catch (e) {}
+      var timer = setInterval(function () {
+        var cur = scanMtime();
+        if (!cur || cur <= bootMtime) return;
+        var s = controller.state().status;
+        if (s === 'preparing' || s === 'submitting' || s === 'running') return;
+        if (document.activeElement && document.activeElement.id === 'prompt') return;
+        clearInterval(timer);
+        try { window.sessionStorage.setItem('studio.devHotMtime', String(cur)); } catch (e) {}
+        window.location.reload();
+      }, 2500);
+    } catch (e) {}
+  }());
 }());

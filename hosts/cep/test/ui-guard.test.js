@@ -276,3 +276,16 @@ test('前后端与两端清单版本号五处完全一致', () => {
   assert.equal(cepExt, rootPkg, 'CEP Extension Version 与根 package.json 版本不一致');
   assert.equal(PANEL_VERSION, rootPkg, 'channel-view.js 的 PANEL_VERSION 与根 package.json 版本不一致');
 });
+
+test('顶部功能入口为 4×2 独立图标按键（8 项一级直达），无二级 #edit-submode 条', () => {
+  const expectedTools = ['edit', 'retouch', 'portrait', 'blend', 'expand', 'upscale', 'cutout', 'decompose'];
+  assert.match(css, /\.modes\{[^}]*grid-template-columns:repeat\(4,1fr\)/, '.modes 应为 4 列独立按钮网格');
+  for (const host of ['cep', 'uxp']) {
+    const html = fs.readFileSync(path.join(root, host, 'index.html'), 'utf8');
+    const nav = html.match(/<nav class="modes"[^>]*>([\s\S]*?)<\/nav>/);
+    assert.ok(nav, host + ' 缺少 .modes 导航区');
+    const ids = [...nav[1].matchAll(/data-tool-id="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(ids, expectedTools, host + ' 的 8 个独立功能入口顺序或 ID 不匹配');
+    assert.equal(html.includes('id="edit-submode"'), false, host + ' 不应保留已合并升级的二级 #edit-submode');
+  }
+});

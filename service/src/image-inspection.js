@@ -579,6 +579,39 @@ async function blendRegionFeathered(originalPng, editedPng, region, selection, c
   return sharp(originalPng).composite([{ input: patched, left: region.left, top: region.top }]).png().toBuffer();
 }
 
+// 保护选区像素回贴（产品精修锁 Logo / 丝印文字）：
+// maskPng 白色区域为「需锁死原图的保护区」，黑色区域保留精修结果。
+// 对蒙版做轻度高斯模糊（sigma=1.2）平滑 1~2px 接缝，核心区保持 100% 原图像素零形变。
+async function applyProtectMask(basePng, editedPng, maskPng, canvas) {
+  const width = canvas && canvas.width;
+  const height = canvas && canvas.height;
+  if (!width || !height || !maskPng) return editedPng;
+  const [base, edited, mask] = await Promise.all([
+    sharp(basePng).resize(width, height, { fit: 'fill' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
+    sharp(editedPng).resize(width, height, { fit: 'fill' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
+    sharp(maskPng).resize(width, height, { fit: 'fill' }).removeAlpha().greyscale().blur(1.2).raw().toBuffer()
+  ]);
+  const channels = edited.info.channels;
+  const out = Buffer.from(edited.data);
+  const total = width * height;
+  for (let p = 0; p < total; p++) {
+    const m = mask[p];
+    if (m <= 0) continue;
+    const i = p * channels;
+    if (m >= 255) {
+      out[i] = base.data[i];
+      out[i + 1] = base.data[i + 1];
+      out[i + 2] = base.data[i + 2];
+    } else {
+      const a = m / 255;
+      out[i] = Math.round(edited.data[i] * (1 - a) + base.data[i] * a);
+      out[i + 1] = Math.round(edited.data[i + 1] * (1 - a) + base.data[i + 1] * a);
+      out[i + 2] = Math.round(edited.data[i + 2] * (1 - a) + base.data[i + 2] * a);
+    }
+  }
+  return sharp(out, { raw: { width, height, channels } }).png().toBuffer();
+}
+
 module.exports = {
   decodeCapture,
   inspectImage,
@@ -589,6 +622,7 @@ module.exports = {
   planMaskFrame,
   blendMaskRegion,
   blendRegionFeathered,
+  applyProtectMask,
   MASK_MAX_PIXELS,
   MASK_MIN_SIDE
 };

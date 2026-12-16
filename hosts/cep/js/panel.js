@@ -189,7 +189,18 @@
         return Promise.reject(issue('BUSY', '上一批还在生成，等它出结果或点「取消」后再试。'));
       }
       var mode = input.mode || state.mode;
-      var whole = mode === 'edit' && !!input.whole;
+      var portrait = mode === 'edit' && !!input.portrait;
+      var retouch = mode === 'edit' && !portrait && !!input.retouch;
+      var isRetouchAny = retouch || portrait;
+      var retouchStrength = retouch
+        ? (input.retouchStrength === 'clean' || input.retouchStrength === 'studio' ? input.retouchStrength : 'texture')
+        : undefined;
+      var portraitStrength = portrait
+        ? (input.portraitStrength === 'natural' || input.portraitStrength === 'studio' ? input.portraitStrength : 'texture')
+        : undefined;
+      var protectSelection = isRetouchAny && !!input.protectSelection;
+      var whiteBg = retouch && !!input.whiteBg;
+      var whole = mode === 'edit' && !isRetouchAny && !!input.whole;
       var prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
       try {
         // 白名单：文生图（generate）已下线，旧面板副本或旧调用再传过来必须当场拒绝，
@@ -205,22 +216,29 @@
         if (state.status === 'preview' && !confirmCost()) throw issue('COST_DECLINED', '已取消额外生成请求。');
       } catch (error) { return Promise.reject(error); }
       if (state.capture && host.dispose) host.dispose(state.capture);
-      change({ mode: mode, status: 'preparing', message: '正在检查 Photoshop 画面…', previews: [], origin: null, capture: null, jobId: null });
+      change({ mode: mode, retouch: retouch, portrait: portrait, status: 'preparing', message: '正在检查 Photoshop 画面…', previews: [], origin: null, capture: null, jobId: null });
       var activeCapture = null;
       // 溶图不再有自己的 operation（v1.17）：它和选区编辑走**完全相同**的链路，
       // 抓「选区 + 一圈上下文」、提交 editMasked、按选区贴回。区别只有提示词，
       // 而提示词是纯文本，不需要新通道。这样几何、贴回、失败回退全部复用同一份代码，
       // 也就不用再解释「为什么溶图的边界和选区编辑长得不一样」。
       // 抠图与拆层都是「整张画面」的操作：不需要选区，抓图也就是整画布。
-      var capturePromise = host.capture(
-        whole ? 'editWhole'
-          : mode === 'expand' ? 'expand'
-            : mode === 'upscale' ? 'upscale'
-              : mode === 'cutout' ? 'cutout'
-                : mode === 'decompose' ? 'decompose'
-                  : 'editMasked',
-        { scales: input.scales || { top: 1, right: 1, bottom: 1, left: 1 } }
-      );
+      var captureOp = whole || (isRetouchAny && input.hasSelection === false) ? 'editWhole'
+        : mode === 'expand' ? 'expand'
+          : mode === 'upscale' ? 'upscale'
+            : mode === 'cutout' ? 'cutout'
+              : mode === 'decompose' ? 'decompose'
+                : 'editMasked';
+      var captureOpts = { scales: input.scales || { top: 1, right: 1, bottom: 1, left: 1 } };
+      var capturePromise = host.capture(captureOp, captureOpts);
+      if (isRetouchAny && captureOp === 'editMasked') {
+        // 兜底：若面板缓存尚未刷新而宿主实时检测无选区（CEP/UXP 在 editMasked 下抛 NO_SELECTION），
+        // 精修自动降级为整画布抓图，绝不误报「请先框选需要编辑的区域」。
+        capturePromise = capturePromise.catch(function (err) {
+          if (err && err.code === 'NO_SELECTION') return host.capture('editWhole', captureOpts);
+          throw err;
+        });
+      }
       return capturePromise.then(function (capture) {
         activeCapture = capture;
         // 放大最先分流：它既不看选区也不看透明边，走的是「整画布 + 更高分辨率」。
@@ -239,6 +257,13 @@
         if (mode === 'cutout') return { capture: capture, operation: 'cutout' };
         if (mode === 'decompose') return { capture: capture, operation: 'decompose', layers: input.layers };
         if (whole) return { capture: capture, operation: 'editWhole' };
+        if (isRetouchAny && !capture.mask) {
+          return { capture: capture, operation: 'editWhole', retouchStrength: retouchStrength, portraitStrength: portraitStrength };
+        }
+        if (isRetouchAny && protectSelection && capture.mask) {
+          capture.skipMaskApply = true;
+          return { capture: capture, operation: 'editWhole', retouchStrength: retouchStrength, portraitStrength: portraitStrength, protectMask: capture.mask };
+        }
         if (!capture.mask) {
           if (mode === 'edit') throw issue('NO_SELECTION', '请先框选需要编辑的区域。');
           // 没有选区也要问服务端：画布上的透明边能把「往哪扩、扩多少」算得很准，
@@ -250,7 +275,8 @@
         }
         return service.inspect({ image: capture.image, mask: capture.mask, context: capture.context }).then(function (inspection) {
           if (inspection.selectionKind === 'transparentBorder') return { capture: capture, operation: 'expand', useMask: true };
-          if (inspection.selectionKind === 'inside' && (mode === 'edit' || mode === 'blend')) return { capture: capture, operation: 'editMasked', useMask: true };
+          if (inspection.selectionKind === 'inside' && (mode === 'edit' || mode === 'blend')) return { capture: capture, operation: 'editMasked', useMask: true, retouchStrength: retouchStrength, portraitStrength: portraitStrength };
+          if (inspection.selectionKind === 'none' && isRetouchAny) return { capture: capture, operation: 'editWhole', retouchStrength: retouchStrength, portraitStrength: portraitStrength };
           // 溶图与选区编辑共用同一条链路（v1.17）：这里不再有独立的 blend 分支。
           // 之前为溶图单独抓整画布 + 服务端高低频合成，几何与贴回都是第二套代码，
           // 用户实测「不自然、有点脏」「跑了没效果」——那套合成的调参空间远大于收益。
@@ -272,6 +298,10 @@
         if (prepared.operation === 'editMasked' || (prepared.operation === 'expand' && prepared.useMask && capture.mask)) job.mask = capture.mask;
         // 溶图启用软框选（v1.25）：不走二值硬遮罩锁死选区外，让接触阴影与反光自然溢出到周边材质。
         if (prepared.operation === 'editMasked' && mode === 'blend') job.softMask = true;
+        if (prepared.retouchStrength) job.retouchStrength = prepared.retouchStrength;
+        if (prepared.portraitStrength) job.portraitStrength = prepared.portraitStrength;
+        if (whiteBg) job.whiteBg = true;
+        if (prepared.protectMask) job.protectMask = prepared.protectMask;
         // 质量档用于编辑、溶图、抠图与拆层（放大走 UPSCALE 不吃思考等级；扩图走 FLUX）。
         if (prepared.operation === 'editMasked' || prepared.operation === 'editWhole' || prepared.operation === 'cutout' || prepared.operation === 'decompose') {
           job.quality = input.quality === 'minimal' || input.quality === 'high' ? input.quality : 'medium';
@@ -397,9 +427,11 @@
           if (result.operation && result.operation !== 'expand') {
             // 溶图与选区编辑落到同一个 operation，靠当前模式区分文案——
             // 用户点了「溶图」，就不能在回执里告诉他刚做的是「选区编辑」。
-            why = '（本次操作：' + (result.operation === 'editWhole' ? '整张画面重绘'
-              : result.operation === 'editMasked' ? (state.mode === 'blend' ? '溶图' : '选区编辑')
-                : result.operation) + '）';
+            why = '（本次操作：' + (state.portrait ? '人像精修'
+              : state.retouch ? '产品精修'
+                : result.operation === 'editWhole' ? '整张画面重绘'
+                  : result.operation === 'editMasked' ? (state.mode === 'blend' ? '溶图' : '选区编辑')
+                    : result.operation) + '）';
           } else if (result.trimmed === false) {
             why = '（未能裁出新增区域' + (result.trimReason ? '：' + explainTrimReason(result.trimReason) : '') + '）';
           } else if (result.trimmed && result.trimReason) {

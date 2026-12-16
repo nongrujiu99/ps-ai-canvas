@@ -310,11 +310,18 @@ test('renderVersionInfo shows matched, mismatched warning, and offline states', 
   assert.equal(node.className, 'version-info warn');
 });
 
-test('blendModelHint suggests 香蕉 3 on non-thinking models in blend mode only', () => {
+test('blendModelHint suggests 香蕉 3 on non-thinking models in blend and retouch modes', () => {
   const flashView = { activeModel: 'gemini-3.1-flash-image', gemini: { model: 'gemini-3.1-flash-image', caps: { thinking: false } } };
   const nb3View = { activeModel: 'gemini-nano-banana-3', gemini: { model: 'gemini-nano-banana-3', caps: { thinking: true } } };
+  const gptView = { activeModel: 'gpt-image-2.6-sunburst', gemini: { model: 'gpt-image-2.6-sunburst', caps: { thinking: false } } };
 
   assert.match(blendModelHint(flashView, 'blend'), /香蕉 3/);
   assert.equal(blendModelHint(flashView, 'edit'), '');
+  assert.match(blendModelHint(flashView, 'edit', true), /产品精修建议切到「香蕉 3」或「GPT 2\.6」/);
+  assert.match(blendModelHint(flashView, 'edit', 'portrait'), /人像精修建议切到「香蕉 3」或「GPT 2\.6」/);
+  assert.equal(blendModelHint(gptView, 'edit', true), '');
+  assert.equal(blendModelHint(gptView, 'edit', 'portrait'), '');
   assert.equal(blendModelHint(nb3View, 'blend'), '');
+  assert.equal(blendModelHint(nb3View, 'edit', true), '');
+  assert.equal(blendModelHint(nb3View, 'edit', 'portrait'), '');
 });

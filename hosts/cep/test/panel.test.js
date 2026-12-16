@@ -660,3 +660,72 @@ test('放大超分不发描述，重绘才带强度与追加句', async () => {
   assert.equal(redraw.upscaleStrength, 'light');
   assert.equal(redraw.prompt, '清掉压缩块', '重绘的描述是追加句，必须带上');
 });
+
+test('产品精修支持无选区自动整图精修，勾选保护选区时透传 protectMask 并跳过选区裁切贴回', async () => {
+  const jobs = [];
+  let lastCapture = null;
+  const hostNoSel = {
+    capture: async () => {
+      lastCapture = { image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, mask: null, context: { documentId: 1 } };
+      return lastCapture;
+    },
+    apply: async () => ({ separate: true, operation: 'editWhole', layerName: '产品精修' }),
+    dispose: () => {}
+  };
+  const service = {
+    inspect: async () => ({ selectionKind: 'inside' }),
+    start: async (job) => { jobs.push(job); return { jobId: 'job-r1' }; },
+    get: async () => ({ status: 'succeeded', resultCount: 1 }),
+    result: async () => 'data:image/png;base64,AA=='
+  };
+  const c1 = createController({ host: hostNoSel, service, wait: async () => {} });
+  await c1.run({ mode: 'edit', retouch: true, retouchStrength: 'studio', whiteBg: true, prompt: '' });
+  assert.equal(jobs[0].operation, 'editWhole');
+  assert.equal(jobs[0].retouchStrength, 'studio');
+  assert.equal(jobs[0].whiteBg, true);
+  assert.equal(jobs[0].protectMask, undefined);
+  await c1.accept(0);
+  assert.match(c1.state().message, /产品精修/);
+
+  const maskObj = { kind: 'encoded', dataUrl: 'data:image/png;base64,BB==' };
+  const hostWithSel = {
+    capture: async () => {
+      lastCapture = { image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, mask: maskObj, context: { documentId: 1 } };
+      return lastCapture;
+    },
+    dispose: () => {}
+  };
+  const c2 = createController({ host: hostWithSel, service, wait: async () => {} });
+  await c2.run({ mode: 'edit', retouch: true, retouchStrength: 'clean', protectSelection: true, prompt: '' });
+  assert.equal(jobs[1].operation, 'editWhole');
+  assert.equal(jobs[1].retouchStrength, 'clean');
+  assert.deepEqual(jobs[1].protectMask, maskObj);
+  assert.equal(lastCapture.skipMaskApply, true, '保护选区整图精修应整层贴入，不按选区裁切');
+
+  // 真实 CEP/UXP 宿主在 editMasked 无选区时会直接抛 NO_SELECTION：精修必须自动改走 editWhole 抓图
+  const captureOps = [];
+  const hostStrict = {
+    capture: async (op) => {
+      captureOps.push(op);
+      if (op === 'editMasked') {
+        const err = new Error('请先框选需要编辑的区域。');
+        err.code = 'NO_SELECTION';
+        throw err;
+      }
+      return { image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, mask: null, context: { documentId: 1 } };
+    },
+    dispose: () => {}
+  };
+  const c3 = createController({ host: hostStrict, service, wait: async () => {} });
+  await c3.run({ mode: 'edit', retouch: true, retouchStrength: 'texture', prompt: '' });
+  assert.deepEqual(captureOps, ['editMasked', 'editWhole']);
+  assert.equal(jobs[2].operation, 'editWhole');
+
+  // 人像精修：无选区自动整图精修，勾选保护选区时透传 portraitStrength 与 protectMask
+  const c4 = createController({ host: hostWithSel, service, wait: async () => {} });
+  await c4.run({ mode: 'edit', portrait: true, portraitStrength: 'studio', protectSelection: true, prompt: '' });
+  assert.equal(jobs[3].operation, 'editWhole');
+  assert.equal(jobs[3].portraitStrength, 'studio');
+  assert.equal(jobs[3].retouchStrength, undefined);
+  assert.deepEqual(jobs[3].protectMask, maskObj);
+});

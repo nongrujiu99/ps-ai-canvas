@@ -98,6 +98,28 @@
 - **修复**：新增 `service/src/blend-prompt.js` 封装通用溶图主体保真底线（锁结构/轮廓/固有色/原有材质特性，严禁把不透明物体画成透明/融化，不写死具体光位或材质），在 `vertex.js` 与 `openai-compat.js` 仅对 `softMask=true`（溶图）自动包裹；同步优化 CEP/UXP 溶图占位提示，引导用户只需写光线方向、冷暖色温和影子。
 - **守护测试**：`service/test/blend-prompt.test.js`。
 
+### 坑 #8：产品/人像精修在无选区或 `Ctrl+A` 全选画布时被局部编辑护栏误拦
+- **现象**：用户在「产品精修」下 `Ctrl+A` 全选画布报 `WHOLE_CANVAS_SELECTION`；取消选区直接点生成时，CEP `bridge.jsx` 报 `请先框选需要编辑的区域`。
+- **根因**：
+  1. `vertex.js` 对 `editMasked` 的 ≥90% 选区拦截未豁免带 `retouchStrength` / `portraitStrength` 的精修任务；
+  2. `panel.js` 在未显式传入 `hasSelection: false` 或缓存未刷新时仍以 `editMasked` 调用 `host.capture`，触发宿主侧 `NO_SELECTION` 拦截。
+- **修复**：
+  1. `hosts/shared/panel.js` 在精修子模式下无选区直接以 `editWhole` 抓图，并对 `editMasked` 抛出的 `NO_SELECTION` 自动捕获降级为 `editWhole`；
+  2. `service/src/providers/vertex.js` 识别 `retouchStrength || portraitStrength` 且选区占比 ≥90% 时自动放行转入整图精修分支。
+- **守护测试**：`hosts/cep/test/panel.test.js`（`NO_SELECTION` 自动降级 `editWhole`）、`service/test/retouch-prompt.test.js` 与 `service/test/portrait-prompt.test.js`（全选画布自动转整图精修）。
+
+### 坑 #9：CEP 开发态热刷新在 Chromium 61 下触发循环闪屏
+- **现象**：开启开发态软链自动热刷新后，PS 面板持续反复重载闪烁。
+- **根因**：Chromium 61 旧版 Node/FS 上 `statSync().mtimeMs` 取值兼容异常或重载后未跨刷新记住已处理时间戳，导致 `setInterval` 每次检查都判定文件更新。
+- **修复**：`hosts/cep/js/main.js` 的 `initDevHotReload()` 改用 `st.mtime.getTime()`，并在触发 `location.reload()` 前先 `clearInterval` 且写入 `sessionStorage['studio.devHotMtime']`，保证每次源码修改只触发单次刷新。
+- **守护测试**：手工实测验证（仅 `-Link` 开发软链态生效，正式绿色包自动跳过）。
+
+### 坑 #10：开启 `thinking` 的 `香蕉 3` 遇到「100% 保留 / 严禁」等强否定词几乎不动像素
+- **现象**：人像精修实测 `香蕉 2`、`GPT 2.5/2.6` 都有明显效果，但 `香蕉 3`（`gemini-nano-banana-3`）修完几乎没有变化。
+- **根因**：`香蕉 3` 开启了 `thinkingConfig.thinkingLevel`，会逐条推理提示词里的 `100% 保留`、`严禁`、`严格锁死` 等强否定约束，最终为避免违背约束而不敢改动像素；无 thinking 的轻量模型反而会直接按正向词修图。
+- **修复**：重写 `service/src/portrait-prompt.js`，删除强否定压制词，改用「精简一句保五官一致 + 正向明确精修动作」。2026-12-17 真机实测确认优化后 `香蕉 3` 人像精修效果明显且画质最佳。
+- **守护测试**：`service/test/portrait-prompt.test.js` → 断言禁止出现 `100% 保留|严禁|严格锁死|绝不` 等压制词。
+
 ---
 
 ## 四、变更日志（Changelog）
@@ -200,6 +222,23 @@
 - **改了什么**：
   - [hosts/shared/panel.css](hosts/shared/panel.css) 新增 `.primary.is-stop`（复用 `--surface` 与 `--err` 1px 语义红边框，高度与 `.primary` 逐像素一致）。
   - [hosts/cep/js/main.js](hosts/cep/js/main.js) 与 [hosts/uxp/src/main.js](hosts/uxp/src/main.js) 将 `#run` 改为单按钮三态切换（闲置琥珀 `生成预览` / 提交中禁用灰 `正在提交…` 防双击误取消 / 运行中红框 `停止生成` 点击触发 `controller.cancel()`），`#cancel` 保持隐藏不再并排挤压按钮宽度。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-17 · 「编辑」模式新增「产品精修」与「人像精修」子模式（三段子模式）
+- **改了什么**：
+  - 新增 [service/src/retouch-prompt.js](service/src/retouch-prompt.js)（`clean` 去瑕 / `texture` 质感 / `studio` 棚拍，支持 `whiteBg` 换 `#FFFFFF` 纯白底与柔和接触阴影）与 [service/src/portrait-prompt.js](service/src/portrait-prompt.js)（`natural` 自然去瑕 / `texture` 质感商业精修 / `studio` 影棚高级光影，严锁五官神态不换脸、保留真实毛孔、严禁塑料磨皮假白）。
+  - 在 [service/src/image-inspection.js](service/src/image-inspection.js) 新增 `applyProtectMask()`，对保护选区蒙版做 `sigma=1.2` 轻度羽化并将原图像素回贴到精修结果上，锁死 Logo/文字或五官/细节零形变。
+  - 更新 [service/src/contract.js](service/src/contract.js)、[service/src/providers/vertex.js](service/src/providers/vertex.js) 与 [service/src/providers/openai-compat.js](service/src/providers/openai-compat.js)：支持 `retouchStrength` / `portraitStrength`（互斥）、`whiteBg`、`protectMask`，全选画布（≥90% 选区）自动转整图精修出图。
+  - 更新 [hosts/shared/panel.js](hosts/shared/panel.js)、[hosts/shared/channel-view.js](hosts/shared/channel-view.js)、[hosts/shared/panel.css](hosts/shared/panel.css)、[hosts/cep/js/main.js](hosts/cep/js/main.js)、[hosts/uxp/src/main.js](hosts/uxp/src/main.js)、[hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[preview/live.html](preview/live.html) 与 [docs/ui-style-guide.md](docs/ui-style-guide.md)：`#edit-submode` 提供 3 段子模式切换（`普通编辑` / `产品精修` / `人像精修`）；无选区免框选直接整图精修（`editWhole`）；有选区可局部修或勾选保护选区锁原图；CEP 软链开发态支持 `initDevHotReload()` 单次防抖热刷新。
+- **防回归测试**：新增 [service/test/retouch-prompt.test.js](service/test/retouch-prompt.test.js)（5 条用例）与 [service/test/portrait-prompt.test.js](service/test/portrait-prompt.test.js)（3 条用例，含禁止 `100% 保留 / 严禁 / 严格锁死 / 绝不` 等压制词守护），并更新 [hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js) 与 [hosts/cep/test/channel-view.test.js](hosts/cep/test/channel-view.test.js)。
+- **真机实测校准**：[service/src/portrait-prompt.js](service/src/portrait-prompt.js) 原先包含 `100% 保留` / `严禁` / `严格锁死` 等强否定词，开启 `thinking` 的 `香蕉 3`（NB3）会因推理遵守限制而不敢改动像素导致效果微弱；已改用「精简一句保五官一致 + 正向明确精修动作」。2026-12-17 真机实测确认优化后 `香蕉 3` 人像精修效果明显且画质优于轻量模型。
+- **验证**：`npm run sync` 与 `npm run verify:all` 全量通过（前端 172 项 + 后端 343 项 + 打包检查）。
+
+### 2026-12-17 · 顶部入口升级为 4×2 独立精致图标按键 + 拖拽自由排序
+- **改了什么**：
+  - 将顶部 `.modes` 从 6 格纯文字条 + 二级 `#edit-submode` 升级为 **4×2 独立 1px 描边图标按键网格**（`编辑 / 产品 / 人像 / 溶图 / 扩图 / 放大 / 抠图 / 分层` 8 项一级直达，底层业务逻辑不变），同步更新 [hosts/shared/panel.css](hosts/shared/panel.css)、[docs/ui-style-guide.md](docs/ui-style-guide.md)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html) 与 [preview/live.html](preview/live.html)。
+  - 在 [hosts/cep/js/main.js](hosts/cep/js/main.js) 与 [hosts/uxp/src/main.js](hosts/uxp/src/main.js) 新增跨 CEP 61 / UXP 通用的指针按住拖拽排序（`bindModeDragSort`），排好的顺序自动持久化至 `localStorage['studio-ai-image.mode-order.v1']`；同时预埋了 `applyModeOverflow()`（>8 项时自动保持前 7 格常驻、第 8 格变「更多」展开剩余项，选中折叠项收起后自动琥珀高亮并显示工具名，拖拽重排即时联动）。
+- **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js) 新增 `顶部功能入口为 4×2 独立图标按键（8 项一级直达），无二级 #edit-submode 条` 守卫。
 - **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
 
 ---

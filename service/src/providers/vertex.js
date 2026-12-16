@@ -25,11 +25,13 @@ const { problem, DEFAULT_UPSCALE_PROMPT, UPSCALE_STRENGTH_PROMPTS, DEFAULT_CUTOU
 const { createTtlMap } = require('../ttl-map');
 const {
   decodeCapture, inspectImage, buildExpandInput,
-  binaryMaskPng, planMaskFrame, blendMaskRegion, blendRegionFeathered
+  binaryMaskPng, planMaskFrame, blendMaskRegion, blendRegionFeathered, applyProtectMask
 } = require('../image-inspection');
 const { composeExpand, expandStrips, saneBounds, detailEnergy } = require('../expand-compose');
 const { buildExpandPrompt } = require('../expand-prompt');
 const { buildBlendPrompt } = require('../blend-prompt');
+const { buildRetouchPrompt } = require('../retouch-prompt');
+const { buildPortraitPrompt } = require('../portrait-prompt');
 const { aspectForCanvas, ratioValue } = require('./openai-compat');
 
 // 连通性探针专用模型。Express Mode 不给列模型，只能拿一个确定存在的小模型试。
@@ -980,16 +982,27 @@ function createVertexProvider({
     // 为什么不整张送：模型会顺手把整幅重画一遍，选区边缘于是对不上（照片里
     // 「键盘按键变大」就是这么来的）。取景之后模型只在原生尺度上动那一块。
     const selection = info.selectionKind === 'inside' ? info.selectionBounds : null;
+    const selectionRatio = selection
+      ? ((selection.right - selection.left) * (selection.bottom - selection.top)) / (canvas.width * canvas.height)
+      : 0;
+    // 产品/人像精修下用户习惯 Ctrl+A 全选画布：全选语义即「整张精修」，自动落入下方整图精修分支，
+    // 不触发普通编辑/溶图的 WHOLE_CANVAS_SELECTION 拦截。
+    const wholeRetouchSelection = Boolean((job.retouchStrength || job.portraitStrength) && selectionRatio >= WHOLE_SELECTION_RATIO);
     // 溶图软框选（softMask=true）：不走硬二值遮罩锁死选区外，而是把选区外扩 30% 上下文交给模型
     // 自然生成接触阴影与环境反光，避免 NB3 二值 mask 把阴影一刀切在选区边缘。
+    const resolveEditPrompt = (raw) => {
+      if (job.portraitStrength) return buildPortraitPrompt(raw, job.portraitStrength);
+      if (job.retouchStrength) return buildRetouchPrompt(raw, job.retouchStrength, { whiteBg: !!job.whiteBg });
+      if (job.softMask) return buildBlendPrompt(raw);
+      return String(raw || '').trim() || DEFAULT_EDIT_PROMPT;
+    };
     const useHardMask = caps.mask && !job.softMask;
-    if (job.operation === 'editMasked' && useHardMask && maskBytes && info.selectionKind !== 'transparentBorder') {
-      const maskPrompt = String(job.prompt || '').trim() || DEFAULT_EDIT_PROMPT;
+    if (job.operation === 'editMasked' && !wholeRetouchSelection && useHardMask && maskBytes && info.selectionKind !== 'transparentBorder') {
+      const maskPrompt = resolveEditPrompt(job.prompt);
       return submitMaskedEdit(pngBytes, maskBytes, info, canvas, maskPrompt, job.quality);
     }
-    if (job.operation === 'editMasked' && selection) {
-      const rawPrompt = String(job.prompt || '').trim();
-      const prompt = job.softMask ? buildBlendPrompt(rawPrompt) : (rawPrompt || DEFAULT_EDIT_PROMPT);
+    if (job.operation === 'editMasked' && !wholeRetouchSelection && selection) {
+      const prompt = resolveEditPrompt(job.prompt);
       if (useHardMask) return submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, job.quality);
       // 没有遮罩能力的老模型只能靠选区矩形：同样是「框满整张 = 整图重绘」，一样要拦。
       rejectWholeCanvas(((selection.right - selection.left) * (selection.bottom - selection.top))
@@ -1015,10 +1028,15 @@ function createVertexProvider({
     }
 
     // ── 整张重绘（editWhole，或选区识别不出来的兜底）───────────────────────
-    const prompt = String(job.prompt || '').trim() || DEFAULT_EDIT_PROMPT;
+    const prompt = resolveEditPrompt(job.prompt);
     const rendered = await renderRegion(pngBytes, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, prompt, job.quality);
+    let finalBytes = rendered.bytes;
+    if (job.operation === 'editWhole' && job.protectMask) {
+      const { pngBytes: protectBytes } = await decodeCapture(job.protectMask, undefined);
+      finalBytes = await applyProtectMask(pngBytes, finalBytes, protectBytes, canvas);
+    }
     const taskId = 'vertex-' + randomUUID();
-    pending.set(taskId, { source: rendered.bytes, composite: null });
+    pending.set(taskId, { source: finalBytes, composite: null });
     process.stderr.write('[vertex] 整图编辑 画布 ' + canvas.width + 'x' + canvas.height
       + ' 补到 ' + rendered.padded.width + 'x' + rendered.padded.height + '\n');
     return { taskId, size: canvas.width + '*' + canvas.height, notice: '',

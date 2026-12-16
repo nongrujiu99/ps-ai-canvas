@@ -14,7 +14,7 @@
   //   + .model-pick-track 模型点亮轨 + 自定义模型 ID + 删除渠道。
 
   var CONTROLS = ['base-url', 'openai-key', 'channel-name', 'new-model-id', 'add-model-btn', 'delete-channel-btn', 'bfl-key', 'bfl-base-url', 'bfl-name', 'save-channel'];
-  var PANEL_VERSION = '1.25.1';
+  var PANEL_VERSION = '1.25.4';
   var DEFAULT_CHANNEL_NAME = 'Gemini';
   var DEFAULT_BFL_NAME = 'FLUX';
   var LARGE_EXPAND_PIXELS = 3 * 1048576;
@@ -797,14 +797,24 @@
     return '重绘放大：构图与主体保持，纹理、小字、LOGO 可能与原图不同。';
   }
 
-  function blendModelHint(view, mode) {
-    if (mode !== 'blend' || !view || !view.gemini) return '';
+  function blendModelHint(view, mode, submode) {
+    var sub = submode === true ? 'retouch' : (submode || 'edit');
+    var onBlend = mode === 'blend';
+    var onRetouch = mode === 'edit' && sub === 'retouch';
+    var onPortrait = mode === 'edit' && sub === 'portrait';
+    if ((!onBlend && !onRetouch && !onPortrait) || !view || !view.gemini) return '';
     var model = String(view.activeModel || view.gemini.model || '').trim();
     if (!model) return '';
     if (/nano-banana-3|\bnb3\b/i.test(model)) return '';
+    if ((onRetouch || onPortrait) && /^gpt-image-2/i.test(model)) return '';
     var caps = view.gemini.caps;
     if (caps && caps.thinking && model === view.gemini.model) return '';
-    return '提示：当前模型不支持质量档，溶图建议切到「香蕉 3」效果更稳。';
+    if (onPortrait) {
+      return '提示：当前模型不支持质量档，人像精修建议切到「香蕉 3」或「GPT 2.6」，避免轻微换脸或磨皮过重。';
+    }
+    return onRetouch
+      ? '提示：当前模型不支持质量档，产品精修建议切到「香蕉 3」或「GPT 2.6」效果更稳。'
+      : '提示：当前模型不支持质量档，溶图建议切到「香蕉 3」效果更稳。';
   }
 
   return {
