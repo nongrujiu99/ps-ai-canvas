@@ -2,7 +2,7 @@
   "manifestVersion": 5,
   "id": "org.studio.aiimg.uxp",
   "name": "AI 图像工坊",
-  "version": "1.25.4",
+  "version": "1.26.0",
   "main": "index.html",
   "host": { "app": "PS", "minVersion": "25.0.0" },
   "entrypoints": [
@@ -20,7 +20,9 @@
         { "width": 23, "height": 23, "path": "icons/icon-light@2x.png", "scale": [2], "theme": ["lightest", "light"], "species": ["generic"] }
       ]
     },
-    { "type": "command", "id": "quick", "label": { "default": "按选区打开 AI 图像工坊" } }
+    { "type": "command", "id": "quick", "label": { "default": "按选区打开 AI 图像工坊" } },
+    { "type": "command", "id": "quick-remove", "label": { "default": "AI 图像工坊：一键去杂物" } },
+    { "type": "command", "id": "quick-cutout", "label": { "default": "AI 图像工坊：一键抠图" } }
   ],
   "requiredPermissions": {
     "network": { "domains": ["http://127.0.0.1:32145"] },

@@ -14,7 +14,7 @@
   //   + .model-pick-track 模型点亮轨 + 自定义模型 ID + 删除渠道。
 
   var CONTROLS = ['base-url', 'openai-key', 'channel-name', 'new-model-id', 'add-model-btn', 'delete-channel-btn', 'bfl-key', 'bfl-base-url', 'bfl-name', 'save-channel'];
-  var PANEL_VERSION = '1.25.4';
+  var PANEL_VERSION = '1.26.0';
   var DEFAULT_CHANNEL_NAME = 'Gemini';
   var DEFAULT_BFL_NAME = 'FLUX';
   var LARGE_EXPAND_PIXELS = 3 * 1048576;
@@ -797,6 +797,35 @@
     return '重绘放大：构图与主体保持，纹理、小字、LOGO 可能与原图不同。';
   }
 
+  // 质量档（快速/标准/精细）仅对支持思考等级（caps.thinking=true，即原生 v1beta 下的香蕉 3）有效。
+  // 渠道尚未加载时 caps 为 undefined：未知 ≠ 不支持，保持显示避免面板刚打开时闪烁。
+  function supportsQuality(view) {
+    var caps = view && view.gemini && view.gemini.caps;
+    if (!caps) return true;
+    return !!caps.thinking;
+  }
+
+  // 按当前生效渠道协议与模型能力前置校验操作是否受支持（未连服务时不拦截，未知 ≠ 不支持）。
+  // 返回空串表示可执行；非空字符串可直接作为置灰主按钮的明确提示。
+  var NATIVE_ONLY_TOOLS = { remove: '消除', text: '换字', translate: '翻译' };
+  function operationBlockReason(view, mode, presetTool) {
+    if (!view || !view.gemini) return '';
+    var caps = view.gemini.caps;
+    var proto = String(view.gemini.protocol || '').toLowerCase();
+    if (mode === 'cutout' || mode === 'decompose') {
+      if (caps && !caps.transparent) return '需切到「香蕉 3」';
+    }
+    if (mode === 'upscale') {
+      if (proto && proto !== 'native' && proto !== 'vertex') return '放大需原生 Gemini 渠道';
+    }
+    if (mode === 'edit' && presetTool && NATIVE_ONLY_TOOLS[presetTool]) {
+      if (proto && proto !== 'native' && proto !== 'vertex') {
+        return NATIVE_ONLY_TOOLS[presetTool] + '需切到「香蕉」';
+      }
+    }
+    return '';
+  }
+
   function blendModelHint(view, mode, submode) {
     var sub = submode === true ? 'retouch' : (submode || 'edit');
     var onBlend = mode === 'blend';
@@ -805,10 +834,13 @@
     if ((!onBlend && !onRetouch && !onPortrait) || !view || !view.gemini) return '';
     var model = String(view.activeModel || view.gemini.model || '').trim();
     if (!model) return '';
-    if (/nano-banana-3|\bnb3\b/i.test(model)) return '';
-    if ((onRetouch || onPortrait) && /^gpt-image-2/i.test(model)) return '';
     var caps = view.gemini.caps;
-    if (caps && caps.thinking && model === view.gemini.model) return '';
+    if (caps && model === view.gemini.model) {
+      if (caps.thinking) return '';
+    } else if (/nano-banana-3|\bnb3\b/i.test(model)) {
+      return '';
+    }
+    if ((onRetouch || onPortrait) && /^gpt-image-2/i.test(model)) return '';
     if (onPortrait) {
       return '提示：当前模型不支持质量档，人像精修建议切到「香蕉 3」或「GPT 2.6」，避免轻微换脸或磨皮过重。';
     }
@@ -824,6 +856,8 @@
     renderVersionInfo: renderVersionInfo,
     providerSummary: providerSummary,
     upscaleNote: upscaleNote,
+    supportsQuality: supportsQuality,
+    operationBlockReason: operationBlockReason,
     blendModelHint: blendModelHint,
     shortModelName: shortModelName
   };

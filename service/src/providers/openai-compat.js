@@ -27,6 +27,7 @@ const { buildExpandPrompt } = require('../expand-prompt');
 const { buildBlendPrompt } = require('../blend-prompt');
 const { buildRetouchPrompt } = require('../retouch-prompt');
 const { buildPortraitPrompt } = require('../portrait-prompt');
+const { buildPresetToolPrompt } = require('../tool-prompts');
 
 function providerError(code, message) {
   return problem(code, message);
@@ -773,6 +774,19 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
     if (job && job.operation === 'upscale') {
       throw problem('INVALID_OPERATION', '放大需要原生 Gemini / Vertex 协议（请将渠道协议切换为「原生 v1beta」或使用 Google 官方渠道）。');
     }
+    // 抠图与分层需要原生透明底 PNG（background=TRANSPARENT），OpenAI 通用协议不具备该能力，
+    // 绝不能掉进下方整图编辑分支白扣一次费、回一张不透明废图。
+    if (job && (job.operation === 'cutout' || job.operation === 'decompose')) {
+      const opName = job.operation === 'cutout' ? '抠图' : '分层';
+      throw problem('INVALID_OPERATION', `${opName}需要支持透明底的模型（原生 v1beta 协议 + 香蕉 3）。当前 OpenAI 通用协议不支持，请切换渠道协议与模型后重试。`);
+    }
+    // 消除 / 换字 / 翻译对局部语义遮罩与文字排版保真度要求极高，真机实测 OpenAI 通用协议
+    // 易沿选区边缘误切主体或产生文字变形，仅允许原生 Gemini / Vertex（香蕉 3 / 香蕉 2）。
+    const NATIVE_ONLY_PRESETS = { remove: '消除', text: '换字', translate: '翻译' };
+    if (job && job.presetTool && NATIVE_ONLY_PRESETS[job.presetTool]) {
+      const label = NATIVE_ONLY_PRESETS[job.presetTool];
+      throw problem('INVALID_OPERATION', `${label}需要原生 Gemini / Vertex 协议（请切到「香蕉 3」或「香蕉 2」）。当前 OpenAI 通用协议已禁止直接调用，避免误伤边缘主体或文字变形。`);
+    }
     const count = job.n || 1;
     // 四条操作都以底图为前提（契约层已经拦过），这里不必再判 job.image 是否存在。
     const { pngBytes, maskBytes } = await decodeCapture(job.image, job.mask);
@@ -1015,27 +1029,53 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
             .threshold(128)
             .png()
             .toBuffer();
-          // 本地选区掩码是「白色=要编辑」，OpenAI 是「透明=要编辑」，两者正好相反。
-          const inverted = await sharp(apiMask).negate().ensureAlpha().png().toBuffer();
+          // 本地选区掩码是「白色=要编辑」，OpenAI 是「alpha=0（透明）=要编辑」，两者正好相反。
+          // 注意：不能用 sharp(apiMask).negate().ensureAlpha()——ensureAlpha() 只会追加全 255 不透明的
+          // alpha 通道，不会把灰度值写进 alpha，导致上游收到一张「没有任何透明像素」的死遮罩从而整图重画。
+          const alphaBuf = await sharp(apiMask).negate().toColorspace('b-w').raw().toBuffer();
+          const inverted = await sharp(Buffer.alloc(apiSize.width * apiSize.height * 3, 255), {
+            raw: { width: apiSize.width, height: apiSize.height, channels: 3 }
+          })
+            .joinChannel(alphaBuf, { raw: { width: apiSize.width, height: apiSize.height, channels: 1 } })
+            .png()
+            .toBuffer();
           const base = canvas.width === apiSize.width && canvas.height === apiSize.height
             ? pngBytes
             : await sharp(pngBytes).resize(apiSize.width, apiSize.height, { fit: 'fill' }).png().toBuffer();
-          const editPrompt = job.portraitStrength
+          const refBytes = job.referenceImage
+            ? await sharp((await decodeCapture(job.referenceImage, undefined)).pngBytes)
+                .resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true })
+                .png()
+                .toBuffer()
+            : null;
+          const baseImages = refBytes ? [base, refBytes] : [base];
+          const editPrompt = (refBytes ? '参考第 2 张图的视觉特征编辑第 1 张底图：' : '') + (job.portraitStrength
             ? buildPortraitPrompt(job.prompt, job.portraitStrength)
             : job.retouchStrength
               ? buildRetouchPrompt(job.prompt, job.retouchStrength, { whiteBg: !!job.whiteBg })
-              : job.softMask ? buildBlendPrompt(job.prompt) : job.prompt;
-          payload = await sendEdit({ images: [base], mask: inverted, prompt: editPrompt, size, count });
+              : job.presetTool
+                ? buildPresetToolPrompt(job)
+                : job.softMask ? buildBlendPrompt(job.prompt) : job.prompt);
+          payload = await sendEdit({ images: baseImages, mask: inverted, prompt: editPrompt, size, count });
         } else {
           const base = canvas && (canvas.width !== apiSize.width || canvas.height !== apiSize.height)
             ? await sharp(pngBytes).resize(apiSize.width, apiSize.height, { fit: 'fill' }).png().toBuffer()
             : pngBytes;
-          const editPrompt = job.portraitStrength
+          const refBytes = job.referenceImage
+            ? await sharp((await decodeCapture(job.referenceImage, undefined)).pngBytes)
+                .resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true })
+                .png()
+                .toBuffer()
+            : null;
+          const baseImages = refBytes ? [base, refBytes] : [base];
+          const editPrompt = (refBytes ? '参考第 2 张图的视觉特征编辑第 1 张底图：' : '') + (job.portraitStrength
             ? buildPortraitPrompt(job.prompt, job.portraitStrength)
             : job.retouchStrength
               ? buildRetouchPrompt(job.prompt, job.retouchStrength, { whiteBg: !!job.whiteBg })
-              : job.softMask ? buildBlendPrompt(job.prompt) : job.prompt;
-          payload = await sendEdit({ images: [base], prompt: editPrompt, size, count });
+              : job.presetTool
+                ? buildPresetToolPrompt(job)
+                : job.softMask ? buildBlendPrompt(job.prompt) : job.prompt);
+          payload = await sendEdit({ images: baseImages, prompt: editPrompt, size, count });
         }
 
         const collected = images || await collectImages(payload);
@@ -1086,6 +1126,11 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
             if (job.operation === 'editWhole' && job.protectMask) {
               const { pngBytes: protectBytes } = await decodeCapture(job.protectMask, undefined);
               resized = await applyProtectMask(pngBytes, resized, protectBytes, canvas);
+            } else if (job.operation === 'editMasked' && maskBytes && !job.softMask) {
+              // 兜底锁死选区外像素：即使第三方中转站忽略 mask 或轻微改动选区外画面，
+              // 也用羽化遮罩将原图回贴到选区之外，确保预览卡片与交付图只动选区内部。
+              const keepOutside = await sharp(maskBytes).removeAlpha().greyscale().negate().png().toBuffer();
+              resized = await applyProtectMask(pngBytes, resized, keepOutside, canvas);
             }
             results.push(resized);
           } else {

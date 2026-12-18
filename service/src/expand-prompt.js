@@ -20,6 +20,8 @@
 // 越丰富、越清楚，越不像同一张照片。所以规矩是：先对齐景深和色温，再谈内容；
 // 没有明确该延续的结构时，宁可是背景，也不要新增主体。
 
+const { DEFAULT_EXPAND_PROMPT } = require('./contract');
+
 // 通用于两个供应商的硬性要求。顺序即优先级。
 const CORE_RULES = [
   '用户的画面描述说的是「延伸区要延续成什么样」（材质、光线、空间），不是一份要新画进去的物体清单——描述里提到的台灯、架子、植物如果原图里已经有一个，延伸区就不要再画第二个。',
@@ -125,7 +127,8 @@ function buildExpandPrompt(userPrompt, options = {}) {
   // 裸放的后果已经踩过：用户写「右边接着白墙、木架和一盏暖光台灯」，模型就
   // 在延伸区画了一个全新木架加一盆植物——它把描述当成了要新画进去的清单。
   // 加一个「延续成」的框，语义就从「新增清单」变成「延续目标」。
-  if (text) parts.push('延伸区需要延续成：' + text + '。');
+  // 若文本等于契约层留空兜底的 DEFAULT_EXPAND_PROMPT，跳过包裹避免与下方规则叠写两遍。
+  if (text && text !== DEFAULT_EXPAND_PROMPT) parts.push('延伸区需要延续成：' + text + '。');
   parts.push('这是扩图任务：把画布上需要补的区域画成原照片的自然延续，让整张图看起来是一张完整拍下来的照片。');
   const extent = mode === 'bare' ? bareExtentSentence(bounds, canvas) : extentSentence(bounds, canvas);
   if (extent) parts.push(extent);

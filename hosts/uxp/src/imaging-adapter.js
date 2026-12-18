@@ -57,8 +57,9 @@ async function readFull(imaging, method, doc, channels) {
   return readBounds(imaging, method, doc, channels, { left: 0, top: 0, right: doc.width, bottom: doc.height });
 }
 
-async function readBounds(imaging, method, doc, channels, area) {
-  const result = await imaging[method]({ documentID: doc.id, sourceBounds: area, ...(method === 'getPixels' ? { colorSpace: 'RGB', colorProfile: 'sRGB IEC61966-2.1', componentSize: 8, applyAlpha: false } : {}) });
+async function readBounds(imaging, method, doc, channels, area, extra) {
+  const opts = Object.assign({ documentID: doc.id, sourceBounds: area }, method === 'getPixels' ? { colorSpace: 'RGB', colorProfile: 'sRGB IEC61966-2.1', componentSize: 8, applyAlpha: false } : {}, extra || {});
+  const result = await imaging[method](opts);
   if (!result || !result.imageData) throw new Error('Photoshop 未返回图像像素。');
   try {
     const bytes = await result.imageData.getData({ chunky: true });

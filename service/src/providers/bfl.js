@@ -658,6 +658,10 @@ function createBflProvider({
     if (job.operation === 'upscale') {
       throw problem('INVALID_OPERATION', '放大目前只支持 Vertex AI 渠道（服务地址以 aiplatform.googleapis.com 开头）。');
     }
+    if (job.operation === 'cutout' || job.operation === 'decompose') {
+      const opName = job.operation === 'cutout' ? '抠图' : '分层';
+      throw problem('INVALID_OPERATION', `${opName}需要支持透明底的模型（原生 v1beta 协议 + 香蕉 3），FLUX 渠道不支持。`);
+    }
 
     if (!job.image) throw problem('IMAGE_MISSING', '这个操作需要底图。');
     const { pngBytes, maskBytes } = await decodeCapture(job.image, job.mask);

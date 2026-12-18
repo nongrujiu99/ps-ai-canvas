@@ -47,6 +47,19 @@ const UPSCALE_STRENGTH_PROMPTS = {
 
 const { RETOUCH_STRENGTHS } = require('./retouch-prompt');
 const { PORTRAIT_STRENGTHS } = require('./portrait-prompt');
+const {
+  PRESET_TOOLS,
+  REMOVE_SCOPES,
+  SCENE_BLENDS,
+  GRADE_STYLES,
+  RELIGHT_DIRS,
+  RELIGHT_STRENGTHS,
+  RESTORE_TASKS,
+  TEXT_STYLES,
+  TRANSLATE_LANGS,
+  TRANSLATE_LAYOUTS
+} = require('./tool-prompts');
+const REFERENCE_ROLES = new Set(['style', 'scene', 'lighting', 'object', 'color', 'text', 'general']);
 
 // 质量档：面板上的「快速 / 标准 / 精细」三个词，映射到 Gemini 的 thinkingLevel。
 // 这张表是**唯一真值**，provider 只认这里产出的三个小写词，不自己再判一遍。
@@ -192,6 +205,67 @@ function validateJob(input) {
     }
   }
 
+  let presetTool;
+  let toolExtras = {};
+  if (input.presetTool !== undefined) {
+    if (operation !== 'editMasked' && operation !== 'editWhole') {
+      throw problem('UNSUPPORTED_OPTION', '只有编辑类操作支持专属工具参数。');
+    }
+    presetTool = String(input.presetTool).trim().toLowerCase();
+    if (!PRESET_TOOLS.has(presetTool)) {
+      throw problem('INVALID_PRESET_TOOL', '不支持的编辑工具类型。');
+    }
+    if (presetTool === 'remove' && input.removeScope !== undefined) {
+      const v = String(input.removeScope).trim().toLowerCase();
+      if (!REMOVE_SCOPES.has(v)) throw problem('INVALID_TOOL_OPTION', '消除范围无效。');
+      toolExtras.removeScope = v;
+    }
+    if (presetTool === 'scene' && input.sceneBlend !== undefined) {
+      const v = String(input.sceneBlend).trim().toLowerCase();
+      if (!SCENE_BLENDS.has(v)) throw problem('INVALID_TOOL_OPTION', '光影融合档位无效。');
+      toolExtras.sceneBlend = v;
+    }
+    if (presetTool === 'grade' && input.gradeStyle !== undefined) {
+      const v = String(input.gradeStyle).trim().toLowerCase();
+      if (!GRADE_STYLES.has(v)) throw problem('INVALID_TOOL_OPTION', '色彩风格无效。');
+      toolExtras.gradeStyle = v;
+    }
+    if (presetTool === 'relight') {
+      if (input.relightDir !== undefined) {
+        const v = String(input.relightDir).trim().toLowerCase();
+        if (!RELIGHT_DIRS.has(v)) throw problem('INVALID_TOOL_OPTION', '光位预设无效。');
+        toolExtras.relightDir = v;
+      }
+      if (input.relightStrength !== undefined) {
+        const v = String(input.relightStrength).trim().toLowerCase();
+        if (!RELIGHT_STRENGTHS.has(v)) throw problem('INVALID_TOOL_OPTION', '重打光强度无效。');
+        toolExtras.relightStrength = v;
+      }
+    }
+    if (presetTool === 'restore' && input.restoreTask !== undefined) {
+      const v = String(input.restoreTask).trim().toLowerCase();
+      if (!RESTORE_TASKS.has(v)) throw problem('INVALID_TOOL_OPTION', '修复重点无效。');
+      toolExtras.restoreTask = v;
+    }
+    if (presetTool === 'text' && input.textStyle !== undefined) {
+      const v = String(input.textStyle).trim().toLowerCase();
+      if (!TEXT_STYLES.has(v)) throw problem('INVALID_TOOL_OPTION', '字体样式无效。');
+      toolExtras.textStyle = v;
+    }
+    if (presetTool === 'translate') {
+      if (input.translateLang !== undefined) {
+        const v = String(input.translateLang).trim().toLowerCase();
+        if (!TRANSLATE_LANGS.has(v)) throw problem('INVALID_TOOL_OPTION', '目标语言无效。');
+        toolExtras.translateLang = v;
+      }
+      if (input.translateLayout !== undefined) {
+        const v = String(input.translateLayout).trim().toLowerCase();
+        if (!TRANSLATE_LAYOUTS.has(v)) throw problem('INVALID_TOOL_OPTION', '排版适配档位无效。');
+        toolExtras.translateLayout = v;
+      }
+    }
+  }
+
   let protectMask;
   if (input.protectMask !== undefined) {
     if (operation !== 'editWhole') {
@@ -220,6 +294,27 @@ function validateJob(input) {
     throw problem('UNSUPPORTED_OPTION', '这个操作不需要选区、倍率和修改幅度。');
   }
 
+  let referenceImage;
+  let referenceRole;
+  if (input.referenceImage !== undefined) {
+    if (operation !== 'editMasked' && operation !== 'editWhole') {
+      throw problem('UNSUPPORTED_OPTION', '只有编辑类操作支持参考图。');
+    }
+    if (!input.referenceImage || typeof input.referenceImage !== 'object' || (input.referenceImage.kind !== 'encoded' && input.referenceImage.kind !== 'rgba')) {
+      throw problem('INVALID_REFERENCE_IMAGE', '参考图数据格式无效。');
+    }
+    referenceImage = input.referenceImage;
+    if (input.referenceRole !== undefined) {
+      const r = String(input.referenceRole).trim().toLowerCase();
+      if (!REFERENCE_ROLES.has(r)) throw problem('INVALID_REFERENCE_ROLE', '参考图用途无效。');
+      referenceRole = r;
+    } else {
+      referenceRole = 'general';
+    }
+  } else if (input.referenceRole !== undefined) {
+    throw problem('UNSUPPORTED_OPTION', '未提供参考图时不能指定参考图用途。');
+  }
+
   let layers;
   if (input.layers !== undefined) {
     if (operation !== 'decompose') throw problem('UNSUPPORTED_OPTION', '只有拆层有层数。');
@@ -237,10 +332,20 @@ function validateJob(input) {
   const n = 1;
 
   let prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-  if (!prompt && operation === 'editWhole' && !retouchStrength && !portraitStrength) {
+  const hasRefImg = Boolean(input.referenceImage);
+  const presetRequired = presetTool === 'text'
+    || (presetTool === 'scene' && !hasRefImg)
+    || (presetTool === 'grade' && toolExtras.gradeStyle === 'custom' && !hasRefImg)
+    || (presetTool === 'relight' && toolExtras.relightDir === 'custom' && !hasRefImg)
+    || (presetTool === 'translate' && toolExtras.translateLang === 'custom');
+  if (!prompt && ((operation === 'editWhole' && !retouchStrength && !portraitStrength && !presetTool) || presetRequired)) {
     throw problem('PROMPT_REQUIRED', '请先输入画面描述。');
   }
-  if (!prompt && operation === 'editMasked') prompt = DEFAULT_FILL_PROMPT;
+  // 仅普通选区编辑留空时兜底「自然补全周围背景」；
+  // 溶图（softMask）、产品精修、人像精修与 presetTool 各有专属服务端提示词模板，留空必须保持空串。
+  if (!prompt && operation === 'editMasked' && !input.softMask && !retouchStrength && !portraitStrength && !presetTool) {
+    prompt = DEFAULT_FILL_PROMPT;
+  }
   if (!prompt && operation === 'expand') prompt = DEFAULT_EXPAND_PROMPT;
   // 放大这里**故意不兜底**（v1.24.3）：提示词主体由 `upscaleStrength` 选模板，
   // 用户写的描述只是追加句。若在这里先填一句默认，provider 就分不清
@@ -285,8 +390,8 @@ function validateJob(input) {
     operation,
     prompt,
     n,
-    ...(operation === 'editMasked' ? { image: input.image, mask: input.mask, ...(input.softMask ? { softMask: true } : {}), ...(retouchStrength ? { retouchStrength } : {}), ...(retouchStrength && input.whiteBg ? { whiteBg: true } : {}), ...(portraitStrength ? { portraitStrength } : {}) } : {}),
-    ...(operation === 'editWhole' ? { image: input.image, strength: input.strength === undefined ? 0.5 : input.strength, ...(retouchStrength ? { retouchStrength } : {}), ...(retouchStrength && input.whiteBg ? { whiteBg: true } : {}), ...(portraitStrength ? { portraitStrength } : {}), ...(protectMask ? { protectMask } : {}) } : {}),
+    ...(operation === 'editMasked' ? { image: input.image, mask: input.mask, ...(input.softMask ? { softMask: true } : {}), ...(retouchStrength ? { retouchStrength } : {}), ...(retouchStrength && input.whiteBg ? { whiteBg: true } : {}), ...(portraitStrength ? { portraitStrength } : {}), ...(presetTool ? { presetTool, ...toolExtras } : {}) } : {}),
+    ...(operation === 'editWhole' ? { image: input.image, strength: input.strength === undefined ? 0.5 : input.strength, ...(retouchStrength ? { retouchStrength } : {}), ...(retouchStrength && input.whiteBg ? { whiteBg: true } : {}), ...(portraitStrength ? { portraitStrength } : {}), ...(presetTool ? { presetTool, ...toolExtras } : {}), ...(protectMask ? { protectMask } : {}) } : {}),
     ...(operation === 'expand' ? { image: input.image, ...(scales ? { scales } : { mask: input.mask }), ...(bounds ? { canvasBounds: bounds } : {}) } : {}),
     ...(operation === 'upscale' ? {
       image: input.image,
@@ -298,6 +403,7 @@ function validateJob(input) {
     ...(operation === 'decompose' ? { image: input.image, layers: layers === undefined ? DEFAULT_LAYERS : layers } : {}),
     ...(input.seed === undefined ? {} : { seed: input.seed }),
     ...(quality === undefined ? {} : { quality }),
+    ...(referenceImage ? { referenceImage, referenceRole } : {}),
   };
 }
 

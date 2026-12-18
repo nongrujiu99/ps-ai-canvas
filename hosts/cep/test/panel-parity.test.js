@@ -14,6 +14,8 @@ const canonicalTheme = path.join(root, 'shared', 'theme.js');
 const themeCopies = [path.join(root, 'cep', 'js', 'theme.js'), path.join(root, 'uxp', 'src', 'theme.js')];
 const canonicalCompare = path.join(root, 'shared', 'compare-view.js');
 const compareCopies = [path.join(root, 'cep', 'js', 'compare-view.js'), path.join(root, 'uxp', 'src', 'compare-view.js')];
+const canonicalMotion = path.join(root, 'shared', 'motion.js');
+const motionCopies = [path.join(root, 'cep', 'js', 'motion.js'), path.join(root, 'uxp', 'src', 'motion.js')];
 
 // CEP 用 <script> 加载、UXP 用 require，打包结构不同，只能各放一份。
 // 但两份实现一旦各自演化，就会重新长出「同一个操作在两端结果不同」的分叉
@@ -88,5 +90,12 @@ test('both host theme scripts are byte-identical copies of shared/theme.js', () 
   const expected = fs.readFileSync(canonicalTheme, 'utf8');
   for (const file of themeCopies) {
     assert.equal(fs.readFileSync(file, 'utf8'), expected, path.relative(root, file) + ' 与 shared/theme.js 不一致，请重新复制');
+  }
+});
+
+test('both host motion scripts are byte-identical copies of shared/motion.js', () => {
+  const expected = fs.readFileSync(canonicalMotion, 'utf8');
+  for (const file of motionCopies) {
+    assert.equal(fs.readFileSync(file, 'utf8'), expected, path.relative(root, file) + ' 与 shared/motion.js 不一致，请重新复制');
   }
 });

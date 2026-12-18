@@ -664,3 +664,21 @@ test('upscale is refused instead of falling into the repaint branch', async () =
   );
   assert.equal(calls.length, 0, '拒绝必须发生在发请求之前');
 });
+
+test('cutout and decompose are refused on BFL channel before any API request', async () => {
+  const calls = [];
+  const png = await solid(64, 64, '#808080');
+  const provider = createBflProvider({
+    fetchImpl: async (u) => { calls.push(String(u)); return { ok: true, status: 200, text: async () => '{}' }; },
+    baseUrl: BASE, apiKey: KEY
+  });
+  await assert.rejects(
+    provider.submit({ operation: 'cutout', image: rawCapture(png), prompt: '', n: 1 }),
+    { code: 'INVALID_OPERATION' }
+  );
+  await assert.rejects(
+    provider.submit({ operation: 'decompose', image: rawCapture(png), layers: 4, prompt: '', n: 1 }),
+    { code: 'INVALID_OPERATION' }
+  );
+  assert.equal(calls.length, 0, 'BFL 拒绝抠图/分层必须在发请求之前');
+});

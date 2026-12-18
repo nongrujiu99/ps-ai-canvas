@@ -32,6 +32,7 @@ const { buildExpandPrompt } = require('../expand-prompt');
 const { buildBlendPrompt } = require('../blend-prompt');
 const { buildRetouchPrompt } = require('../retouch-prompt');
 const { buildPortraitPrompt } = require('../portrait-prompt');
+const { buildPresetToolPrompt } = require('../tool-prompts');
 const { aspectForCanvas, ratioValue } = require('./openai-compat');
 
 // 连通性探针专用模型。Express Mode 不给列模型，只能拿一个确定存在的小模型试。
@@ -495,18 +496,47 @@ function createVertexProvider({
   // tierOverride：放大要的档位来自用户选择（2K/4K），不能按输入尺寸推——
   // 按输入推的话「放大」永远只会拿到和原图同档的输出，等于没放大。
   // quality 只有面板的编辑/溶图会带：它决定思考量，直接换速度与准确度。
+  const REFERENCE_ROLE_GUIDES = {
+    style: '参考第 2 张图的整体视觉风格、质感与影调处理，应用于第 1 张底图：',
+    scene: '将第 2 张图作为目标场景/背景参考，自然融入第 1 张底图中的主体：',
+    lighting: '参考第 2 张图的布光方向、光线冷暖与阴影氛围，重塑第 1 张底图光影：',
+    object: '参考第 2 张图中的核心元素与外观特征，融合到第 1 张底图：',
+    color: '参考第 2 张图的色彩搭配与色调氛围，为第 1 张底图调色/上色：',
+    text: '参考第 2 张图的字体风格与版面排版样式，处理第 1 张底图中的文字：',
+    general: '结合第 2 张参考图的视觉特征，编辑第 1 张底图：'
+  };
+
+  async function prepareReferenceImage(refImg) {
+    if (!refImg) return null;
+    const { pngBytes } = await decodeCapture(refImg, undefined);
+    return sharp(pngBytes)
+      .resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true })
+      .png()
+      .toBuffer();
+  }
+
+  function withRefPrompt(prompt, options) {
+    if (!options || !options.referenceBytes) return prompt;
+    const guide = REFERENCE_ROLE_GUIDES[options.referenceRole] || REFERENCE_ROLE_GUIDES.general;
+    return guide + (prompt || '');
+  }
+
   function buildBody(inputBytes, prompt, padded, tierOverride, quality, options) {
     const thinking = thinkingOf(quality);
     // 只有抠图会传 background：它要的是「主体保留、背景透明」，输出必须是带 alpha 的 PNG。
     // 其余操作不传——传了模型会把整张图改成透明底，编辑结果贴回就成了一个洞。
     const background = options && options.background ? { background: options.background } : {};
+    const parts = [
+      { inlineData: { mimeType: 'image/png', data: inputBytes.toString('base64') } }
+    ];
+    if (options && options.referenceBytes) {
+      parts.push({ inlineData: { mimeType: 'image/png', data: options.referenceBytes.toString('base64') } });
+    }
+    parts.push({ text: withRefPrompt(prompt, options) });
     return {
       contents: [{
         role: 'user',
-        parts: [
-          { inlineData: { mimeType: 'image/png', data: inputBytes.toString('base64') } },
-          { text: prompt }
-        ]
+        parts
       }],
       generationConfig: {
         responseModalities: ['IMAGE'],
@@ -524,18 +554,22 @@ function createVertexProvider({
   //   · 两段 inlineData，分别打 imageMetadata.referenceType = BASE_IMAGE / MASK；
   //   · **不传 imageConfig**：输出尺寸永远等于 BASE_IMAGE，传档位被忽略，传 4K/8K 反而 400；
   //   · **不传 seed**：NB3 收到 seed 直接 INVALID_ARGUMENT。
-  function buildMaskBody(baseBytes, maskBytes, prompt, quality) {
+  function buildMaskBody(baseBytes, maskBytes, prompt, quality, options) {
     const thinking = thinkingOf(quality);
+    const parts = [
+      { inlineData: { mimeType: 'image/png', data: baseBytes.toString('base64') },
+        imageMetadata: { referenceType: 'BASE_IMAGE' } },
+      { inlineData: { mimeType: 'image/png', data: maskBytes.toString('base64') },
+        imageMetadata: { referenceType: 'MASK' } }
+    ];
+    if (options && options.referenceBytes) {
+      parts.push({ inlineData: { mimeType: 'image/png', data: options.referenceBytes.toString('base64') } });
+    }
+    parts.push({ text: withRefPrompt(prompt, options) });
     return {
       contents: [{
         role: 'user',
-        parts: [
-          { inlineData: { mimeType: 'image/png', data: baseBytes.toString('base64') },
-            imageMetadata: { referenceType: 'BASE_IMAGE' } },
-          { inlineData: { mimeType: 'image/png', data: maskBytes.toString('base64') },
-            imageMetadata: { referenceType: 'MASK' } },
-          { text: prompt }
-        ]
+        parts
       }],
       generationConfig: { responseModalities: ['TEXT', 'IMAGE'], ...(thinking || {}) }
     };
@@ -546,7 +580,7 @@ function createVertexProvider({
   // 送的是「选区 + 上下文」那一块，但用遮罩明确告诉模型「只改白区、黑区保留」，
   // 回来再按遮罩羽化混合。与旧的「整块重画再矩形贴回」相比，差别就在那圈上下文：
   // 旧做法它会被轻微重画（实测 4 灰度级），照片上能看到一圈方框印子。
-  async function submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, quality) {
+  async function submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, quality, options) {
     if (!maskBytes) throw problem('MASK_REQUIRED', '选区编辑需要选区遮罩，这次没有收到。');
     // 先二值化（顺带校验尺寸）：白=改、黑=留，全黑在这里就被拒，不花冤枉钱。
     const binary = await binaryMaskPng(maskBytes, canvas.width, canvas.height);
@@ -583,7 +617,7 @@ function createVertexProvider({
         .greyscale().threshold(128).png().toBuffer();
     }
 
-    const payload = await call(model, buildMaskBody(baseRegion, maskRegion, prompt, quality));
+    const payload = await call(model, buildMaskBody(baseRegion, maskRegion, prompt, quality, options));
     const edited = await sharp(extractImage(payload)).resize(width, height, { fit: 'fill' }).png().toBuffer();
     const patched = await blendMaskRegion(pngBytes, edited, binary.png, region);
 
@@ -985,25 +1019,27 @@ function createVertexProvider({
     const selectionRatio = selection
       ? ((selection.right - selection.left) * (selection.bottom - selection.top)) / (canvas.width * canvas.height)
       : 0;
-    // 产品/人像精修下用户习惯 Ctrl+A 全选画布：全选语义即「整张精修」，自动落入下方整图精修分支，
-    // 不触发普通编辑/溶图的 WHOLE_CANVAS_SELECTION 拦截。
+    // 保护选区语义同样适用于带 protectMask 的换景/调色/重打光/翻译等整图编辑
     const wholeRetouchSelection = Boolean((job.retouchStrength || job.portraitStrength) && selectionRatio >= WHOLE_SELECTION_RATIO);
     // 溶图软框选（softMask=true）：不走硬二值遮罩锁死选区外，而是把选区外扩 30% 上下文交给模型
     // 自然生成接触阴影与环境反光，避免 NB3 二值 mask 把阴影一刀切在选区边缘。
     const resolveEditPrompt = (raw) => {
       if (job.portraitStrength) return buildPortraitPrompt(raw, job.portraitStrength);
       if (job.retouchStrength) return buildRetouchPrompt(raw, job.retouchStrength, { whiteBg: !!job.whiteBg });
+      if (job.presetTool) return buildPresetToolPrompt({ ...job, prompt: raw });
       if (job.softMask) return buildBlendPrompt(raw);
       return String(raw || '').trim() || DEFAULT_EDIT_PROMPT;
     };
+    const referenceBytes = job.referenceImage ? await prepareReferenceImage(job.referenceImage) : null;
+    const refOpts = referenceBytes ? { referenceBytes, referenceRole: job.referenceRole || 'general' } : undefined;
     const useHardMask = caps.mask && !job.softMask;
     if (job.operation === 'editMasked' && !wholeRetouchSelection && useHardMask && maskBytes && info.selectionKind !== 'transparentBorder') {
       const maskPrompt = resolveEditPrompt(job.prompt);
-      return submitMaskedEdit(pngBytes, maskBytes, info, canvas, maskPrompt, job.quality);
+      return submitMaskedEdit(pngBytes, maskBytes, info, canvas, maskPrompt, job.quality, refOpts);
     }
     if (job.operation === 'editMasked' && !wholeRetouchSelection && selection) {
       const prompt = resolveEditPrompt(job.prompt);
-      if (useHardMask) return submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, job.quality);
+      if (useHardMask) return submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, job.quality, refOpts);
       // 没有遮罩能力的老模型只能靠选区矩形：同样是「框满整张 = 整图重绘」，一样要拦。
       rejectWholeCanvas(((selection.right - selection.left) * (selection.bottom - selection.top))
         / (canvas.width * canvas.height));
@@ -1015,7 +1051,7 @@ function createVertexProvider({
         right: Math.min(canvas.width, selection.right + marginX),
         bottom: Math.min(canvas.height, selection.bottom + marginY)
       };
-      const rendered = await renderRegion(pngBytes, region, region, prompt, job.quality);
+      const rendered = await renderRegion(pngBytes, region, region, prompt, job.quality, refOpts);
       const patched = await blendRegionFeathered(pngBytes, rendered.bytes, region, selection, canvas);
       const taskId = 'vertex-' + randomUUID();
       pending.set(taskId, { source: patched, composite: null });
@@ -1029,7 +1065,7 @@ function createVertexProvider({
 
     // ── 整张重绘（editWhole，或选区识别不出来的兜底）───────────────────────
     const prompt = resolveEditPrompt(job.prompt);
-    const rendered = await renderRegion(pngBytes, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, prompt, job.quality);
+    const rendered = await renderRegion(pngBytes, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, prompt, job.quality, refOpts);
     let finalBytes = rendered.bytes;
     if (job.operation === 'editWhole' && job.protectMask) {
       const { pngBytes: protectBytes } = await decodeCapture(job.protectMask, undefined);

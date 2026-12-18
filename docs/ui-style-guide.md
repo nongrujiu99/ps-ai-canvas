@@ -19,6 +19,13 @@
    焦点光晕 `0 0 0 3px var(--accent-veil)`、指示灯光晕 `0 0 0 3px rgba(...,.16)`。
    没有投影、没有浮层阴影、没有渐变卡片。
 3. **所有数字等宽（`tabular-nums`）。** 尺寸、秒数、倍率、序号在刷新时不能左右跳动。
+4. **全局统一选中态（唯一基准）。** 全界面所有选中/激活/点亮控件（模式按键、渠道模型分段轨、分段控件、渠道卡片、模型点亮胶囊、底图来源切换、参考图已挂载态等）**一律使用同一种选中样式**：`background: var(--accent-veil)` + `1px var(--accent)` 全周描边（有 `border` 的控件用 `border-color: var(--accent)`，无 `border` 的分段项用 `box-shadow: inset 0 0 0 1px var(--accent)` 防止 1px 抖动） + `color: var(--text-bright)` + `font-weight: 600`（独立大图标按键如 `.mode.active` 内的 SVG 同步 `color: var(--accent)`）。**严禁**再混用底部 2px 横线或纯灰底无琥珀边作为选中态。
+5. **全局统一下拉框风格与对齐基准（每次改动强制校验）。**
+   - **下拉框 `<select>`**：全站禁用跨平台不一致的原生箭头（`-webkit-appearance:none; appearance:none`），统一使用随三套主题联动的 `var(--select-arrow)` 暗房细线尖角 SVG，右侧预留 `24~28px` 箭头区，禁止在区域选择器（`.param-row select` / `.advanced-fields select` / `.settings select`）写 `background:` 简写或 `display:block` 冲掉箭头/破坏单行盒模型；同时定义 `select option` 深浅主题底色。
+   - **同排严格等高**：主面板参数行（`.param-row` 内 `select` / `input` / `.check-box`）与高级选项行（`.advanced-fields` 内 `select` / `input[type=number]`）统一锁定 **`height: 30px`** + **`border-radius: 6px`**；设置页表单行（`.settings input` / `.settings select` / `.custom-add-row .mini`）统一锁定 **`height: 34px`** + **`border-radius: 7px`**。
+   - **统一对齐**：`.param-row` 使用 `align-items:stretch` 且内部 `label` 纵向底对齐（`flex-direction:column; justify-content:flex-end`），确保同排标签与底部 30px 控件严丝合缝；所有单行横向容器（`.top` / `.field-head` / `.group-head` / `.channel-edit-head` / `.history-bar` / `.viewer-tools` / `.custom-add-row` / `.advanced-fields label`）统一 `align-items:center`；所有按钮/分段项（`.mini` / `.seg` / `.track-item` / `.icon`）统一 flex 水平垂直居中。
+   - **默认 280px 最小宽度开发基准**：所有新增界面、组件与预览默认以 **280px** 为基准宽度设计、开发与实测，确保最窄停靠栏下零折行、零截断、零横向滚动。
+   - **强制校验**：每次 UI 改动后必须执行 `npm run sync` + `npm run verify:ui`（及交付前 `npm run verify:all`），由 `ui-guard.test.js` 自动拦下任何偏离基准的样式。
 
 ---
 
@@ -44,12 +51,13 @@
 | `--accent` | `#e9a33f` | **唯一强调色**：主按钮、焦点边框、选中指示条、滑杆 thumb、复选框勾选 |
 | `--accent-hover` | `#f5b558` | 主按钮悬停 |
 | `--accent-text` | `#1a1205` | 琥珀底上的文字（深色） |
-| `--accent-veil` | `rgba(233,163,63,.14)` | 焦点 3px 光晕 |
+| `--accent-veil` | `rgba(233,163,63,.14)` | 全局统一选中态背景底色、输入框焦点 3px 光晕 |
 | `--focus-line` | `rgba(255,253,249,.42)` | **焦点线**（无边框控件用 inset 阴影画）。中性色，不是琥珀——原因见第 8 节 |
 | `--ok` | `#8fbf6a` | 成功状态 + 指示灯 |
 | `--warn` | `#e0b25a` | 警告状态 + 指示灯 |
 | `--err` | `#e8735e` | 错误状态 + 指示灯 |
 | `--preview-bg` | `#0e0e0f` | 图片显示底（比面板更黑，让画面本身跳出来） |
+| `--select-arrow` | 内嵌暗房细线 SVG（随三套主题 `--text-dim` 同步） | 全局统一下拉框右侧尖角箭头 |
 
 ### 1.2 主题切换（三套 token · 四种模式）
 
@@ -80,7 +88,7 @@
 | `--surface-3` | `#2a2a2d` | `#5c5c5c` | 选中项必须比容器亮，否则「当前项」读不出来 |
 | `--line` / `--line-strong` | `#303033` / `#3d3d41` | `#555555` / `#6a6a6a` | 中间灰上的细线对比余量小，要拉大一档才看得见 |
 | `--text` / `--text-dim` | `#eae7e2` / `#a9a49b` | `#e4e4e4` / `#b0b0b0` | 去掉暖调；`--text-dim` 提亮，因为 #424242 上原值对比不足 |
-| `--accent` | `#e9a33f` | 同 | 琥珀在 #424242 上约 5.6:1，够用。**强调色不随主题变**，换了就不再是这个面板 |
+| `--accent` / `--accent-veil` | `#e9a33f` / `.14` | `#ffb84d` / `rgba(255,184,77,.26)` | 同色相琥珀在中灰 `#424242/#525252` 上易发闷，提亮提纯一档并提高选中微光不透明度，保证一眼辨识且不引入新色相 |
 | `--ok/--warn/--err` | 深色值 | 各提亮一档 | 同一组深绿/深黄/深红在浅一层的灰上会发闷 |
 | `--preview-bg` | `#0e0e0f` | `#2e2e2e` | 仍要比面板暗，图片才跳出来 |
 | `--focus-line` | `rgba(255,253,249,.42)` | `rgba(255,255,255,.45)` | 中间灰上要更亮一点才看得清 |
@@ -182,7 +190,7 @@ font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",syst
 | **页头 `.top`** | 左侧 `.brand`（`.mark` 标志 + `h1` 14px 标题）+ 右侧 `.top-actions`（`.document` 11px 读数胶囊 + `.icon` 带框设置按钮） | 单行两端对齐；`.document` 只显紧凑尺寸 `W×H` + 左侧 `9×9` 虚线选区指示框（`.has-selection` 亮琥珀），完整中文收进 `title`，280px 窄屏永不截断 |
 | **渠道信号行 `.provider`** | `.provider-label`（固定类别）+ `.provider-chip`（会变的半截，胶囊）+ `.provider-go`，只有 **上方**一条 1px 线 | 它是**状态**，不是输入框：无外框、无背景、圆角 0。状态 class：`.ok` / `.warn` / `.error` **只改胶囊的描边与字色**——不再单独放指示灯（两处同时变色＝重复表达）。整行是一个 `<button>`，胶囊是它的 `<span>`，**禁止**内部再套 `<button>`（嵌套按钮点击失效）。下方不画线，交给模式框自己的边框 |
 | **功能入口网格 `.modes` / `.mode`** | 4×2 独立图标按键网格（`grid-template-columns:repeat(4,1fr); grid-gap:6px`），含 8 个一级入口：编辑 / 产品 / 人像 / 溶图 / 扩图 / 放大 / 抠图 / 分层。每格独立 1px 描边 + 15×15 细线 SVG 图标 + 11px 短标签 | 选中态 `--accent-veil` 底 + `1px solid var(--accent)` 边 + 图标亮琥珀；支持按住拖拽自由调整顺序（`.dragging` / `.drag-over`）并持久化存 `localStorage`；280px 窄屏单排 4 格零挤压 |
-| **分段控件 `.segmented`** | 等分列数由 `data-count` 决定：2 段走基础规则，3/4 段用 `data-count="3"` / `"4"`，容器 `--surface-2` | 当前项 `--surface-3` 底 + `box-shadow:inset 0 -2px 0 0 var(--accent)`。**用 inset 阴影画指示条**，不加元素、不做定位 |
+| **分段控件 `.segmented`** | 等分列数由 `data-count` 决定：2 段走基础规则，3/4 段用 `data-count="3"` / `"4"`，容器 `--surface-2` | 当前项遵循全局统一选中态基准：`--accent-veil` 底 + `box-shadow:inset 0 0 0 1px var(--accent)` 全周描边 + `--text-bright` 600 字重（不加元素、防抖动） |
 | **字段 `.field-head` + `textarea`** | 左 label 11px/600，右 `.hint-chip` 11px 灰 | textarea 最小高 82px，`resize:vertical`，焦点=琥珀边框 + 3px 光晕 |
 | **倍率十字 `.scale-grid`** | 3×3 网格，四个 `label` 落在四条边，中央 `::before` 虚线框代表原图 | 方向即位置，**不要**再写「上/右/下/左」排一行。数字框固定 48px 宽，隐藏 spinner。**四个方向一律实线框**，可编辑与只读（`.derived`）框体完全相同，只读只靠数字颜色（`--text-dim`）+ `readOnly` + 上方 note 说明来区分。不许去边框（框会消失成一串裸数字），也不许改虚线（会和中央的原图框混成同一种语义） |
 | **折叠区 `details`** | `summary` + `::after` 的 `+` / `−` | 用 `+`/`−` 而不是 `▸`/`▾`（字体缺字会变方块）。折叠条本身是一条 `border-top`，不是卡片 |
@@ -194,7 +202,7 @@ font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",syst
 | **结果预览 `.viewer` / `.compare`** | 覆盖层，头部复用 `.settings-head`（标题 + 右侧 `.viewer-tools`：`.mini` 切换 + 关闭 `.icon`）。有原图时是 `.compare`：`.compare-before` 在文档流里定容器大小，`.compare-reveal` 按 `--cmp-x` 裁切，里面 `.compare-after` 宽度取 `--cmp-w`；竖线 `.compare-handle` + 两个角标；下方 `.compare-bar` 里一条 `.compare-range` + `.hint` | 两层图**必须严格同宽**：`--cmp-w` 由 `compare-view.js` 写成像素值（百分比会被裁切框压扁，`clip-path` 在 UXP 上不保证支持）。没有原图（纯生成）时**不画滑块**，退化成 `.viewer-photo` 单图并说明原因。Esc 关闭、方向键每次 2%；关闭时摘掉 `src` 释放内存 |
 | **生成占位 `.preview-placeholder`** | `.ph-ring` 转圈 + `.ph-label` + `.ph-note` + 扫描线 | 占位高度固定 190px，避免出现结果时面板跳动 |
 | **设置页 `.settings`** | 流式切换视图（打开时隐藏 `#main-view`，无固定高度限制），`.settings-head` + 若干 `.group` | 三组：图像渠道（用户真实目的在前）、本地服务（平时不用管）、外观（最后，改一次就不再动）。「图像渠道」组内顺序固定为：**协议徽章（组标题右侧） → 渠道按钮网格 `.channel-grid`（全部已配 Gemini/第三方渠道 + FLUX + 新增渠道） → 当前选中渠道编辑区 → 操作按钮**。渠道全部采用按钮切换（无下拉框），模型启用采用满宽等分 `.model-pick-track` 点击点亮，支持自定义模型 ID 与删除渠道。 |
-| **渠道模型分段轨 `.route-switcher` / `.track`** | 紧跟在 `.modes` 下方的满宽暗房分段轨（与 `.modes` 100% 同宽对齐，选中态 `--surface-3` + 底部 2px 琥珀线） | 每渠道仅启用 1 个模型时单轨直显；某渠道启用多个模型时自动聚合为「上轨选渠道 + 下轨选模型」的紧贴双轨；常规扩图（≤3MP）或单一渠道单模型时退化为单行读数条 `.route-readout`；全部删除时显示虚线引导按钮 `.route-empty`。 |
+| **渠道模型分段轨 `.route-switcher` / `.track`** | 紧跟在 `.modes` 下方的满宽暗房分段轨（与 `.modes` 100% 同宽对齐，选中态遵循全局基准 `--accent-veil` + 1px `var(--accent)` 全周描边） | 每渠道仅启用 1 个模型时单轨直显；某渠道启用多个模型时自动聚合为「上轨选渠道 + 下轨选模型」的紧贴双轨；常规扩图（≤3MP）或单一渠道单模型时退化为单行读数条 `.route-readout`；全部删除时显示虚线引导按钮 `.route-empty`。 |
 | **按钮族** | `.primary` 琥珀实心 · `.secondary` `--surface-3` 底 + 描边 · `.quiet` 透明 + 描边 · `.mini` 11px 窄按钮 · `.icon` 28×28 纯图标 | 圆角：前三者 8px，`.mini`/`.icon` 6px。悬停：primary 转 `--accent-hover`；secondary/quiet/mini 改琥珀描边 + 琥珀字；icon 变 `--surface-2` 底。禁用：primary 转 `--surface-3` + mute 字且**不响应悬停**，secondary/quiet `opacity:.4` |
 | **图标** | `<svg>` 15×15，`fill:none;stroke:currentColor;stroke-width:1.5` | 不引第三方图标库。纯图标按钮必须有 `aria-label`，装饰图形加 `aria-hidden` |
 | **锁徽章 `.lock`** | 10px/600，err 字 + `rgba(232,115,94,.1)` 底 + `rgba(232,115,94,.38)` 边，圆角 4 | 只表达「当前不可改」这一种语义。不用它做普通提示 |
@@ -454,7 +462,7 @@ CEP 在 PS 2018–2020 上是 **Chromium 61**。以下语法写了会**整条规
 |---|---|
 | 输入框（`textarea` / `input` / `select`） | `border-color:var(--accent)` + `box-shadow:0 0 0 3px var(--accent-veil)`，**同时写 `outline:0`** |
 | 无边框控件（`button` / `summary` / `label`） | `outline:0` + `box-shadow:inset 0 0 0 1px var(--focus-line)` |
-| 选中 + 焦点同时出现（`.mode.active`） | 两条 inset 叠加：`inset 0 0 0 1px var(--focus-line),inset 0 -2px 0 0 var(--accent)` |
+| 选中 + 焦点同时出现（无边框选中项如 `.track-item.active` / `.seg.active` / `.model-pick-btn.bound`） | 两条 inset 叠加：`inset 0 0 0 1px var(--accent),inset 0 0 0 2px var(--focus-line)`；有 `border` 的选中项（`.mode.active` / `.channel-card-btn.active`）复用通用 `inset 0 0 0 1px var(--focus-line)` |
 
 ### 为什么焦点不用 outline，也不用琥珀
 
@@ -568,6 +576,10 @@ node --test hosts/cep/test/*.test.js hosts/uxp/test/*.test.js
 | v1.25.3 | 2026-12-17 | **「编辑」模式新增「产品精修」与「人像精修」子模式**：① 在 `.work` 顶部新增仅「编辑」模式可见的 3 段子模式切换 `#edit-submode`（`普通编辑` / `产品精修` / `人像精修`，复用 `.segmented` + `.edit-submode`）；② `#param-row` 新增 `#retouch-strength-row`（去瑕 / 质感 / 棚拍）与 `#portrait-strength-row`（自然 / 质感 / 影棚）各自与 `#quality-row` 并排常显；③ 新增 `#retouch-protect-row`（产品精修含「换纯白底」与有选区时「锁 Logo/文字」，人像精修有选区时显示「锁五官/细节」），勾选选区保护后走整图精修并将选区原图像素微羽化回贴锁死。顶部 6 模式栏保持不动，280px 窄屏无横向滚动，不新增字号/圆角/色值。 |
 | v1.25.4 | 2026-12-17 | **顶部功能入口升级为 4×2 独立精致图标按键 + 拖拽自由排序**：① 将顶部 `.modes` 改造成 4×2 独立 1px 描边图标按键网格（编辑 / 产品 / 人像 / 溶图 / 扩图 / 放大 / 抠图 / 分层），移除二级 `#edit-submode` 条，8 项能力一步直达；② 支持跨 CEP 61 / UXP 通用指针按住拖拽调换入口顺序并存 `localStorage['studio-ai-image.mode-order.v1']` 持久化记忆；③ 仅使用既有 token、字号（11px）与圆角（7px），不触碰任何业务逻辑。 |
 | v1.25.1 | 2026-12-14 | **协议栏精简为 3 项明确协议 + 切模型零卡顿**：① 设置页 `#proto-buttons` 由 4 格（280px 下文字被挤成省略号）精简为一排 3 格（`原生 v1beta` / `Vertex AI` / `OpenAI 通用`），填服务地址时自动高亮匹配协议，修改地址/切协议/保存时自动清空旧测试状态提示；② `.channel-card-btn` 补 `width:100%;overflow:hidden` 修复 Chromium 61 下按钮内容顶破右内边距；③ 主面板切换渠道/模型加 0ms 乐观更新，后端凭据读取加进程内缓存（写时失效），消除切换模型反复拉起 PowerShell 导致的 1 秒卡顿；④ `ui-guard.test.js` 新增 4 列分段字数守卫与安装脚本防套娃守卫。不新增字号/圆角/间距/色值。 |
+| v1.25.5 | 2026-12-18 | **全局统一选中态、下拉框风格与对齐基准 + 强制校验 + 清理主面板空折叠区**：① 废除旧版 `--surface-3` + `inset 0 -2px 0 0 var(--accent)` 底部横线选中态，全站所有选中/激活/点亮控件统一为 `--accent-veil` 底 + 1px `var(--accent)` 全周描边 + `--text-bright` 600 字重；② 新增三套主题联动 `--select-arrow` token，全局 `<select>` 禁用原生外观并独立隐藏 `select::picker-icon`（彻底消除新版 Chromium `▼` 折行与双箭头问题），锁定主面板 30px / 设置页 34px 高度基准；③ 统一参数行 `align-items:stretch` + 30px 同排等高、设置行 34px 同排等高、所有单行横向容器 `align-items:center` 与按钮 flex 居中；④ 将 UXP `#cost-confirm`（「额外请求不再确认」）迁入设置页「使用偏好」分组，彻底移除主面板空壳 `#advanced` 折叠条；⑤ 新增 `npm run verify:ui` 快捷基准命令并在 `ui-guard.test.js` 固化强制防回归守卫，纳入 `verify` / `verify:all` 必经关卡。不新增字号/圆角/间距/字面色值。 |
+| v1.25.6 | 2026-12-18 | **280px 并排打包 + 能力驱动显隐/置灰 + 纯净等待态**：① `.param-row label.wide` 由 `1.6` 调为 `1.35`、`.check-box` 水平内边距收至 `8px`，双端新增 `syncParamRowPacking()`，当质量档因模型不支持而隐藏时自动将上下各 1 项并排合并为单排，确保 280px 默认基准下零文本溢出与零孤立双排；② 质量档按「协议 + 模型能力」动态显隐（仅原生 v1beta + 香蕉 3 展示），不支持透明底或放大协议时主按钮前置置灰提示；③ 移除 `.preview-placeholder::after` 琥珀渐变扫光条与 `@keyframes ph-sweep`，保持纯净暗房纯色底；④ PS 灰主题琥珀提亮至 `#ffb84d` / `rgba(255,184,77,.26)`，`.note` 升级为暗房微提示条。 |
+| v1.25.7 | 2026-12-18 | **15 入口全景升级 + 暗房动效 + 统一输入条与工作流闭环**：① 顶部 `.modes` 扩展至 15 个工具（7 固定 + 第 8 格「更多」展开抽屉与拖拽重排），新增 7 个专用修图入口（去杂物/换背景/调色/重打光/修复/改字/翻译）及条件必填联动；② 新增 `hosts/shared/motion.js` 实现自定义暗房下拉/分段滑块/点阵等待画布（无扫光）/对比竖线弹性阻尼与区块眉标 `.sec-head`；③ 主面板新增统一输入条 `#input-strip`（`合并可见 | 当前图层` + 条件参考图行含三态防重抓与同层碰撞拦截）；④ 补齐 `#viewer-apply`（支持 `Enter`）、`#history-replay` 参数回填及设置页 5 类模板 JSON 导出/导入。 |
+| v1.26.0 | 2026-12-19 | **v1.26.0 封版与防误解标识优化**：① 已挂载参考图行 `#ref-bar` 左侧补齐带琥珀圆点 `.src-label.is-on` 的「参考」标签，切换底图来源时在 `#status` 明确播报动态语义；② 「消除 / 换字 / 翻译」在非原生协议下前后端硬限制，并修复 OpenAI 通用协议 `editMasked` alpha 遮罩编码与回图锁死。 |
 
 ---
 

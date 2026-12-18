@@ -70,6 +70,15 @@ function effectiveProtocol(baseUrl, protocol) {
   return 'openai';
 }
 
+// 协议感知的能力真值：仅原生 v1beta 与 Vertex AI 走 vertex.js，才具备思考质量档（thinking）、
+// 原生二进制遮罩、直通超分与透明底能力；OpenAI 通用（images / chat）走 openai-compat.js，
+// 不具备上述原生能力，避免在 OpenAI 通用渠道下选中 NB3 时仍误报支持质量档或超分。
+const OPENAI_COMPAT_CAPS = { mask: false, upscale: false, transparent: false, thinking: false, seed: true };
+function capsForRoute(model, protocol) {
+  if (protocol === 'native' || protocol === 'vertex') return capsFor(model);
+  return { ...OPENAI_COMPAT_CAPS };
+}
+
 // 旧版预设曾写入裸名 gpt-image-2.6 / gpt-image-2.5，中转站高质量精修档实际模型 ID 为 -sunburst 变体；
 // 归一化让老配置无需重配即可命中高质量档，手动添加的其他变体（如 -flare）原样保留。
 const LEGACY_MODEL_ALIASES = {
@@ -400,7 +409,7 @@ function createChannelStore({
         protocol: cleanProtocol(ch.protocol),
         effectiveProtocol: effProto,
         models,
-        modelCaps: models.reduce((acc, m) => { acc[m] = capsFor(m); return acc; }, {}),
+        modelCaps: models.reduce((acc, m) => { acc[m] = capsForRoute(m, effProto); return acc; }, {}),
         maxPixels: Number(ch.maxPixels) > 0 ? Number(ch.maxPixels) : 0,
         aspectRatio: String(ch.aspectRatio || '').trim(),
         hasKey: Boolean(cred)
@@ -416,13 +425,14 @@ function createChannelStore({
     // 兼容旧面板/旧测试的 gemini 摘要块（镜像当前生效的渠道与模型）
     let geminiSummary;
     if (locked) {
+      const lockedProto = effectiveProtocol(locked.baseUrl, locked.protocol);
       geminiSummary = {
         channelId: 'env-locked',
         baseUrl: locked.baseUrl,
-        protocol: effectiveProtocol(locked.baseUrl, locked.protocol),
+        protocol: lockedProto,
         explicitProtocol: locked.protocol || 'auto',
         model: locked.model,
-        caps: capsFor(locked.model),
+        caps: capsForRoute(locked.model, lockedProto),
         name: locked.name,
         maxPixels: locked.maxPixels || 0,
         hasKey: Boolean(locked.apiKey)
@@ -434,20 +444,21 @@ function createChannelStore({
         protocol: activeView.effectiveProtocol,
         explicitProtocol: activeView.protocol,
         model: activeModel,
-        caps: capsFor(activeModel),
+        caps: capsForRoute(activeModel, activeView.effectiveProtocol),
         name: activeView.name,
         maxPixels: activeView.maxPixels || 0,
         hasKey: activeView.hasKey
       };
     } else if (envConfig) {
       const cred = await readKey(gemini);
+      const envProto = effectiveProtocol(envConfig.baseUrl, envConfig.protocol);
       geminiSummary = {
         channelId: 'default',
         baseUrl: envConfig.baseUrl,
-        protocol: effectiveProtocol(envConfig.baseUrl, envConfig.protocol),
+        protocol: envProto,
         explicitProtocol: envConfig.protocol || 'auto',
         model: envConfig.model,
-        caps: capsFor(envConfig.model),
+        caps: capsForRoute(envConfig.model, envProto),
         name: envConfig.name,
         maxPixels: envConfig.maxPixels || 0,
         hasKey: Boolean(cred || envConfig.apiKey)
@@ -459,7 +470,7 @@ function createChannelStore({
         protocol: 'openai',
         explicitProtocol: 'auto',
         model: '',
-        caps: capsFor(''),
+        caps: capsForRoute('', 'openai'),
         name: '',
         maxPixels: 0,
         hasKey: false

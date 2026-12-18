@@ -112,7 +112,8 @@
               origin: origin,
               message: msg,
               capture: state.capture,
-              jobId: jobId
+              jobId: jobId,
+              snapshot: lastRunSnapshot
             };
             historyList.push(entry);
             if (historyList.length > 5) historyList.shift();
@@ -176,6 +177,37 @@
         throw error;
       });
     }
+    var lastRunSnapshot = null;
+    function buildSnapshot(input) {
+      return {
+        mode: input.mode || state.mode,
+        presetTool: input.presetTool || '',
+        retouch: !!input.retouch,
+        portrait: !!input.portrait,
+        whole: !!input.whole,
+        prompt: typeof input.prompt === 'string' ? input.prompt : '',
+        quality: input.quality || 'medium',
+        size: input.size || '2K',
+        count: input.count || 1,
+        retouchStrength: input.retouchStrength || 'texture',
+        portraitStrength: input.portraitStrength || 'texture',
+        whiteBg: !!input.whiteBg,
+        protectSelection: !!input.protectSelection,
+        removeScope: input.removeScope || 'standard',
+        sceneBlend: input.sceneBlend || 'natural',
+        gradeStyle: input.gradeStyle || 'clean_ecom',
+        relightDir: input.relightDir || 'left_soft',
+        relightStrength: input.relightStrength || 'medium',
+        restoreTask: input.restoreTask || 'auto',
+        textStyle: input.textStyle || 'keep_font',
+        translateLang: input.translateLang || 'en',
+        translateLayout: input.translateLayout || 'fit_box',
+        upscaleMode: input.upscaleMode || 'direct',
+        upscaleStrength: input.upscaleStrength || 'standard',
+        layers: input.layers || 4,
+        scales: input.scales ? Object.assign({}, input.scales) : null
+      };
+    }
     function beginRun(input, options) {
       input = input || {};
       // 连点两次生成 = 两次抓图 + 两次付费请求，而界面只在第一次之前置灰按钮：
@@ -189,26 +221,36 @@
         return Promise.reject(issue('BUSY', '上一批还在生成，等它出结果或点「取消」后再试。'));
       }
       var mode = input.mode || state.mode;
-      var portrait = mode === 'edit' && !!input.portrait;
-      var retouch = mode === 'edit' && !portrait && !!input.retouch;
+      var presetTool = mode === 'edit' && input.presetTool ? String(input.presetTool) : '';
+      var presetWhole = ['scene', 'grade', 'relight', 'restore', 'translate'].indexOf(presetTool) >= 0;
+      var presetMasked = presetTool === 'remove' || presetTool === 'text';
+      var portrait = mode === 'edit' && !presetTool && !!input.portrait;
+      var retouch = mode === 'edit' && !presetTool && !portrait && !!input.retouch;
       var isRetouchAny = retouch || portrait;
+      var supportsProtect = isRetouchAny || ['scene', 'grade', 'relight', 'translate'].indexOf(presetTool) >= 0;
       var retouchStrength = retouch
         ? (input.retouchStrength === 'clean' || input.retouchStrength === 'studio' ? input.retouchStrength : 'texture')
         : undefined;
       var portraitStrength = portrait
         ? (input.portraitStrength === 'natural' || input.portraitStrength === 'studio' ? input.portraitStrength : 'texture')
         : undefined;
-      var protectSelection = isRetouchAny && !!input.protectSelection;
+      var protectSelection = supportsProtect && !!input.protectSelection;
       var whiteBg = retouch && !!input.whiteBg;
-      var whole = mode === 'edit' && !isRetouchAny && !!input.whole;
+      var whole = mode === 'edit' && !isRetouchAny && !presetTool && !!input.whole;
       var prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
+      var hasRef = !!input.referenceImage;
+      var presetRequired = presetTool === 'text'
+        || (presetTool === 'scene' && !hasRef)
+        || (presetTool === 'grade' && input.gradeStyle === 'custom' && !hasRef)
+        || (presetTool === 'relight' && input.relightDir === 'custom' && !hasRef)
+        || (presetTool === 'translate' && input.translateLang === 'custom');
       try {
         // 白名单：文生图（generate）已下线，旧面板副本或旧调用再传过来必须当场拒绝，
         // 不能悄悄按「选区编辑」跑一遍——那会拿用户的钱画一张他没要求的图。
         if (['edit', 'blend', 'expand', 'upscale', 'cutout', 'decompose'].indexOf(mode) < 0) {
           throw issue('INVALID_MODE', '这个操作模式已经下线，请重新打开面板。');
         }
-        if (whole) ensurePrompt(prompt);
+        if (whole || presetRequired) ensurePrompt(prompt);
         // 溶图支持留空（2026-12-15）：服务端已内置中性溶图保真底线（softMask=true），
         // 留空时模型会自动匹配周围环境光与接触阴影；手写则在此基础上定向加强。
         // 每个操作都只出 1 张（模型一次也只回一个候选），「再来一批」是重新提交，
@@ -216,6 +258,7 @@
         if (state.status === 'preview' && !confirmCost()) throw issue('COST_DECLINED', '已取消额外生成请求。');
       } catch (error) { return Promise.reject(error); }
       if (state.capture && host.dispose) host.dispose(state.capture);
+      lastRunSnapshot = buildSnapshot(input);
       change({ mode: mode, retouch: retouch, portrait: portrait, status: 'preparing', message: '正在检查 Photoshop 画面…', previews: [], origin: null, capture: null, jobId: null });
       var activeCapture = null;
       // 溶图不再有自己的 operation（v1.17）：它和选区编辑走**完全相同**的链路，
@@ -223,17 +266,18 @@
       // 而提示词是纯文本，不需要新通道。这样几何、贴回、失败回退全部复用同一份代码，
       // 也就不用再解释「为什么溶图的边界和选区编辑长得不一样」。
       // 抠图与拆层都是「整张画面」的操作：不需要选区，抓图也就是整画布。
-      var captureOp = whole || (isRetouchAny && input.hasSelection === false) ? 'editWhole'
+      var isWholeWithOptionalProtect = isRetouchAny || presetWhole;
+      var captureOp = whole || (presetWhole && !protectSelection) || (isRetouchAny && input.hasSelection === false) ? 'editWhole'
         : mode === 'expand' ? 'expand'
           : mode === 'upscale' ? 'upscale'
             : mode === 'cutout' ? 'cutout'
               : mode === 'decompose' ? 'decompose'
                 : 'editMasked';
-      var captureOpts = { scales: input.scales || { top: 1, right: 1, bottom: 1, left: 1 } };
+      var captureOpts = { scales: input.scales || { top: 1, right: 1, bottom: 1, left: 1 }, captureSource: input.captureSource === 'active' ? 'active' : 'merged' };
       var capturePromise = host.capture(captureOp, captureOpts);
-      if (isRetouchAny && captureOp === 'editMasked') {
+      if (isWholeWithOptionalProtect && captureOp === 'editMasked') {
         // 兜底：若面板缓存尚未刷新而宿主实时检测无选区（CEP/UXP 在 editMasked 下抛 NO_SELECTION），
-        // 精修自动降级为整画布抓图，绝不误报「请先框选需要编辑的区域」。
+        // 精修与带保护选区的整图工具自动降级为整画布抓图，绝不误报「请先框选需要编辑的区域」。
         capturePromise = capturePromise.catch(function (err) {
           if (err && err.code === 'NO_SELECTION') return host.capture('editWhole', captureOpts);
           throw err;
@@ -257,6 +301,13 @@
         if (mode === 'cutout') return { capture: capture, operation: 'cutout' };
         if (mode === 'decompose') return { capture: capture, operation: 'decompose', layers: input.layers };
         if (whole) return { capture: capture, operation: 'editWhole' };
+        if (presetWhole) {
+          if (protectSelection && capture.mask) {
+            capture.skipMaskApply = true;
+            return { capture: capture, operation: 'editWhole', protectMask: capture.mask };
+          }
+          return { capture: capture, operation: 'editWhole' };
+        }
         if (isRetouchAny && !capture.mask) {
           return { capture: capture, operation: 'editWhole', retouchStrength: retouchStrength, portraitStrength: portraitStrength };
         }
@@ -265,7 +316,7 @@
           return { capture: capture, operation: 'editWhole', retouchStrength: retouchStrength, portraitStrength: portraitStrength, protectMask: capture.mask };
         }
         if (!capture.mask) {
-          if (mode === 'edit') throw issue('NO_SELECTION', '请先框选需要编辑的区域。');
+          if (mode === 'edit' || presetMasked) throw issue('NO_SELECTION', '请先框选需要编辑的区域。');
           // 没有选区也要问服务端：画布上的透明边能把「往哪扩、扩多少」算得很准，
           // 比方向滑块靠猜靠谱得多（滑块和画布实际尺寸经常对不上）。
           return service.inspect({ image: capture.image, context: capture.context }).then(function (inspection) {
@@ -300,10 +351,21 @@
         if (prepared.operation === 'editMasked' && mode === 'blend') job.softMask = true;
         if (prepared.retouchStrength) job.retouchStrength = prepared.retouchStrength;
         if (prepared.portraitStrength) job.portraitStrength = prepared.portraitStrength;
+        if (presetTool) {
+          job.presetTool = presetTool;
+          ['removeScope', 'sceneBlend', 'gradeStyle', 'relightDir', 'relightStrength', 'restoreTask', 'textStyle', 'translateLang', 'translateLayout'].forEach(function (k) {
+            if (input[k] !== undefined) job[k] = input[k];
+          });
+        }
         if (whiteBg) job.whiteBg = true;
         if (prepared.protectMask) job.protectMask = prepared.protectMask;
-        // 质量档用于编辑、溶图、抠图与拆层（放大走 UPSCALE 不吃思考等级；扩图走 FLUX）。
-        if (prepared.operation === 'editMasked' || prepared.operation === 'editWhole' || prepared.operation === 'cutout' || prepared.operation === 'decompose') {
+        if (input.referenceImage && typeof input.referenceImage === 'object') {
+          job.referenceImage = input.referenceImage;
+          if (input.referenceRole) job.referenceRole = String(input.referenceRole);
+        }
+        // 质量档用于支持思考等级的编辑、溶图、抠图与拆层（放大走 UPSCALE 不吃思考等级；扩图走 FLUX）。
+        // 面板显式传 quality=null 表示当前模型/协议不支持思考档，省略字段不发无效参数。
+        if (input.quality !== null && (prepared.operation === 'editMasked' || prepared.operation === 'editWhole' || prepared.operation === 'cutout' || prepared.operation === 'decompose')) {
           job.quality = input.quality === 'minimal' || input.quality === 'high' ? input.quality : 'medium';
         }
         if (prepared.operation === 'upscale') {
@@ -482,8 +544,12 @@
         historyIndex: historyIndex
       });
     }
+    function historySnapshot() {
+      var cur = historyList[historyIndex];
+      return cur && cur.snapshot ? Object.assign({}, cur.snapshot) : null;
+    }
     function dispose() { if (state.capture && host.dispose) host.dispose(state.capture); change({ capture: null }); }
-    return { state: function () { return Object.assign({}, state); }, setMode: function (mode) { change({ mode: mode, scalesDerived: false }); }, run: run, accept: accept, cancel: cancel, dispose: dispose, navHistory: navHistory };
+    return { state: function () { return Object.assign({}, state); }, setMode: function (mode) { change({ mode: mode, scalesDerived: false }); }, run: run, accept: accept, cancel: cancel, dispose: dispose, navHistory: navHistory, historySnapshot: historySnapshot };
   }
 
   return { createController: createController };

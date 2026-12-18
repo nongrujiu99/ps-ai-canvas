@@ -1224,3 +1224,31 @@ test('重绘放大的超时比直通宽，别把正常慢请求冤杀', () => {
   assert.ok(REDRAW_UPSCALE_TIMEOUT_MS > 300000, '直通是 300 秒，重绘必须比它宽');
   assert.ok(REDRAW_UPSCALE_TIMEOUT_MS > DEFAULT_REQUEST_TIMEOUT_MS);
 });
+
+test('referenceImage 附加第 2 张 inlineData 并拼入 role 指引，超 1536px 自动缩放', async () => {
+  const base = await sharp({ create: { width: 512, height: 512, channels: 3, background: '#112233' } }).png().toBuffer();
+  const bigRef = await sharp({ create: { width: 2048, height: 1024, channels: 3, background: '#775533' } }).png().toBuffer();
+  const reply = await sharp({ create: { width: 512, height: 512, channels: 3, background: '#445566' } }).png().toBuffer();
+  const calls = [];
+  const provider = createVertexProvider({
+    fetchImpl: async (url, init) => { calls.push(init); return vertexReply(reply.toString('base64')); },
+    baseUrl: NATIVE, apiKey: KEY, model: 'gemini-nano-banana-3'
+  });
+
+  await provider.submit({
+    operation: 'editWhole',
+    prompt: '保留产品主体',
+    presetTool: 'scene',
+    referenceRole: 'scene',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + base.toString('base64') },
+    referenceImage: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + bigRef.toString('base64') }
+  });
+
+  const body = JSON.parse(calls[0].body);
+  const parts = body.contents[0].parts;
+  assert.equal(parts.length, 3, '底图 + 参考图 + 文本');
+  assert.ok(parts[1].inlineData && parts[1].inlineData.data);
+  const refMeta = await sharp(Buffer.from(parts[1].inlineData.data, 'base64')).metadata();
+  assert.equal(refMeta.width, 1536, '参考图长边应缩放到 1536');
+  assert.match(parts[2].text, /目标场景\/背景参考/);
+});

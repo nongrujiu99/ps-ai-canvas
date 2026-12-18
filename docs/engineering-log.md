@@ -9,12 +9,12 @@
 
 > 下面均为真实环境验证过的结论，**不要凭想象承诺未验证的能力**。
 
-| 渠道与协议 | 典型地址 | 支持的预设模型 | 编辑 / 溶图 | 扩图 | 放大 | 抠图（透明底） | 分层（3~6层） | 已知限制 / 注意事项 |
+| 渠道与协议 | 典型地址 | 支持的预设模型 | 编辑 / 溶图 | 扩图 | 放大 | 抠图（透明底） | 分层（2~6层） | 已知限制 / 注意事项 |
 |---|---|---|---|---|---|---|---|---|
 | **Google AI Studio**（`原生 v1beta`） | `https://generativelanguage.googleapis.com/v1beta` | `NB3` / `3.1 Flash` / `3 Pro` | ✅（NB3 带原生遮罩 + 3 档质量） | >3MP 借道 ✅ | ✅ NB3 支持 **超分（保真）+ 重绘**；其余仅重绘 | ✅ 仅 `NB3` | ✅ 仅 `NB3` | 只认 `x-goog-api-key`（带 Bearer 会 401）；预付额度用完返回 `HTTP 402` |
 | **Google Vertex AI**（`Vertex AI`） | `https://aiplatform.googleapis.com/v1` | `3.1 Flash` / `3 Pro` | ✅（裁剪重绘贴回） | >3MP 借道 ✅ | ⚠️ 仅 **重绘放大**（超分置灰） | ❌ | ❌ | Express Mode `AQ.` Key **不支持 `GET /models`**（固定 401），连通测试走 `gemini-3.5-flash-lite` 最小文本探针；不支持 `NB3` |
 | **第三方中转 · 原生**（`原生 v1beta`，如 `ai.comfly.org` New API） | `https://ai.comfly.org`（填 `/v1` 会自动转 `/v1beta`） | `NB3` / `3.1 Flash` / `3 Pro` + 自定义 | ✅（NB3 满血） | >3MP 借道 ✅ | ⚠️ **Comfly 实测**：重绘可用；**直通超分（`task=UPSCALE` 无文本）稳定报 `HTTP 502`** | ✅ 实测 `NB3` 2048² 透明底 PNG 通过 | ⚠️ 实测 `NB3` 可拆出透明挖空层，但中转长连接偶发 `ECONNRESET` 中断（已自动保留已完成层） | 允许 `sk-` Key，双头鉴权（`x-goog-api-key` + `Bearer`）；**连通测试必须走免费 `GET /v1/models`**，绝不能往图像模型发 `"hi"` |
-| **第三方中转 · OpenAI 通用**（`OpenAI 通用`） | `https://ai.comfly.org/v1` | Gemini 3 个 + `GPT 2.6` / `GPT 2.5` / `GPT 2` + 自定义 | ✅（标准 `mask` 局部重绘） | >3MP 借道 ✅（带 `mask` 三形态重试） | ❌ 后端直接拒绝 | ❌ 无透明底支持 | ❌ 无透明底分层 | Comfly 里的 GPT 模型准确 ID 为 `gpt-image-2`、`gpt-image-2.6-flare` / `sunburst`、`gpt-image-2.5-flare` / `sunburst` |
+| **第三方中转 · OpenAI 通用**（`OpenAI 通用`） | `https://ai.comfly.org/v1` | Gemini 3 个 + `GPT 2.6` / `GPT 2.5` / `GPT 2` + 自定义 | ✅（标准 `mask` 局部重绘；无质量档，前端自动隐藏） | >3MP 借道 ✅（带 `mask` 三形态重试） | ❌ 后端拒绝 + 前端置灰 | ❌ 后端拒绝 + 前端置灰 | ❌ 后端拒绝 + 前端置灰 | Comfly 里的 GPT 模型准确 ID 为 `gpt-image-2`、`gpt-image-2.6-flare` / `sunburst`、`gpt-image-2.5-flare` / `sunburst` |
 | **FLUX（BFL）** | `https://api.bfl.ai` | `flux-pro-1.1` 等 | — | ✅ **≤3MP 常规扩图固定走 FLUX** | — | — | — | 无 `/models` 接口，测试连通走 `/v1/credits`（顺带返回余额） |
 
 ### 前端内置预设按协议自动匹配规则（`hosts/shared/channel-view.js`）
@@ -117,8 +117,42 @@
 ### 坑 #10：开启 `thinking` 的 `香蕉 3` 遇到「100% 保留 / 严禁」等强否定词几乎不动像素
 - **现象**：人像精修实测 `香蕉 2`、`GPT 2.5/2.6` 都有明显效果，但 `香蕉 3`（`gemini-nano-banana-3`）修完几乎没有变化。
 - **根因**：`香蕉 3` 开启了 `thinkingConfig.thinkingLevel`，会逐条推理提示词里的 `100% 保留`、`严禁`、`严格锁死` 等强否定约束，最终为避免违背约束而不敢改动像素；无 thinking 的轻量模型反而会直接按正向词修图。
-- **修复**：重写 `service/src/portrait-prompt.js`，删除强否定压制词，改用「精简一句保五官一致 + 正向明确精修动作」。2026-12-17 真机实测确认优化后 `香蕉 3` 人像精修效果明显且画质最佳。
-- **守护测试**：`service/test/portrait-prompt.test.js` → 断言禁止出现 `100% 保留|严禁|严格锁死|绝不` 等压制词。
+- **修复**：重写 `service/src/portrait-prompt.js` 与 `service/src/retouch-prompt.js`，删除强否定压制词（`100% 保留 / 严禁 / 严格锁死 / 严格锁定 / 严格保持 / 绝不 / 仅清除`），改用「精简一句保一致性 + 正向明确精修动作」。2026-12-17 真机实测确认优化后 `香蕉 3` 人像精修效果明显且画质最佳。
+- **守护测试**：`service/test/portrait-prompt.test.js`、`service/test/retouch-prompt.test.js` → 断言禁止出现上述压制词。
+
+### 坑 #11：`editMasked` 留空无条件塞入 `DEFAULT_FILL_PROMPT`，污染溶图与选区精修提示词
+- **现象**：溶图（`softMask: true`）和有选区的产品/人像精修留空提交时，服务端契约层在进入 provider 前就把空 `prompt` 填成了 `DEFAULT_FILL_PROMPT`（「自然补全选中区域，延续周围的背景、光线与纹理。」），导致 `buildBlendPrompt` 永远走不到 `BLEND_AUTO_SUFFIX`，并把「延续周围背景」错误拼进产品/人像精修的「补充精修要求」中。
+- **根因**：`service/src/contract.js` 中 `if (!prompt && operation === 'editMasked')` 漏排除了 `softMask`、`retouchStrength`、`portraitStrength`。
+- **修复**：仅普通选区编辑在 `editMasked` 留空时兜底 `DEFAULT_FILL_PROMPT`；同时在 `service/src/expand-prompt.js` 中忽略契约默认句 `DEFAULT_EXPAND_PROMPT` 避免重复包裹。
+- **守护测试**：`service/test/contract.test.js`（`溶图与选区产品/人像精修留空时保持空串，不被 DEFAULT_FILL_PROMPT 污染`）、`service/test/expand-prompt.test.js`。
+
+### 坑 #12：`sharp(gray).negate().ensureAlpha()` 不会把灰度写入 alpha，导致 OpenAI 通用协议 `editMasked` 收到全不透明死遮罩
+- **现象**：在 `GPT 2.5`（`OpenAI 通用` 协议）下框选小标签执行「消除」，模型忽略选区把旁边的整个包装盒与精华瓶一并消掉。
+- **根因**：`ensureAlpha()` 对单通道灰度图只会追加全 `255`（完全不透明）的 alpha 通道，不会把灰度值复制到 alpha；而 OpenAI `/images/edits` 规定 `alpha=0` 才是可编辑区。此外 `openai-compat.js` 回图后未锁死选区外像素。
+- **修复**：[service/src/providers/openai-compat.js](service/src/providers/openai-compat.js) 改用 `joinChannel(alphaBuf)` 将反转后的灰度写入 RGBA alpha（选区内 `alpha=0`、选区外 `alpha=255`）；并在 `editMasked`（非 `softMask`）回图后调用 `applyProtectMask` 用 `1.2px` 羽化遮罩强制回贴选区外原图。
+- **同类排查**：遇到「局部编辑/消除改动了选区外整张图」时，先检查 `openai-compat.js` 发送的 `mask` alpha 通道是否真的是 `0/255`（而非全 255），再确认后台 `node.exe`（`service/src/main.js`）启动时间是否晚于最近一次改代码（未重启服务会一直跑旧逻辑）。
+- **守护测试**：`service/test/openai-compat.test.js`（`editMasked 发送的 mask 选区内为透明(alpha=0)、选区外为不透明(alpha=255)，且回图锁死选区外像素`）。
+
+### 坑 #13：`OpenAI 通用`（GPT）局部消除易沿矩形选框边缘一刀切误伤主体，需限制为原生香蕉
+- **现象**：修复坑 #12 后，`GPT 2.5` 不再波及选区外，但当矩形选框为了包住贴纸顺带框进 1/3 瓶盖时，仍会沿选区边缘把瓶盖竖直切掉；而 `香蕉 2 / 香蕉 3` 能语义识别并补全被遮挡的瓶盖边缘。
+- **根因**：`OpenAI 通用` 协议 `/images/edits` 对整图上的小透明洞缺乏足够强的语义边界理解，要么忽略小遮罩后被外框回贴硬切，要么机械抹平透明洞内所有像素（含被顺带框到的主体边缘）。
+- **修复**：对 `消除（remove）/ 换字（text）/ 翻译（translate）` 三个高精度局部遮罩与文字排版入口在前端（`operationBlockReason` 置灰 + `#tool-note` 提示）和后端（`openai-compat.js` `INVALID_OPERATION` 零扣费拒绝）限制为仅允许原生 Gemini / Vertex（`香蕉 3 / 香蕉 2`）。
+- **同类排查**：如果其他入口（如 `调色 / 重打光 / 修复`）在 GPT 实测中也出现边缘被硬切、主体构图变形或文字崩坏，只需将该 `presetTool` 加入 `hosts/shared/channel-view.js` 的 `NATIVE_ONLY_TOOLS` 与 `service/src/providers/openai-compat.js` 的 `NATIVE_ONLY_PRESETS` 并补测试。
+- **守护测试**：`hosts/cep/test/channel-view.test.js`、`service/test/openai-compat.test.js`。
+
+### 坑 #14：`香蕉 3` 在色块/徽章内部消除极小选区时，受 512px 大上下文与「周围背景」措辞影响误填外部大背景色
+- **现象**：在黑色圆形徽章内框选约 `40×40` px 的黄色 TikTok 音符，切 `香蕉 3` 执行「消除」后，音符确实被精准去掉，但选区内被填成了**海报外部的浅粉色背景**而非紧邻的黑色圆底。
+- **根因**：`香蕉 3` 走 `submitMaskedEdit` 时 `MASK_MIN_SIDE = 512` 扩出了一块 80% 都是粉底的大上下文；旧 `remove-prompt.js` 写「以周围一致的背景、墙面/地面纹理填补」，模型采样了全局粉底而非紧贴选区四边的黑色像素。
+- **修复**：重写 [service/src/remove-prompt.js](service/src/remove-prompt.js) 正向提示词（不含坑 #10 压制词），明确改为「以**紧贴选区边界的直接相邻底色、渐变与材质**向内自然延展填补选区（若选区位于色块、徽章或物体内部，延展该局部内部的底色与纹理即可）」。
+- **同类排查**：遇到小选区消除填错颜色（或 `香蕉 2` 极小选区直接退回原图）时，先确认是否用了 `香蕉 3`（原生遮罩），再检查是否属于纯色/徽章内部——极小纯色区域若提示词仍不稳，可在描述框补一句「填成纯黑色」。
+- **守护测试**：`service/test/tool-prompts.test.js`（无压制词与档位校验）。
+
+### 坑 #15：自定义下拉菜单 `.ui-select-menu` 用 `opacity:0` 隐藏而非 `display:none`，导致切换「调色」等入口时出现幽灵滚动条
+- **现象**：切到「调色」等选项较多的入口时，面板下方明明还有空白，右侧却突然出现竖向滚动条；切回只有 2 个选项的「消除」时滚动条消失。
+- **根因**：[hosts/shared/panel.css](hosts/shared/panel.css) 中 `.ui-select-menu` 关闭态使用 `opacity:0; pointer-events:none` 而非 `display:none`。在 Chromium 61（PS CEP）里，绝对定位在 `top:100%` 的 6 项隐形下拉菜单仍会撑大文档 `scrollHeight`，触发垂直滚动条。
+- **修复**：`.ui-select-menu` 默认改为 `display:none`，仅在 `.ui-select.is-open .ui-select-menu` 时切为 `display:block` 并配合 `@keyframes ui-menu-in / ui-menu-up` 保留弹性展开动效。
+- **同类排查**：遇到「画面没占满却出现幽灵滚动条」时，优先排查页面底部的 `position:absolute` / 弹窗 / 下拉菜单是否只写了 `opacity:0` 或 `visibility:hidden` 而没写 `display:none`。
+- **守护测试**：`hosts/cep/test/ui-guard.test.js` → 校验 `.ui-select-menu` 关闭态包含 `display:none`。
 
 ---
 
@@ -241,6 +275,75 @@
 - **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js) 新增 `顶部功能入口为 4×2 独立图标按键（8 项一级直达），无二级 #edit-submode 条` 守卫。
 - **验证**：`npm run sync` 与 `npm run verify:all` 全量通过。
 
+### 2026-12-18 · 全局统一选中态、下拉框风格与对齐基准（并强制每次校验）
+- **改了什么**：
+  - **统一选中态**：废除旧版 `--surface-3` + `inset 0 -2px 0 0 var(--accent)` 底部横线选中态，在 [hosts/shared/panel.css](hosts/shared/panel.css) 中将全站所有选中/激活/点亮控件（`.mode.active`、`.mode-more.has-active`、`.track-item.active`、`.channel-card-btn.active`、`.channel-card-btn.add-btn.active`、`.model-pick-btn.bound`、`.seg.active`）统一为 `var(--accent-veil)` 底 + `1px var(--accent)` 全周描边 + `var(--text-bright)` 600 字重，更新无边框选中项键盘焦点叠加规则。
+  - **统一下拉框风格**：在三套主题（深色 / 浅色 / PS 灰）新增 `--select-arrow` token，全局 `select` 禁用原生外观并改用暗房细线 SVG 箭头（彻底解决新版 Chromium 下 `display:block` 导致 `<select>` `▼` 折行撑高到 48px 的问题），补充 `select option` 深浅主题底色；禁止区域选择器用 `background:` 简写或 `display:block` 覆写下拉框。
+  - **统一对齐与同排等高**：主面板 `.param-row`（`select` / `input` / `.check-box`）与 `.advanced-fields` 表单项锁定 `30px` 等高 + `6px` 圆角，`.param-row` 改 `align-items:stretch` + `label` 纵向底对齐；设置页 `.settings input/select` 与同行 `.custom-add-row .mini` 锁定 `34px` 等高 + `7px` 圆角；所有单行横向容器统一 `align-items:center`，按钮/分段项统一 flex 居中。
+  - **清理主面板空壳折叠区**：将 UXP 独有的 `#cost-confirm`（「额外请求不再确认」）迁入设置页「使用偏好」分组（补充 `.settings .advanced-fields` 复选框对齐规则），彻底移除两端及骨架/预览主面板的 `#advanced` 折叠条。
+  - **PS 灰主题琥珀对比度增强 & `.note` 微提示条重排**：中灰底色 `#424242/#525252` 下将 `:root[data-theme="ps"]` 的 `--accent` 提亮提纯为 `#ffb84d`、`--accent-hover` 为 `#ffc870`、`--accent-veil` 提升至 `rgba(255,184,77,.26)`；将 `.note` 从无边框裸段落升级为暗房微提示条（`1px var(--line)` + `--surface` 底 + 左侧 `2px` 竖线 + `<b>` 重点提亮 + `margin-top:10px` 消除贴死输入框）。
+  - **强制每次校验基准**：在 [package.json](package.json) 新增 `npm run verify:ui` 并串联进 `verify` / `verify:all`；同步固化到 [docs/ui-style-guide.md](docs/ui-style-guide.md) 与 [AGENTS.md](AGENTS.md)。
+- **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js) 新增 3 条基准守卫（全局选中态一致性、全局 `<select>` 自定义箭头与 `select::picker-icon{display:none}` 防双箭头/防折行守卫、全局 30px/34px 同排等高与横向居中守卫）。
+- **验证**：`npm run sync`、`npm run verify:ui`（28 项）与 `npm run verify:all`（前端 176 项 + 后端 343 项 + 打包完整性检查，0 失败）全量通过；浏览器实测 `编辑模板`/`质量`/`整张重绘` 均严格 `30px` 齐平、`.input-strip-top` 左右 `26px` 居中对齐、三套主题单箭头显示正常。
+
+### 2026-12-18 · 质量档按「协议 + 模型能力」动态显隐（方案 A，消灭假旋钮）
+- **改了什么**：
+  - [service/src/channel-store.js](service/src/channel-store.js) 新增 `capsForRoute(model, protocol)`，按实际生效协议收敛模型能力：`OpenAI 通用`（`openai` / `chat`）走 `openai-compat.js`，不再误报原生 Gemini 的 `thinking` / `upscale` / `transparent` / `mask` 能力；仅 `原生 v1beta` + `香蕉 3`（NB3）返回 `thinking: true`。
+  - [hosts/shared/channel-view.js](hosts/shared/channel-view.js) 新增共享判定 `supportsQuality(view)`（未知未加载时返回 `true` 避免闪烁，明确 `caps.thinking === false` 时返回 `false`），并校准 `blendModelHint` 优先依据 `caps.thinking` 判断。
+  - [hosts/shared/panel.js](hosts/shared/panel.js) 支持 `input.quality === null` 时省略 `job.quality` 字段，不向不支持思考档的模型发送无效参数（也消除事后回执的多余降级提示）。
+  - [hosts/cep/js/main.js](hosts/cep/js/main.js)、[hosts/uxp/src/main.js](hosts/uxp/src/main.js) 与 [preview/entries-preview.html](preview/entries-preview.html) 接入 `paintQualityRow(mode)`：切模式或切模型时实时联动 `#quality-row` 显隐与空参数行自动收起，仅在「`原生 v1beta` + `香蕉 3`」下展示质量档；并新增 `syncParamRowPacking()` / 自动 2 列并排打包，当隐藏质量档导致上下两排各剩 1 项时自动合并为单排并排显示，同时将 `.param-row label.wide` 调至 `1.35` 并精简中点多余空格，确保 280px 默认宽度下全部 15 个入口（58 种组合）零文本溢出、零孤立双排。
+- **能实现 / 不能实现**：`原生 v1beta` + `香蕉 3` 的编辑/精修/溶图/抠图/分层质量档真实映射 `thinkingLevel`（`MINIMAL/MEDIUM/HIGH`）；`香蕉 2`/`香蕉 Pro`/`OpenAI 通用`（含 GPT `-sunburst`/`-flare`）自动隐藏质量档，不留空旋钮。
+- **防回归测试**：[service/test/channel-store.test.js](service/test/channel-store.test.js)（`describe() 按协议收敛 caps`）、[hosts/cep/test/channel-view.test.js](hosts/cep/test/channel-view.test.js)（`supportsQuality` 与 `OpenAI 通用` 下 NB3 提示）、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)（`quality: null` 省略发送字段）。
+- **验证**：`npm run sync`、`npm run verify:ui` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-18 · 留空默认提示词审计修复 & 去掉等待框渐变扫光
+- **改了什么**：
+  - [service/src/contract.js](service/src/contract.js)：修复 `editMasked` 留空无条件塞入 `DEFAULT_FILL_PROMPT` 污染溶图/选区产品精修/选区人像精修提示词的 Bug（同步记录为坑 #11），让溶图留空真正命中 `BLEND_AUTO_SUFFIX`。
+  - [service/src/retouch-prompt.js](service/src/retouch-prompt.js)：按坑 #10 校准，移除 `严格锁定 / 严格保持 / 仅清除` 等思考模型压制词，统一改为正向明确精修动作。
+  - [service/src/expand-prompt.js](service/src/expand-prompt.js)：留空兜底的 `DEFAULT_EXPAND_PROMPT` 不再被重复包裹进「延伸区需要延续成：…」。
+  - [hosts/shared/panel.css](hosts/shared/panel.css)：移除 `.preview-placeholder::after` 渐变扫光与 `@keyframes ph-sweep`，保留纯净暗房纯色底与点阵等待态。
+  - [preview/entries-preview.html](preview/entries-preview.html)：补齐 4 处条件必填动态切换（`编辑+整张重绘`、`调色+按描述自由调(无参考图)`、`重打光+按描述自由定(无参考图)`、`翻译+按描述指定`）并统一 15 入口占位文案规范。
+- **防回归测试**：[service/test/contract.test.js](service/test/contract.test.js)、[service/test/retouch-prompt.test.js](service/test/retouch-prompt.test.js)、[service/test/expand-prompt.test.js](service/test/expand-prompt.test.js)。
+- **验证**：`npm run sync`、`npm run verify:ui` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-18 · 补齐抠图/分层/放大后端防误扣费拦截与前端能力前置置灰
+- **改了什么**：
+  - [service/src/providers/openai-compat.js](service/src/providers/openai-compat.js) 与 [service/src/providers/bfl.js](service/src/providers/bfl.js)：入口处显式拒绝 `cutout` / `decompose`（`INVALID_OPERATION`，不解码、不发请求、零扣费），堵住 `OpenAI 通用` 下点抠图/分层掉进整图重绘分支白扣费回废图的漏洞。
+  - [hosts/shared/channel-view.js](hosts/shared/channel-view.js) 新增 `operationBlockReason(view, mode)`；[hosts/cep/js/main.js](hosts/cep/js/main.js)、[hosts/uxp/src/main.js](hosts/uxp/src/main.js) 与 [preview/entries-preview.html](preview/entries-preview.html) 在不支持透明底的模型下将抠图/分层按钮直接置灰为「需切到『香蕉 3』」、在 `OpenAI 通用` 下将放大置灰为「放大需原生 Gemini 渠道」，并在切模型（`paintProvider` / `repaintProvider`）时即时刷新主按钮。
+  - 修复双端 `updateRunButton()` 在 PS 选区轮询时直接覆写 `#retouch-protect-row` 显隐导致已并排收起的空行重新露出的竞态问题，统一交由 `syncParamRowPacking()` 接管。
+- **防回归测试**：[service/test/openai-compat.test.js](service/test/openai-compat.test.js)、[service/test/bfl.test.js](service/test/bfl.test.js)、[hosts/cep/test/channel-view.test.js](hosts/cep/test/channel-view.test.js)。
+- **验证**：`npm run sync`、`npm run verify:ui` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-18 · 全量升级 Phase 0–4（暗房动效 + 7 个高频入口 + 工作流闭环 + 统一输入条与多图参考）
+- **改了什么**：
+  - **Phase 0 暗房微交互与眉标**：新增 [hosts/shared/motion.js](hosts/shared/motion.js) 并纳入 `sync-shared.js` 与 `panel-parity.test.js`；新增 `.sec-head/.sec-title/.sec-sub`、`.ui-select`、`.seg-thumb`、`.dot-matrix-canvas`（纯点阵无扫光）与 [hosts/shared/compare-view.js](hosts/shared/compare-view.js) 拖动倾斜阻尼与快速甩动吸边。
+  - **Phase 1 7 个高频修图入口**：新增 [service/src/tool-prompts.js](service/src/tool-prompts.js) 及 7 个正向提示词模块（去杂物 `remove` / 换背景 `scene` / 调色 `grade` / 重打光 `relight` / 老照片修复 `restore` / 改字 `text` / 图像翻译 `translate`），全量不含思考模型压制词；双端（CEP/UXP）、`skeleton.html` 与 `preview/live.html` 升级为 15 入口（7 固定 + 第 8 格「更多」+ 拖拽重排）并补齐 4 处条件必填、自动 2 列并排打包。
+  - **Phase 2 工作流闭环与宿主快捷指令**：`#viewer` 底部新增 `#viewer-apply`（支持 `Enter` 快捷键直接应用）；`#history-bar` 新增 `#history-replay` 参数回填；[hosts/shared/blend-presets.js](hosts/shared/blend-presets.js) 扩展为 5 类模板（`blend/edit/retouch/portrait/scene`）并支持 JSON 导出/合并导入去重；移除 [hosts/cep/jsx/studio-selection.jsx](hosts/cep/jsx/studio-selection.jsx) 成功后的阻塞 `alert()`，UXP [hosts/uxp/manifest.json](hosts/uxp/manifest.json) 与双端新增 `quick-remove` / `quick-cutout` 快捷指令。
+  - **Phase 3 统一输入条 `.input-strip`**：主面板新增底图来源切换（`合并可见 | 当前图层`）与按工具政策联动的参考图行（支持 PS 图层抓取三态防重抓/同层碰撞提示与本地选图）；CEP [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 与 UXP [hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js) 实现 `captureSource: 'active'` 单层隔离抓取与 `captureLayerRef()`；[service/src/contract.js](service/src/contract.js)、[service/src/providers/vertex.js](service/src/providers/vertex.js) 与 [service/src/providers/openai-compat.js](service/src/providers/openai-compat.js) 支持 `referenceImage`（≤1536px）与 `referenceRole` 多图传入。
+- **能实现 / 不能实现**：全部 15 个入口、工作流回填/预览应用、5 类模板导出导入、多图参考与单层抓取逻辑已通过自动化单测与 UI 守卫；Photoshop 真机单层隔离、快捷键与实图出图需按真机核对表在 PS 中完成抽检。
+- **防回归测试**：[service/test/tool-prompts.test.js](service/test/tool-prompts.test.js)、[service/test/contract.test.js](service/test/contract.test.js)、[service/test/vertex.test.js](service/test/vertex.test.js)、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)、[hosts/cep/test/blend-presets.test.js](hosts/cep/test/blend-presets.test.js)、[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)。
+- **验证**：`npm run sync`、`npm run verify:ui` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-19 · 修复 OpenAI 通用协议 `editMasked` 遮罩全不透明导致消除/重绘范围扩大（坑 #12）
+- **现象**：在 `GPT 2.5`（`OpenAI 通用` 协议）下框选 `Gift` 小标签执行「消除」，返回结果把旁边的灰色包装盒和精华瓶一并消掉；切回 `香蕉 2`（`vertex.js`）则只消除 `Gift`。
+- **根因**：
+  1. [service/src/providers/openai-compat.js](service/src/providers/openai-compat.js) 原先用 `sharp(apiMask).negate().ensureAlpha()` 生成 OpenAI mask。`ensureAlpha()` 对单通道灰度图只会追加全 `255`（完全不透明）的 alpha 通道，**不会把灰度值写入 alpha**，导致上游收到一张零透明像素的死遮罩从而整图自由发挥。
+  2. `openai-compat.js` 收到 `editMasked` 回图后，未像 `vertex.js` 那样用选区遮罩把选区外像素回贴为原图，中转站忽略 mask 时会直接把整图篡改展示在预览卡片上。
+- **修复**：改用 `joinChannel(alphaBuf)` 将反转后的灰度通道真正写入 RGBA alpha（选区内 `alpha=0`、选区外 `alpha=255`）；同时在 `editMasked`（非 `softMask`）回图后调用 `applyProtectMask` 用羽化遮罩锁死选区外原图像素。
+- **防回归测试**：[service/test/openai-compat.test.js](service/test/openai-compat.test.js) 新增 `editMasked 发送的 mask 选区内为透明(alpha=0)、选区外为不透明(alpha=255)，且回图锁死选区外像素`。
+
+### 2026-12-19 · 消除 / 换字 / 翻译在 OpenAI 通用协议下前后端硬限制（仅允许原生香蕉）
+- **改了什么**：
+  - [hosts/shared/channel-view.js](hosts/shared/channel-view.js) `operationBlockReason(view, mode, presetTool)` 新增 `remove` / `text` / `translate` 校验：非 `native`/`vertex` 协议时返回「消除/换字/翻译需切到『香蕉』」。
+  - [hosts/cep/js/main.js](hosts/cep/js/main.js) 与 [hosts/uxp/src/main.js](hosts/uxp/src/main.js) 传入 `presetTool`，主按钮置灰并在 `#tool-note` 显示 `.note-title` 切换提示。
+  - [service/src/providers/openai-compat.js](service/src/providers/openai-compat.js) 在 `submit()` 入口直接拒掉 `remove` / `text` / `translate`（`INVALID_OPERATION`，零扣费）。
+- **原因**：真机实测 `GPT 2.5` 修复 mask 后虽不再波及选区外，但仍会沿矩形选框边缘一刀切抹掉顺带框到的半个瓶盖；仅原生 `香蕉 3 / 香蕉 2` 具备足够稳定的局部语义理解与边缘/文字补全能力。
+
+### 2026-12-19 · 统一输入条 `#input-strip` 防误解标识优化
+- **改了什么**：
+  - 在 CEP / UXP / `skeleton.html` / `preview/live.html` 的已挂载参考图行 `#ref-bar` 左侧补上 `参考` 标签（带琥珀圆点 `.src-label.is-on`，与上方 `底图` 对齐），避免被误认为底图预览。
+  - 切换底图来源时，底部 `#status` 唯一提示明确写出动态语义（`底图已切为「当前图层」，生成时只抓当时选中的单层。` / `底图已切为「合并可见」，生成时抓取全部可见图层。`），不写死易过时的图层名，顶部 `.input-strip-top` 保持单行干净。
+
 ---
 
 ## 五、后续记录模板（每次改动追加）
@@ -249,7 +352,7 @@
 ### YYYY-MM-DD · vX.Y.Z（一句话主题）
 - **改了什么**：列出功能点与涉及的关键文件
 - **能实现 / 不能实现**：真机实测通过的场景 + 明确不支持或有前提的场景
-- **踩过的坑与修复**：现象 → 根因 → 修复方式（如有新坑，同步补进第三节）
+- **踩过的坑与修复**：现象 → 根因 → 修复方式 → 同类排查（如有新坑，同步补进第三节，并用 `npm run verify:log` 校验编号与字段完整）
 - **防回归测试**：新增/更新的测试文件与用例名
 - **验证**：`npm run sync` 与 `npm run verify:all` 的结果
 ```

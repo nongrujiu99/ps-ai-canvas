@@ -127,3 +127,29 @@ test('没有 module 时也能挂到全局（普通浏览器 / 预览页）', () 
   assert.equal(typeof browser.StudioBlendPresets, 'object');
   assert.equal(browser.StudioBlendPresets.builtinFor('edit').length, presets.builtinFor('edit').length);
 });
+
+test('支持 5 类模板（blend/edit/retouch/portrait/scene）及 JSON 导出合并导入去重', () => {
+  reset();
+  assert.deepEqual(presets.categories, ['blend', 'edit', 'retouch', 'portrait', 'scene']);
+  const a = presets.save('retouch', '玻璃瓶身去反光，高光细腻');
+  const b = presets.save('portrait', '商业人像保留肤理');
+  const c = presets.save('scene', '法式大理石台面自然光');
+  assert.ok(a && b && c);
+  const exported = presets.exportAll();
+  const parsed = JSON.parse(exported);
+  assert.equal(parsed.version, 1);
+  assert.equal(parsed.templates.retouch.length, 1);
+  assert.equal(parsed.templates.scene[0].prompt, '法式大理石台面自然光');
+
+  // 合并导入：重复项自动去重，新增项写入
+  const res = presets.importJson(JSON.stringify({
+    templates: {
+      retouch: [{ name: '重复', prompt: '玻璃瓶身去反光，高光细腻' }, { name: '新精修', prompt: '金属拉丝质感增强' }],
+      scene: [{ name: '新场景', prompt: '木质咖啡桌晨光' }]
+    }
+  }));
+  assert.equal(res.imported, 2);
+  assert.equal(presets.customFor('retouch').length, 2);
+  assert.equal(presets.customFor('scene').length, 2);
+  assert.equal(presets.importJson('{bad json'), null);
+});

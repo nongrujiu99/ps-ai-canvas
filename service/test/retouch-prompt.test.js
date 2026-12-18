@@ -47,6 +47,8 @@ test('buildRetouchPrompt 支持三档强度、留空自动精修、追加要求�
     assert.match(empty, /Logo\/丝印文字|Logo\/文字/);
     assert.match(empty, /干净通透/);
     assert.doesNotMatch(empty, /暗面压暗/);
+    // 坑 #10 守护：禁止强否定/强锁定压制词导致开启 thinking 的 香蕉 3 保守不动像素
+    assert.doesNotMatch(empty, /严格锁定|严格保持|严禁|100% 保留|绝不|仅清除/);
 
     const extra = buildRetouchPrompt('保留磨砂颗粒感', key);
     assert.ok(extra.startsWith(RETOUCH_PREFIXES[key]));

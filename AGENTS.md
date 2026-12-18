@@ -23,6 +23,12 @@
    不得引入任何其它色相。多一种颜色就少一分专业感。
 2. **层次靠灰阶和 1px 细线。** 不准用投影、浮层阴影、卡片堆叠、渐变背景。
 3. **所有数字等宽**（`font-variant-numeric:tabular-nums`），刷新时不能左右跳。
+4. **全局统一选中态。** 所有选中/激活/点亮控件（模式按键、分段轨、分段控件、渠道卡片、模型点亮胶囊等）一律使用 `var(--accent-veil)` 底 + 1px `var(--accent)` 全周描边（无边框项用 `inset 0 0 0 1px var(--accent)`）+ `var(--text-bright)` 600 字重；禁止混用底部 2px 横线或纯灰底选中态。
+5. **全局统一下拉风格与对齐基准（每次改动强制校验）。**
+   - `<select>` 必须走全局自定义暗房箭头（`-webkit-appearance:none; appearance:none; background-image:var(--select-arrow)`），禁止在区域选择器里用 `background:` 简写或 `display:block` 冲掉箭头/造成折行。
+   - **同排严丝合缝等高**：主面板 `.param-row`（`select` / `input` / `.check-box`）与 `.advanced-fields` 表单项统一锁定 `height: 30px` + `border-radius: 6px`；设置页 `.settings input/select` 与同行 `.custom-add-row .mini` 统一锁定 `height: 34px` + `border-radius: 7px`。
+   - **横向对齐统一**：`.param-row` 使用 `align-items:stretch` + 内部 `label` 纵向底对齐；所有单行横向容器（`.top` / `.field-head` / `.group-head` / `.channel-edit-head` / `.history-bar` / `.viewer-tools` / `.custom-add-row` / `.advanced-fields label`）统一 `align-items:center`；所有按钮/分段项统一 flex 水平垂直居中。
+   - **每次改 UI 必须强制执行** `npm run sync` 与 `npm run verify:ui`（交付前 `npm run verify:all`），未通过禁止交付。
 
 ### 硬性禁止
 
@@ -57,7 +63,7 @@
 
 - 新增整页视图只能是**覆盖层**：复用 `.settings` 的 `position:fixed` + 四边 `0` 定位，
   同一时间只允许一层，入口只有一个。
-- 没有媒体查询断点，不写 `@media (max-width:…)`；最小可用宽度 280px。
+- 没有媒体查询断点，不写 `@media (max-width:…)`；**默认以 280px 最小宽度作为设计与开发基准**（先在 280px 下保证单行不折行、不截断、无横向滚动，再向上兼容宽屏）。
 - 每次改完规范，在 9.3 版本记录加一行。联动明细见规范 9.1 表。
 
 ---
@@ -70,8 +76,9 @@
 改完必须同步并验证：
 
 ```bash
-# 推荐使用根目录一键同步与验证脚本（跨平台自动同步 5 个唯一源并比对）
+# 推荐使用根目录一键同步与验证脚本（跨平台自动同步唯一源并强制校验 UI 基准）
 npm run sync
+npm run verify:ui
 npm run verify
 
 # 或手动复制
@@ -109,7 +116,7 @@ DOM 结构改动后，`preview/live.html` 需同步同一套 id。
 ## 四、交付前自检
 
 - [ ] 已按 `docs/ui-style-guide.md` 第 10 节逐条过一遍
-- [ ] 副本已同步，`npm run sync` 与 `npm run verify:all` 全部通过
+- [ ] 副本已同步，`npm run sync`、`npm run verify:ui` 与 `npm run verify:all` 全部通过（强制校验 UI 基准）
 - [ ] 280px 窄宽度下无横向滚动
 - [ ] 键盘 Tab 能走通，焦点态可见；鼠标点过不残留焦点框
 - [ ] 焦点线用 `box-shadow:inset 0 0 0 1px var(--focus-line)`，不用 `outline` 画线（`ui-guard` 会查）
@@ -122,6 +129,6 @@ DOM 结构改动后，`preview/live.html` 需同步同一套 id。
 
 `docs/engineering-log.md` 是本仓库的**持久化工程总账**，记录所有已验证的能力边界、踩过的坑、修复方案与变更历史：
 
-1. **动手前必读**：在修改渠道/协议/安装脚本/面板交互前，必须先查阅 `docs/engineering-log.md` 第 1 节（能力边界）和第 3 节（踩坑清单），严禁重踩已解决的问题。
+1. **动手前必读**：在修改渠道/协议/安装脚本/面板交互/排查 Bug 前，必须先查阅 `docs/engineering-log.md` 第 1 节（能力边界）和第 3 节（踩坑清单，含「同类排查」线索），严禁重踩已解决的问题。
 2. **修坑必加测**：每修复一个真实 Bug 或性能回归，必须补写至少 1 条对应的自动化回归测试（如凭据缓存调用次数、协议联动状态、窄屏字数守卫、安装脚本检查），防止后续改动再次改坏。
-3. **改完必记账**：每次完成功能变更、Bug 修复或真机实测结论后，必须在 `docs/engineering-log.md` 追加记录（写清：改了什么、哪些能实现/不能实现、踩了什么坑、怎么修的、由哪条测试守护），确保换任何环境或 AI 助手都能无缝接手。
+3. **改完必记账（自动守卫校验）**：每次完成功能变更、Bug 修复或真机实测结论后，必须在 `docs/engineering-log.md` 追加记录（新坑同步写入第 3 节，包含 **现象 / 根因 / 修复 / 同类排查 / 守护测试**），并在交付前通过 `npm run verify:log`（已串联进 `verify` / `verify:all`，自动拦下 `坑 #N` 漏补、缺字段及改核心代码未更新日志的情况）。

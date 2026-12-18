@@ -8,7 +8,6 @@
         event.type = 'org.studio.aiimg.quick';
         event.scope = 'APPLICATION';
         event.dispatch();
-        alert('已发送选区识别请求。请在“AI 图像工坊”面板确认模式和描述，再点击“生成预览”；若面板未打开，请先在窗口菜单打开。');
     } catch (_) {
         alert('无法通知“AI 图像工坊”面板。请先打开面板，再手动选择“选区编辑”或“扩图”。');
     }

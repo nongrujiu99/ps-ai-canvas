@@ -6,8 +6,17 @@
   'use strict';
 
   function scriptCall(name, args) {
-    if (!/^(inspect|capture|apply|applyLayers|openSeparate)$/.test(name)) throw new Error('Invalid bridge method');
+    if (!/^(inspect|capture|captureLayerRef|apply|applyLayers|openSeparate)$/.test(name)) throw new Error('Invalid bridge method');
     return 'Studio.' + name + '(' + args.map(function (arg) { return JSON.stringify(arg); }).join(',') + ')';
+  }
+  function hashText(str) {
+    var h = 2166136261;
+    var step = Math.max(1, Math.floor(str.length / 4096));
+    for (var i = 0; i < str.length; i += step) {
+      h ^= str.charCodeAt(i);
+      h = (h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) >>> 0;
+    }
+    return h.toString(16);
   }
 
   function createHost(options) {
@@ -158,6 +167,24 @@
             var mask = operation === 'upscale' ? null : maskFromContext(value.context);
             captured = true;
             return { image: image, mask: mask, maskPath: null, context: value.context };
+          } finally {
+            fs.deleteFile(value.imagePath);
+          }
+        });
+      },
+      captureLayerRef: function () {
+        return invoke('captureLayerRef', [], 60000).then(function (value) {
+          try {
+            var image = readPng(value.imagePath);
+            return {
+              image: image,
+              docId: value.docId,
+              layerId: value.layerId,
+              layerName: value.layerName || '当前图层',
+              width: value.width,
+              height: value.height,
+              contentHash: hashText(image.dataUrl || '')
+            };
           } finally {
             fs.deleteFile(value.imagePath);
           }

@@ -20,8 +20,13 @@ test('用户的画面描述排在最前面，但要框成「延续成什么样�
 });
 
 test('不写画面描述时也要带齐「画内容」的约束', () => {
+  const { DEFAULT_EXPAND_PROMPT } = require('../src/contract');
   const prompt = buildExpandPrompt('', { bounds, canvas });
   assert.match(prompt, /扩图任务/);
+  // 契约层留空兜底的 DEFAULT_EXPAND_PROMPT 不应被当成用户描述重复包进「延伸区需要延续成：」
+  const fromDefault = buildExpandPrompt(DEFAULT_EXPAND_PROMPT, { bounds, canvas });
+  assert.equal(fromDefault, prompt, '默认扩图句不应重复包裹成用户描述');
+  assert.ok(!fromDefault.startsWith('延伸区需要延续成：'));
   // 第一优先级是「观感一致」：模型画得再丰富，只要比原图清楚就不像同一张照片。
   assert.match(prompt, /景深/, '必须先讲景深');
   assert.match(prompt, /清晰度必须一致/);

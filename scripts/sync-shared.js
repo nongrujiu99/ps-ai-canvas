@@ -49,6 +49,13 @@ const mappings = [
       path.join(root, 'hosts', 'uxp', 'src', 'blend-presets.js'),
     ],
   },
+  {
+    src: path.join(sharedDir, 'motion.js'),
+    dests: [
+      path.join(root, 'hosts', 'cep', 'js', 'motion.js'),
+      path.join(root, 'hosts', 'uxp', 'src', 'motion.js'),
+    ],
+  },
 ];
 
 const checkOnly = process.argv.includes('--check');

@@ -102,6 +102,13 @@ test('质量档跟着 editMasked / editWhole 走，放大与扩图不带这个�
   await controller.run({ mode: 'edit', prompt: '', quality: 'high' });
   assert.equal(calls[1][1].quality, 'high', '精细档要原样带给服务端');
 
+  // 模型不支持质量档时面板显式传 quality: null，控制器必须省略字段不发无效参数。
+  const noQ = fake();
+  const noQController = createController({ host: noQ.host, service: noQ.service, wait: async () => {} });
+  await noQController.run({ mode: 'edit', prompt: '', quality: null });
+  const noQJob = noQ.calls.find((call) => call[0] === 'start')[1];
+  assert.equal(noQJob.quality, undefined, 'quality=null 时不向服务端发送 quality 字段');
+
   // 放大走 task=UPSCALE，服务端忽略思考等级；带上去只会让「面板有旋钮」变成谎话。
   const up = fake();
   const upController = createController({ host: up.host, service: up.service, wait: async () => {} });
@@ -728,4 +735,89 @@ test('产品精修支持无选区自动整图精修，勾选保护选区时透�
   assert.equal(jobs[3].portraitStrength, 'studio');
   assert.equal(jobs[3].retouchStrength, undefined);
   assert.deepEqual(jobs[3].protectMask, maskObj);
+});
+
+test('presetTool 7 个新入口：必填校验、protectMask 透传与参数转发', async () => {
+  const jobs = [];
+  const maskObj = { kind: 'encoded', dataUrl: 'data:image/png;base64,CC==' };
+  const host = {
+    capture: async (op) => ({
+      image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' },
+      mask: op === 'editMasked' ? maskObj : null,
+      context: { documentId: 1 }
+    }),
+    dispose: () => {}
+  };
+  const service = {
+    inspect: async () => ({ selectionKind: 'inside' }),
+    start: async (job) => { jobs.push(job); return { jobId: `job-pt-${jobs.length}` }; },
+    get: async () => ({ status: 'succeeded', resultCount: 1 }),
+    result: async () => 'data:image/png;base64,AA=='
+  };
+  const c = createController({ host, service, wait: async () => {} });
+
+  // remove 默认自动走 editWhole/editMasked，允许留空 prompt
+  await c.run({ mode: 'edit', presetTool: 'remove', removeScope: 'text', prompt: '' });
+  assert.equal(jobs[0].presetTool, 'remove');
+  assert.equal(jobs[0].removeScope, 'text');
+  assert.equal(jobs[0].operation, 'editMasked');
+
+  // scene 必须填写 prompt
+  await assert.rejects(
+    c.run({ mode: 'edit', presetTool: 'scene', sceneBlend: 'natural', prompt: '   ' }),
+    { code: 'PROMPT_REQUIRED' }
+  );
+  await c.run({ mode: 'edit', presetTool: 'scene', sceneBlend: 'studio', protectSelection: true, prompt: '法式复古大理石桌面' });
+  assert.equal(jobs[1].presetTool, 'scene');
+  assert.equal(jobs[1].operation, 'editWhole');
+  assert.equal(jobs[1].sceneBlend, 'studio');
+  assert.deepEqual(jobs[1].protectMask, maskObj);
+
+  // grade 预设风格非 custom 时允许留空 prompt
+  await c.run({ mode: 'edit', presetTool: 'grade', gradeStyle: 'film', prompt: '' });
+  assert.equal(jobs[2].presetTool, 'grade');
+  assert.equal(jobs[2].gradeStyle, 'film');
+
+  // grade 选 custom 时必须填 prompt
+  await assert.rejects(
+    c.run({ mode: 'edit', presetTool: 'grade', gradeStyle: 'custom', prompt: '' }),
+    { code: 'PROMPT_REQUIRED' }
+  );
+
+  // translate 默认译为英文时允许留空 prompt
+  await c.run({ mode: 'edit', presetTool: 'translate', translateLang: 'en', translateLayout: 'preserve', prompt: '' });
+  assert.equal(jobs[3].presetTool, 'translate');
+  assert.equal(jobs[3].translateLang, 'en');
+  assert.equal(jobs[3].translateLayout, 'preserve');
+});
+
+test('统一输入条：captureSource 透传至 host.capture，referenceImage 与 referenceRole 透传至 job', async () => {
+  const captureCalls = [];
+  const jobs = [];
+  const refImg = { kind: 'encoded', dataUrl: 'data:image/png;base64,REF==' };
+  const host = {
+    capture: async (op, opts) => {
+      captureCalls.push({ op, opts });
+      return { image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, mask: null, context: { documentId: 1 } };
+    },
+    dispose: () => {}
+  };
+  const service = {
+    inspect: async () => ({}),
+    start: async (job) => { jobs.push(job); return { jobId: 'job-ref-1' }; },
+    get: async () => ({ status: 'succeeded', resultCount: 1 }),
+    result: async () => 'data:image/png;base64,AA=='
+  };
+  const c = createController({ host, service, wait: async () => {} });
+  await c.run({
+    mode: 'edit',
+    presetTool: 'scene',
+    captureSource: 'active',
+    referenceImage: refImg,
+    referenceRole: 'scene',
+    prompt: ''
+  });
+  assert.equal(captureCalls[0].opts.captureSource, 'active');
+  assert.deepEqual(jobs[0].referenceImage, refImg);
+  assert.equal(jobs[0].referenceRole, 'scene');
 });

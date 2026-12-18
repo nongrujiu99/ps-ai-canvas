@@ -12,6 +12,19 @@ test('masked edit uses one candidate and a natural-fill prompt when the user lea
   assert.equal(job.operation, 'editMasked');
 });
 
+test('溶图与选区产品/人像精修留空时保持空串，不被 DEFAULT_FILL_PROMPT 污染', () => {
+  const { buildBlendPrompt, BLEND_FIDELITY_PREFIX, BLEND_AUTO_SUFFIX } = require('../src/blend-prompt');
+  const blendJob = validateJob({ operation: 'editMasked', image, mask, prompt: '', softMask: true });
+  assert.equal(blendJob.prompt, '', '溶图留空不得塞入「延续周围背景」默认句');
+  assert.equal(buildBlendPrompt(blendJob.prompt), BLEND_FIDELITY_PREFIX + BLEND_AUTO_SUFFIX, '溶图留空应真正命中自动溶图后缀');
+
+  const retouchJob = validateJob({ operation: 'editMasked', image, mask, prompt: '', retouchStrength: 'texture' });
+  assert.equal(retouchJob.prompt, '', '选区产品精修留空不得塞入 DEFAULT_FILL_PROMPT');
+
+  const portraitJob = validateJob({ operation: 'editMasked', image, mask, prompt: '', portraitStrength: 'natural' });
+  assert.equal(portraitJob.prompt, '', '选区人像精修留空不得塞入 DEFAULT_FILL_PROMPT');
+});
+
 test('whole repaint needs a user description and accepts strength only there', () => {
   assert.throws(() => validateJob({ operation: 'editWhole', image, prompt: '' }), { code: 'PROMPT_REQUIRED' });
   assert.equal(validateJob({ operation: 'editWhole', image, prompt: '把天空改成黄昏', strength: 0.7 }).strength, 0.7);
@@ -148,4 +161,14 @@ test('upscale 的方式与强度：只属放大、强度只属重绘、非法值
   assert.throws(() => validateJob({ operation: 'upscale', image, upscaleMode: 'redraw', upscaleStrength: 'max' }), { code: 'INVALID_UPSCALE_STRENGTH' });
   // 别的操作带上这两个字段：收下不生效比报错更糟。
   assert.throws(() => validateJob({ operation: 'editWhole', image, prompt: 'x', upscaleMode: 'redraw' }), { code: 'UNSUPPORTED_OPTION' });
+});
+
+test('referenceImage 与 referenceRole 契约校验', () => {
+  const ok = validateJob({ operation: 'editWhole', image, prompt: '', presetTool: 'scene', referenceImage: image, referenceRole: 'scene' });
+  assert.deepEqual(ok.referenceImage, image);
+  assert.equal(ok.referenceRole, 'scene');
+  assert.equal(validateJob({ operation: 'editWhole', image, prompt: 'x', referenceImage: image }).referenceRole, 'general');
+  assert.throws(() => validateJob({ operation: 'expand', image, scales: { top: 1.2, right: 1, bottom: 1, left: 1 }, referenceImage: image }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'editWhole', image, prompt: 'x', referenceRole: 'style' }), { code: 'UNSUPPORTED_OPTION' });
+  assert.throws(() => validateJob({ operation: 'editWhole', image, prompt: 'x', referenceImage: image, referenceRole: 'bogus' }), { code: 'INVALID_REFERENCE_ROLE' });
 });

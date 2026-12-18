@@ -22,21 +22,38 @@ function layerBoundsOf(doc) {
 }
 
 function createHost({ app, imaging, core, action, constants }) {
-  function context(doc) {
+function context(doc) {
     if (!doc) throw problem('NO_DOCUMENT', '请先打开 Photoshop 文档。');
     if (doc.mode !== constants.DocumentMode.RGB || doc.bitsPerChannel !== constants.BitsPerChannelType.EIGHT)
       throw problem('UNSUPPORTED_DOCUMENT', '首版只支持 RGB 8 位文档。');
     const bounds = doc.selection.bounds;
-    return { documentId: doc.id, width: doc.width, height: doc.height, selectionBounds: bounds ? { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom } : null, layerBounds: layerBoundsOf(doc), colorProfile: 'sRGB IEC61966-2.1' };
+    const active = doc.activeLayers && doc.activeLayers[0];
+    return {
+      documentId: doc.id,
+      width: doc.width,
+      height: doc.height,
+      activeLayerId: active ? active.id : null,
+      activeLayerName: active ? (active.name || '当前图层') : '',
+      selectionBounds: bounds ? { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom } : null,
+      layerBounds: layerBoundsOf(doc),
+      colorProfile: 'sRGB IEC61966-2.1'
+    };
   }
   function inspect() { return Promise.resolve().then(() => context(app.activeDocument)); }
+  function hashBytes(bytes) {
+    let h = 2166136261;
+    const step = Math.max(1, Math.floor(bytes.length / 4096));
+    for (let i = 0; i < bytes.length; i += step) { h ^= bytes[i]; h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(16);
+  }
   async function capture(operation, options = {}) {
     const doc = app.activeDocument;
     const snapshot = context(doc);
     // 溶图（v1.17 起）与选区编辑走同一条链路，这里不再需要单独的 blend 分支。
     if (operation === 'editMasked' && !snapshot.selectionBounds) throw problem('NO_SELECTION', '请先框选需要编辑的区域。');
     const area = operation === 'editMasked' ? workArea(doc.width, doc.height, snapshot.selectionBounds) : { left: 0, top: 0, right: doc.width, bottom: doc.height };
-    const pixels = await readBounds(imaging, 'getPixels', doc, 4, area);
+    const layerExtra = options.captureSource === 'active' && snapshot.activeLayerId ? { layerID: snapshot.activeLayerId } : null;
+    const pixels = await readBounds(imaging, 'getPixels', doc, 4, area, layerExtra);
     let selected = null;
     if (snapshot.selectionBounds && (operation === 'editMasked' || operation === 'expand')) selected = await readFull(imaging, 'getSelection', doc, 1);
     const current = context(app.activeDocument);
@@ -62,6 +79,30 @@ function createHost({ app, imaging, core, action, constants }) {
       mask: selected ? { kind: 'gray8', width: area.right - area.left, height: area.bottom - area.top, dataBase64: toBase64(workSelection) } : null,
       // 溶图也走这条：结果按选区贴回，和选区编辑一像素不差。
       selectionRaw: selected,
+    };
+  }
+  async function captureLayerRef() {
+    const doc = app.activeDocument;
+    const snapshot = context(doc);
+    if (!snapshot.activeLayerId) throw problem('NO_LAYER', '当前没有选中的图层。');
+    const lb = snapshot.layerBounds || { left: 0, top: 0, right: doc.width, bottom: doc.height };
+    const area = {
+      left: Math.max(0, Math.min(doc.width - 1, lb.left)),
+      top: Math.max(0, Math.min(doc.height - 1, lb.top)),
+      right: Math.max(1, Math.min(doc.width, lb.right)),
+      bottom: Math.max(1, Math.min(doc.height, lb.bottom))
+    };
+    const w = Math.max(1, area.right - area.left);
+    const h = Math.max(1, area.bottom - area.top);
+    const pixels = await readBounds(imaging, 'getPixels', doc, 4, area, { layerID: snapshot.activeLayerId });
+    return {
+      image: { kind: 'rgba', width: w, height: h, dataBase64: toBase64(pixels) },
+      docId: snapshot.documentId,
+      layerId: snapshot.activeLayerId,
+      layerName: snapshot.activeLayerName || '当前图层',
+      width: w,
+      height: h,
+      contentHash: hashBytes(pixels)
     };
   }
   function guard(snapshot) {
@@ -182,7 +223,7 @@ function createHost({ app, imaging, core, action, constants }) {
       } catch (error) { doc.closeWithoutSaving(); throw error; }
     }, { commandName: '打开 AI 图像工坊 结果' });
   }
-  return { inspect, capture, apply, applyLayers, openSeparate };
+  return { inspect, capture, captureLayerRef, apply, applyLayers, openSeparate };
 }
 
 module.exports = { createHost };

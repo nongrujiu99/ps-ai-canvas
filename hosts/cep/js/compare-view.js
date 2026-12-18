@@ -38,6 +38,27 @@
     var win = options.window || (typeof window === 'undefined' ? null : window);
     var state = { open: false, compare: false, position: 50, index: 0, count: 1, before: null, after: null };
     var dragging = false;
+    var snapRaf = 0;
+    var lastDragX = 0;
+    var lastDragT = 0;
+    var dragVel = 0;
+
+    function animateTo(target) {
+      if (snapRaf && win && win.cancelAnimationFrame) win.cancelAnimationFrame(snapRaf);
+      snapRaf = 0;
+      if (!win || !win.requestAnimationFrame) { setPosition(target); return; }
+      var start = state.position;
+      var t0 = Date.now();
+      var dur = 200;
+      function step() {
+        var k = Math.min(1, (Date.now() - t0) / dur);
+        var ease = 1 - Math.pow(1 - k, 3);
+        setPosition(start + (target - start) * ease);
+        if (k < 1) snapRaf = win.requestAnimationFrame(step);
+        else snapRaf = 0;
+      }
+      snapRaf = win.requestAnimationFrame(step);
+    }
 
     function show(id, visible) {
       var node = $(id);
@@ -169,10 +190,17 @@
       if ($('compare-range')) $('compare-range').oninput = function () { setPosition(this.value); };
       // 竖线本身不接鼠标：让整个图片区都能拖，从任意位置按下都比必须抓住那 2px 好。
       var box = $('compare');
+      var handle = box && typeof box.querySelector === 'function' ? box.querySelector('.compare-handle') : null;
       if (box) {
         box.onmousedown = function (event) {
           if (!state.open || !state.compare) return;
+          if (snapRaf && win && win.cancelAnimationFrame) { win.cancelAnimationFrame(snapRaf); snapRaf = 0; }
           dragging = true;
+          dragVel = 0;
+          lastDragX = event.clientX || 0;
+          lastDragT = Date.now();
+          if (box.classList) box.classList.add('is-dragging');
+          if (handle && handle.classList) handle.classList.add('is-flex');
           setPosition(positionFromEvent(event));
           if (event.preventDefault) event.preventDefault();
         };
@@ -181,11 +209,42 @@
         box.ontouchend = function () { dragging = false; };
       }
       if (doc.addEventListener) {
-        doc.addEventListener('mousemove', function (event) { if (dragging) setPosition(positionFromEvent(event)); });
-        doc.addEventListener('mouseup', function () { dragging = false; });
+        doc.addEventListener('mousemove', function (event) {
+          if (!dragging) return;
+          var now = Date.now();
+          var dt = Math.max(8, now - lastDragT);
+          dragVel = ((event.clientX || 0) - lastDragX) / dt;
+          lastDragX = event.clientX || 0;
+          lastDragT = now;
+          setPosition(positionFromEvent(event));
+          if (handle) {
+            var skew = Math.max(-7, Math.min(7, -dragVel * 6));
+            handle.style.transform = 'skewX(' + skew.toFixed(2) + 'deg)';
+          }
+        });
+        doc.addEventListener('mouseup', function () {
+          if (!dragging) return;
+          dragging = false;
+          if (box && box.classList) box.classList.remove('is-dragging');
+          if (handle) {
+            if (handle.classList) handle.classList.remove('is-flex');
+            handle.style.transform = '';
+          }
+          if (Math.abs(dragVel) > 0.45) {
+            animateTo(dragVel > 0 ? 100 : 0);
+          }
+        });
         doc.addEventListener('keydown', function (event) {
           if (!state.open) return;
           if (event.key === 'Escape') { close(); return; }
+          if (event.key === 'Enter') {
+            var applyBtn = $('viewer-apply');
+            if (applyBtn && !applyBtn.disabled && !applyBtn.classList.contains('hidden')) {
+              if (event.preventDefault) event.preventDefault();
+              applyBtn.click();
+              return;
+            }
+          }
           if (!state.compare) return;
           // 空格键长按：瞬间切回原图（位置推到 0），松开复原，贴合修图师手艺习惯
           if (event.key === ' ' || event.code === 'Space') {
@@ -196,8 +255,10 @@
             if (event.preventDefault) event.preventDefault();
             return;
           }
-          if (event.key === 'ArrowLeft') { setPosition(state.position - 2); if (event.preventDefault) event.preventDefault(); }
-          if (event.key === 'ArrowRight') { setPosition(state.position + 2); if (event.preventDefault) event.preventDefault(); }
+          if (event.key === 'Home') { animateTo(0); if (event.preventDefault) event.preventDefault(); return; }
+          if (event.key === 'End') { animateTo(100); if (event.preventDefault) event.preventDefault(); return; }
+          if (event.key === 'ArrowLeft') { setPosition(state.position - (event.shiftKey ? 10 : 2)); if (event.preventDefault) event.preventDefault(); }
+          if (event.key === 'ArrowRight') { setPosition(state.position + (event.shiftKey ? 10 : 2)); if (event.preventDefault) event.preventDefault(); }
         });
         doc.addEventListener('keyup', function (event) {
           if (preSpacePos !== null && (event.key === ' ' || event.code === 'Space')) {

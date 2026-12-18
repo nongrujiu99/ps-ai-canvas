@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { PANEL_VERSION, createChannelView, renderRouteSwitcher, renderVersionInfo, providerSummary, upscaleNote, blendModelHint, shortModelName } = require('../js/channel-view');
+const { PANEL_VERSION, createChannelView, renderRouteSwitcher, renderVersionInfo, providerSummary, upscaleNote, supportsQuality, operationBlockReason, blendModelHint, shortModelName } = require('../js/channel-view');
 
 const IDS = [
   'channel-grid', 'channel-openai', 'channel-bfl', 'editing-head-title', 'delete-channel-btn',
@@ -324,4 +324,41 @@ test('blendModelHint suggests 香蕉 3 on non-thinking models in blend and retou
   assert.equal(blendModelHint(nb3View, 'blend'), '');
   assert.equal(blendModelHint(nb3View, 'edit', true), '');
   assert.equal(blendModelHint(nb3View, 'edit', 'portrait'), '');
+
+  const openaiNb3View = { activeModel: 'gemini-nano-banana-3', gemini: { model: 'gemini-nano-banana-3', caps: { thinking: false } } };
+  assert.match(blendModelHint(openaiNb3View, 'blend'), /香蕉 3/, 'OpenAI 通用下 NB3 同样不支持质量档');
+});
+
+test('supportsQuality only returns true when caps.thinking is true (or caps not loaded yet)', () => {
+  assert.equal(supportsQuality(null), true, '未连上服务时保持显示，未知 ≠ 不支持');
+  assert.equal(supportsQuality({ gemini: { model: 'gemini-nano-banana-3', caps: { thinking: true } } }), true);
+  assert.equal(supportsQuality({ gemini: { model: 'gemini-3.1-flash-image', caps: { thinking: false } } }), false);
+  assert.equal(supportsQuality({ gemini: { model: 'gpt-image-2.6-sunburst', caps: { thinking: false } } }), false);
+  assert.equal(supportsQuality({ gemini: { model: 'gemini-nano-banana-3', caps: { thinking: false } } }), false);
+});
+
+test('operationBlockReason blocks cutout/decompose without transparent cap and upscale on OpenAI-compat', () => {
+  const nb3Native = { gemini: { protocol: 'native', caps: { transparent: true, upscale: true } } };
+  const flashNative = { gemini: { protocol: 'native', caps: { transparent: false, upscale: false } } };
+  const gptOpenAi = { gemini: { protocol: 'openai', caps: { transparent: false, upscale: false } } };
+
+  assert.equal(operationBlockReason(null, 'decompose'), '', '未连上服务时不拦截');
+  assert.equal(operationBlockReason(nb3Native, 'cutout'), '');
+  assert.equal(operationBlockReason(nb3Native, 'decompose'), '');
+  assert.equal(operationBlockReason(nb3Native, 'upscale'), '');
+
+  assert.match(operationBlockReason(flashNative, 'cutout'), /香蕉 3/);
+  assert.match(operationBlockReason(flashNative, 'decompose'), /香蕉 3/);
+  assert.equal(operationBlockReason(flashNative, 'upscale'), '', '原生香蕉 2 仍支持重绘放大');
+
+  assert.match(operationBlockReason(gptOpenAi, 'cutout'), /香蕉 3/);
+  assert.match(operationBlockReason(gptOpenAi, 'decompose'), /香蕉 3/);
+  assert.match(operationBlockReason(gptOpenAi, 'upscale'), /原生 Gemini/);
+  assert.equal(operationBlockReason(gptOpenAi, 'edit'), '');
+  assert.match(operationBlockReason(gptOpenAi, 'edit', 'remove'), /香蕉/);
+  assert.match(operationBlockReason(gptOpenAi, 'edit', 'text'), /香蕉/);
+  assert.match(operationBlockReason(gptOpenAi, 'edit', 'translate'), /香蕉/);
+  assert.equal(operationBlockReason(flashNative, 'edit', 'remove'), '', '原生香蕉 2 支持消除');
+  assert.equal(operationBlockReason(nb3Native, 'edit', 'translate'), '', '原生香蕉 3 支持翻译');
+  assert.equal(operationBlockReason(gptOpenAi, 'edit', 'scene'), '', '换景保留 GPT 可用');
 });

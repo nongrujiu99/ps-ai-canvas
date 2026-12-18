@@ -1,6 +1,6 @@
 {
   "name": "ps-ai-canvas",
-  "version": "1.25.4",
+  "version": "1.26.0",
   "private": true,
   "description": "Photoshop AI 选区编辑、扩图与生成插件 (CEP & UXP)",
   "engines": {
@@ -12,8 +12,10 @@
     "test:service": "npm --prefix service test",
     "sync": "node scripts/sync-shared.js",
     "sync:check": "node scripts/sync-shared.js --check",
-    "verify": "node scripts/sync-shared.js --check && npm run test:hosts && powershell -File ./release/verify-packages.ps1",
-    "verify:all": "node scripts/sync-shared.js --check && npm test && powershell -File ./release/verify-packages.ps1",
+    "verify:ui": "node scripts/sync-shared.js --check && node --test hosts/cep/test/ui-guard.test.js hosts/cep/test/panel-parity.test.js",
+    "verify:log": "node scripts/verify-engineering-log.js",
+    "verify": "npm run verify:ui && npm run verify:log && npm run test:hosts && powershell -File ./release/verify-packages.ps1",
+    "verify:all": "npm run verify:ui && npm run verify:log && npm test && powershell -File ./release/verify-packages.ps1",
     "preview": "powershell -Command \"Start-Process msedge.exe \\\"$PWD/preview/live.html\\\"\"",
     "preview:ui": "powershell -Command \"Start-Process msedge.exe \\\"$PWD/preview/ui-template.html\\\"\"",
     "start:service": "npm --prefix service start",

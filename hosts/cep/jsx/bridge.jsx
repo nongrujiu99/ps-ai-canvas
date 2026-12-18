@@ -69,9 +69,10 @@ Studio.layerBounds = function (doc) {
 
 Studio.context = function (doc) {
     var layerId = null;
+    var layerName = '';
     // 记下捕获时的活动图层，应用结果时要把生成内容合回这一层，
     // 而不是留一个独立的新图层（用户切换图层不会产生历史记录，所以必须靠 id 定位）。
-    try { layerId = doc.activeLayer.id; } catch (_) { layerId = null; }
+    try { layerId = doc.activeLayer.id; layerName = doc.activeLayer.name || ''; } catch (_) { layerId = null; }
     return {
         documentId: doc.id,
         historyId: doc.activeHistoryState.id,
@@ -80,6 +81,7 @@ Studio.context = function (doc) {
         colorMode: String(doc.mode),
         depth: String(doc.bitsPerChannel),
         activeLayerId: layerId,
+        activeLayerName: layerName,
         layerBounds: Studio.layerBounds(doc),
         selectionBounds: Studio.selectionBounds(doc)
     };
@@ -374,6 +376,31 @@ Studio.applyExpand = function (target, source, snapshot, frame, layout) {
     return out;
 };
 
+Studio.isolateActiveLayer = function (doc) {
+    var target = doc.activeLayer;
+    if (!target) return;
+    var keep = {};
+    var cur = target;
+    while (cur && cur.typename !== 'Document') {
+        try { if (cur.id) keep[cur.id] = true; } catch (_) {}
+        cur = cur.parent;
+    }
+    var walk = function (layers) {
+        for (var i = 0; i < layers.length; i++) {
+            var layer = layers[i];
+            var isKeep = false;
+            try { isKeep = !!keep[layer.id]; } catch (_) {}
+            if (!isKeep) {
+                try { layer.visible = false; } catch (_) {}
+            } else {
+                try { layer.visible = true; } catch (_) {}
+                if (layer.typename === 'LayerSet' && layer !== target && layer.layers) walk(layer.layers);
+            }
+        }
+    };
+    walk(doc.layers);
+};
+
 Studio.capture = function (operation, options) {
     return Studio.safe(function () {
         if (!app.documents.length) Studio.fail('NO_DOCUMENT', '请先打开 Photoshop 文档。');
@@ -394,6 +421,9 @@ Studio.capture = function (operation, options) {
             // 现在只抓图；遮罩由 JS 侧用 context.selectionBounds 生成（与 UXP 一致）。
             duplicate = original.duplicate('AI IMAGE STUDIO capture', false);
             app.activeDocument = duplicate;
+            if (options && options.captureSource === 'active') {
+                Studio.isolateActiveLayer(duplicate);
+            }
             // 只有 editMasked（含溶图，v1.17 起两者同一条链路）裁成「选区 + 一圈上下文」
             // 那一块；editWhole / expand 要整画布。
             var area = operation === 'editMasked' ? Studio.workArea(context) : { left: 0, top: 0, right: context.width, bottom: context.height };
@@ -407,6 +437,50 @@ Studio.capture = function (operation, options) {
             context.operation = operation;
             context.scales = options && options.scales ? options.scales : null;
             return { context: context, imagePath: imageFile.fsName, maskPath: null, applyMaskPath: null };
+        } catch (error) {
+            if (imageFile.exists) imageFile.remove();
+            throw error;
+        } finally {
+            if (duplicate) duplicate.close(SaveOptions.DONOTSAVECHANGES);
+            app.activeDocument = original;
+        }
+    });
+};
+
+Studio.captureLayerRef = function () {
+    return Studio.safe(function () {
+        if (!app.documents.length) Studio.fail('NO_DOCUMENT', '请先打开 Photoshop 文档。');
+        var original = app.activeDocument;
+        Studio.requireRgb8(original);
+        var context = Studio.context(original);
+        if (!context.activeLayerId) Studio.fail('NO_LAYER', '当前没有选中的图层。');
+        var folder = Folder.temp;
+        var token = String(new Date().getTime()) + '-' + String(Math.floor(Math.random() * 1000000));
+        var imageFile = File(folder.fsName + '/studio-ref-' + token + '.png');
+        var duplicate = null;
+        try {
+            duplicate = original.duplicate('AI IMAGE STUDIO ref', false);
+            app.activeDocument = duplicate;
+            Studio.isolateActiveLayer(duplicate);
+            var lb = context.layerBounds;
+            var area = lb ? {
+                left: Math.max(0, Math.min(context.width - 1, Math.round(lb.left))),
+                top: Math.max(0, Math.min(context.height - 1, Math.round(lb.top))),
+                right: Math.max(1, Math.min(context.width, Math.round(lb.right))),
+                bottom: Math.max(1, Math.min(context.height, Math.round(lb.bottom)))
+            } : { left: 0, top: 0, right: context.width, bottom: context.height };
+            if (area.left || area.top || area.right !== context.width || area.bottom !== context.height) {
+                Studio.cropToArea(duplicate, area);
+            }
+            Studio.savePng(duplicate, imageFile);
+            return {
+                imagePath: imageFile.fsName,
+                docId: context.documentId,
+                layerId: context.activeLayerId,
+                layerName: context.activeLayerName || '当前图层',
+                width: Math.max(1, area.right - area.left),
+                height: Math.max(1, area.bottom - area.top)
+            };
         } catch (error) {
             if (imageFile.exists) imageFile.remove();
             throw error;

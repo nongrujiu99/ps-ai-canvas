@@ -607,6 +607,49 @@ test('describe().gemini.caps 按模型透出能力，面板不自己猜型号', 
   assert.equal(pro.thinking, false, '质量档对它无效，面板要靠这条决定发不发 thinkingLevel');
 });
 
+test('describe() 按协议收敛 caps：OpenAI 通用渠道下即使选 NB3 也不误报 thinking/upscale/transparent', async () => {
+  const store = createChannelStore({ dir: tempDir(), gemini: fakeStore(), bfl: fakeStore() });
+
+  await store.save({
+    channel: {
+      id: 'comfly-openai',
+      name: 'Comfly OpenAI',
+      baseUrl: 'https://ai.comfly.org/v1',
+      protocol: 'openai',
+      models: ['gemini-nano-banana-3', 'gpt-image-2.6-sunburst'],
+      apiKey: 'sk-test'
+    },
+    activeChannelId: 'comfly-openai',
+    activeModel: 'gemini-nano-banana-3'
+  });
+  const openaiView = await store.describe();
+  const openaiCh = openaiView.channels.find((c) => c.id === 'comfly-openai');
+  assert.equal(openaiView.gemini.caps.thinking, false, 'OpenAI 通用走 openai-compat.js，不支持 thinking 质量档');
+  assert.equal(openaiView.gemini.caps.upscale, false, 'OpenAI 通用不支持直通超分');
+  assert.equal(openaiView.gemini.caps.transparent, false, 'OpenAI 通用不支持透明底抠图/拆层');
+  assert.equal(openaiCh.modelCaps['gemini-nano-banana-3'].thinking, false);
+  assert.equal(openaiCh.modelCaps['gpt-image-2.6-sunburst'].thinking, false);
+
+  await store.save({
+    channel: {
+      id: 'comfly-native',
+      name: 'Comfly 原生',
+      baseUrl: 'https://ai.comfly.org',
+      protocol: 'native',
+      models: ['gemini-nano-banana-3', 'gemini-3.1-flash-image'],
+      apiKey: 'sk-test'
+    },
+    activeChannelId: 'comfly-native',
+    activeModel: 'gemini-nano-banana-3'
+  });
+  const nativeView = await store.describe();
+  const nativeCh = nativeView.channels.find((c) => c.id === 'comfly-native');
+  assert.equal(nativeView.gemini.caps.thinking, true, '原生 v1beta + NB3 支持质量档');
+  assert.equal(nativeView.gemini.caps.upscale, true);
+  assert.equal(nativeView.gemini.caps.transparent, true);
+  assert.equal(nativeCh.modelCaps['gemini-3.1-flash-image'].thinking, false, '原生 v1beta + 香蕉 2 不支持质量档');
+});
+
 // ── 防卡顿回归：切模型不反复读 Windows 凭据管理器 ──────────────────────────
 // Windows 上每次读凭据管理器都要拉起一次 powershell.exe（~500ms）。
 // 切模型、切渠道、打开设置页根本没改 Key，如果 describe() 每次都重读凭据，

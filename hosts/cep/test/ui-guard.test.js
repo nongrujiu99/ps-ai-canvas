@@ -172,11 +172,12 @@ test('常显参数行只放质量档与输出档位，且已下线的参数不�
       assert.equal(html.includes('id="' + id + '"'), false,
         host + ' 里还留着 #' + id + '：它只服务已下线的文生图，留着就是假旋钮');
     }
-    const details = html.match(/<details id="advanced"[^>]*>([\s\S]*?)<\/details>/);
-    assert.ok(details, host + ' 缺少 #advanced');
-    for (const id of ['quality', 'whole', 'upscale-tier']) {
-      assert.ok(!details[1].includes('id="' + id + '"'),
-        host + ' 把 #' + id + ' 塞回「更多选项」了——它是常显参数，不是高级项');
+    assert.equal(html.includes('id="advanced"'), false,
+      host + ' 主面板不应再保留空壳 #advanced 折叠区（低频偏好请归入 #settings 设置页）');
+    if (host === 'uxp') {
+      const settings = html.match(/<section id="settings"[^>]*>([\s\S]*?)<\/section>/);
+      assert.ok(settings && settings[1].includes('id="cost-confirm"'),
+        'UXP 的 #cost-confirm 必须位于设置页 #settings 内');
     }
     // 倍率十字是模式专属区：它由画布透明边推导，和「每次都看一眼的参数」不是一类东西。
     assert.ok(!row[1].includes('id="scale-grid"'), host + ' 把倍率十字挪进参数行了');
@@ -277,15 +278,144 @@ test('前后端与两端清单版本号五处完全一致', () => {
   assert.equal(PANEL_VERSION, rootPkg, 'channel-view.js 的 PANEL_VERSION 与根 package.json 版本不一致');
 });
 
-test('顶部功能入口为 4×2 独立图标按键（8 项一级直达），无二级 #edit-submode 条', () => {
-  const expectedTools = ['edit', 'retouch', 'portrait', 'blend', 'expand', 'upscale', 'cutout', 'decompose'];
+test('顶部功能入口为 4×2 独立图标按键（15 项一级直达 + 自动更多折叠），无二级 #edit-submode 条', () => {
+  const expectedTools = [
+    'edit', 'retouch', 'portrait', 'blend', 'expand', 'upscale', 'cutout', 'decompose',
+    'remove', 'scene', 'grade', 'relight', 'restore', 'text', 'translate'
+  ];
   assert.match(css, /\.modes\{[^}]*grid-template-columns:repeat\(4,1fr\)/, '.modes 应为 4 列独立按钮网格');
   for (const host of ['cep', 'uxp']) {
     const html = fs.readFileSync(path.join(root, host, 'index.html'), 'utf8');
     const nav = html.match(/<nav class="modes"[^>]*>([\s\S]*?)<\/nav>/);
     assert.ok(nav, host + ' 缺少 .modes 导航区');
     const ids = [...nav[1].matchAll(/data-tool-id="([^"]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(ids, expectedTools, host + ' 的 8 个独立功能入口顺序或 ID 不匹配');
+    assert.deepEqual(ids, expectedTools, host + ' 的 15 个独立功能入口顺序或 ID 不匹配');
     assert.equal(html.includes('id="edit-submode"'), false, host + ' 不应保留已合并升级的二级 #edit-submode');
+  }
+});
+
+test('全局选中态统一为 --accent-veil 底 + 1px var(--accent) 全周描边，禁止残留底部 2px 横线', () => {
+  assert.equal(/inset\s+0\s+-2px\s+0\s+0\s+var\(--accent\)/.test(css), false, 'panel.css 不应残留旧版底部 2px 琥珀横线选中态');
+  const bordered = [/\.mode\.active\{([^}]+)\}/, /\.mode-more\.has-active\{([^}]+)\}/, /\.channel-card-btn\.active\{([^}]+)\}/];
+  for (const re of bordered) {
+    const m = css.match(re);
+    assert.ok(m, '缺少选中态规则: ' + re);
+    assert.ok(m[1].includes('var(--accent-veil)'), re + ' 必须使用 var(--accent-veil) 底色');
+    assert.ok(m[1].includes('border-color:var(--accent)'), re + ' 必须使用 border-color:var(--accent)');
+  }
+  const borderless = [/\.track-item\.active\{([^}]+)\}/, /\.model-pick-btn\.bound\{([^}]+)\}/, /\.seg\.active\{([^}]+)\}/];
+  for (const re of borderless) {
+    const m = css.match(re);
+    assert.ok(m, '缺少无边框选中态规则: ' + re);
+    assert.ok(m[1].includes('var(--accent-veil)'), re + ' 必须使用 var(--accent-veil) 底色');
+    assert.ok(m[1].includes('inset 0 0 0 1px var(--accent)'), re + ' 必须使用 inset 0 0 0 1px var(--accent) 全周描边');
+  }
+});
+
+test('全局下拉框 <select> 统一自定义暗房箭头与 30px 基准高度，禁止原生折行或简写覆盖箭头', () => {
+  const selectRule = css.match(/(?:^|[\r\n}])select\{([^}]+)\}/);
+  assert.ok(selectRule, 'panel.css 缺少全局 select{} 基准规则');
+  const body = selectRule[1];
+  assert.ok(body.includes('-webkit-appearance:none'), '全局 select 必须禁用 -webkit-appearance');
+  assert.ok(body.includes('appearance:none'), '全局 select 必须禁用 appearance');
+  assert.ok(body.includes('background-image:var(--select-arrow)'), '全局 select 必须使用随主题联动的 var(--select-arrow) 箭头');
+  assert.ok(body.includes('height:30px'), '全局 select 必须锁定 30px 基准高度');
+  assert.ok(body.includes('border-radius:6px'), '全局 select 必须统一 6px 圆角');
+  assert.match(css, /select::picker-icon\{display:none\}/, '必须独立隐藏现代 Chromium 的 select::picker-icon，防止与自定义箭头重叠成双箭头');
+  assert.match(css, /select option\{[^}]*background:var\(--surface\)/, '必须定义 select option 深浅主题底色');
+
+  for (const [name, re] of [
+    ['.param-row select', /\.param-row select\{([^}]+)\}/],
+    ['.advanced-fields select', /\.advanced-fields select\{([^}]+)\}/],
+    ['.settings select', /\.settings select\{([^}]+)\}/]
+  ]) {
+    const m = css.match(re);
+    assert.ok(m, '缺少区域下拉规则: ' + name);
+    assert.equal(/(?<![-\w])background\s*:/.test(m[1]), false,
+      name + ' 禁止使用 background 简写（会冲掉全局自定义箭头 var(--select-arrow)），如需改底色请用 background-color');
+    assert.equal(/display\s*:\s*block/.test(m[1]), false,
+      name + ' 禁止对 select 写 display:block（易破坏原生盒模型导致折行或高度漂移）');
+  }
+});
+
+test('全局对齐与同排等高基准：参数行 30px 齐平、设置行 34px 齐平、横向容器统一垂直居中', () => {
+  const paramRow = css.match(/\.param-row\{([^}]+)\}/);
+  assert.ok(paramRow && paramRow[1].includes('align-items:stretch'), '.param-row 必须 align-items:stretch 保证同排控件底顶齐平');
+  const paramLabel = css.match(/\.param-row label\{([^}]+)\}/);
+  assert.ok(paramLabel && paramLabel[1].includes('flex-direction:column') && paramLabel[1].includes('justify-content:flex-end'),
+    '.param-row label 必须纵向底对齐，防止同排标签和控件错位');
+
+  const paramSelect = css.match(/\.param-row select\{([^}]+)\}/);
+  const paramInput = css.match(/\.param-row input\{([^}]+)\}/);
+  const checkBox = css.match(/\.param-row label\.param-check>\.check-box\{([^}]+)\}/);
+  for (const [name, m] of [['.param-row select', paramSelect], ['.param-row input', paramInput], ['.check-box', checkBox]]) {
+    assert.ok(m && m[1].includes('height:30px'), name + ' 必须锁定 height:30px，确保参数行内下拉框/输入框/复选盒严格等高');
+  }
+
+  const advSelect = css.match(/\.advanced-fields select\{([^}]+)\}/);
+  const advNumber = css.match(/\.advanced-fields input\[type=number\]\{([^}]+)\}/);
+  assert.ok(advSelect && advSelect[1].includes('height:30px'), '.advanced-fields select 必须锁定 height:30px');
+  assert.ok(advNumber && advNumber[1].includes('height:30px'), '.advanced-fields input[type=number] 必须锁定 height:30px');
+
+  const setInput = css.match(/\.settings input\{([^}]+)\}/);
+  const setSelect = css.match(/\.settings select\{([^}]+)\}/);
+  const addMini = css.match(/\.custom-add-row \.mini\{([^}]+)\}/);
+  for (const [name, m] of [['.settings input', setInput], ['.settings select', setSelect], ['.custom-add-row .mini', addMini]]) {
+    assert.ok(m && m[1].includes('height:34px'), name + ' 必须锁定 height:34px，确保设置页输入与同行按钮严格等高');
+  }
+
+  const headTitle = css.match(/\.settings-head h2\{([^}]+)\}/);
+  assert.ok(headTitle && headTitle[1].includes('white-space:nowrap') && headTitle[1].includes('text-overflow:ellipsis'),
+    '.settings-head h2 必须单行不折行（280px 窄屏溢出省略），避免把顶栏撑高错位');
+  const viewerMini = css.match(/\.viewer-tools \.mini\{([^}]+)\}/);
+  assert.ok(viewerMini && viewerMini[1].includes('height:26px') && viewerMini[1].includes('white-space:nowrap'),
+    '.viewer-tools .mini 必须锁定 height:26px 且不折行，与右侧 26×26 关闭图标按钮严格等高');
+
+  const centerRows = [
+    ['.top', /\.top\{([^}]+)\}/],
+    ['.field-head', /\.field-head\{([^}]+)\}/],
+    ['.group-head', /\.group-head\{([^}]+)\}/],
+    ['.channel-edit-head', /\.channel-edit-head\{([^}]+)\}/],
+    ['.history-bar', /\.history-bar\{([^}]+)\}/],
+    ['.viewer-tools', /\.viewer-tools\{([^}]+)\}/],
+    ['.custom-add-row', /\.custom-add-row\{([^}]+)\}/],
+    ['.advanced-fields label', /\.advanced-fields label\{([^}]+)\}/]
+  ];
+  for (const [name, re] of centerRows) {
+    const m = css.match(re);
+    assert.ok(m && m[1].includes('align-items:center'), name + ' 横向单行容器必须使用 align-items:center 垂直居中对齐');
+  }
+
+  for (const [name, re] of [
+    ['.mini', /(?:^|[\r\n}])\.mini\{([^}]+)\}/],
+    ['.seg', /(?:^|[\r\n}])\.seg\{([^}]+)\}/],
+    ['.track-item', /(?:^|[\r\n}])\.track-item\{([^}]+)\}/]
+  ]) {
+    const m = css.match(re);
+    assert.ok(m && m[1].includes('align-items:center') && m[1].includes('justify-content:center'),
+      name + ' 按钮必须使用 flex 水平垂直居中，避免靠 padding 估算偏移');
+  }
+});
+
+test('统一输入条、预览应用、历史回填与模板导出导入控件齐备', () => {
+  assert.match(css, /\.input-strip\{/, 'panel.css 缺少 .input-strip 样式');
+  assert.match(css, /\.viewer-actions\{/, 'panel.css 缺少 .viewer-actions 样式');
+  const menuRule = css.match(/\.ui-select-menu\{([^}]+)\}/);
+  assert.ok(menuRule && menuRule[1].includes('display:none'), '.ui-select-menu 关闭态必须为 display:none，避免绝对定位菜单撑高 scrollHeight 出现幽灵滚动条');
+  const requiredIds = [
+    'input-strip', 'src-merged', 'src-active',
+    'ref-empty-bar', 'ref-bar', 'ref-pick-layer', 'ref-pick-file', 'ref-swap-layer', 'ref-swap-file', 'ref-clear',
+    'viewer-apply', 'history-replay', 'tpl-export', 'tpl-import', 'tpl-io-status'
+  ];
+  for (const [name, html] of [
+    ['cep', fs.readFileSync(path.join(root, 'cep', 'index.html'), 'utf8')],
+    ['uxp', fs.readFileSync(path.join(root, 'uxp', 'index.html'), 'utf8')],
+    ['skeleton', fs.readFileSync(path.join(root, '..', 'docs', 'ui-template', 'skeleton.html'), 'utf8')]
+  ]) {
+    for (const id of requiredIds) {
+      assert.ok(html.includes('id="' + id + '"'), name + ' 缺少 #' + id);
+    }
+    const viewerSection = html.match(/<section id="viewer"[\s\S]*?<\/section>/);
+    assert.ok(viewerSection && viewerSection[0].includes('id="viewer-apply"'), name + ' 的 #viewer-apply 必须在 #viewer 覆盖层内');
   }
 });

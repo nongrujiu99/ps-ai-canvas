@@ -41,6 +41,9 @@
   --err:#e8735e;
 
   --preview-bg:#0e0e0f;
+  --specular-rim:rgba(255,255,255,.11);
+  --lens-rim:rgba(255,255,255,.22);
+  --select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1.5 1.75L6 6.25L10.5 1.75' stroke='%23a9a49b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
   font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
   background:var(--bg);
@@ -81,6 +84,9 @@
   --warn:#8a5c11;
   --err:#a8341f;
   --preview-bg:#e7e3db;
+  --specular-rim:rgba(255,255,255,.65);
+  --lens-rim:rgba(255,255,255,.85);
+  --select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1.5 1.75L6 6.25L10.5 1.75' stroke='%2355524b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 /* Photoshop 灰：底色直接取 PS 面板的 #424242，做「和宿主长在一起」的那一档。
@@ -102,18 +108,21 @@
   --text-dim:#b0b0b0;
   --text-mute:#8f8f8f;
 
-  /* 琥珀在 #424242 上的对比度约 5.6:1，够用，所以强调色不换——换了就不再是我们这个面板。
-     语义色提亮一档：同一组深绿/深黄/深红在浅一层的灰上会发闷。 */
-  --accent:#e9a33f;
-  --accent-hover:#f5b558;
+  /* 中性中灰 #424242/#525252 会吃掉低饱和暖色，PS 灰下将同色相琥珀提亮提纯一档，
+     保证选中框描边、微光底色与主按钮一眼清晰不发闷；语义色同步提亮。 */
+  --accent:#ffb84d;
+  --accent-hover:#ffc870;
   --accent-text:#1a1205;
-  --accent-veil:rgba(233,163,63,.18);
+  --accent-veil:rgba(255,184,77,.26);
   --focus-line:rgba(255,255,255,.45);
 
   --ok:#9acb74;
   --warn:#e8bb63;
   --err:#ef7f6a;
   --preview-bg:#2e2e2e;
+  --specular-rim:rgba(255,255,255,.14);
+  --lens-rim:rgba(255,255,255,.28);
+  --select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1.5 1.75L6 6.25L10.5 1.75' stroke='%23b0b0b0' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 *{box-sizing:border-box}
@@ -195,9 +204,9 @@ h1{font-size:14px;line-height:1.25;margin:0;font-weight:600;letter-spacing:.01em
 .route-switcher{margin:0 0 14px}
 .track{display:flex;flex-wrap:wrap;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:2px}
 .track+.track{margin-top:4px}
-.track-item{flex:1 1 30%;min-width:0;border:0;border-radius:7px;background:transparent;color:var(--text-dim);padding:5px 6px;min-height:26px;cursor:pointer;font:inherit;font-size:11.5px;line-height:1.25;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s,color .12s}
+.track-item{flex:1 1 30%;min-width:0;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:7px;background:transparent;color:var(--text-dim);padding:5px 6px;min-height:26px;cursor:pointer;font:inherit;font-size:11.5px;line-height:1.25;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s,color .12s}
 .track-item:hover{color:var(--text-bright)}
-.track-item.active{background:var(--surface-3);color:var(--text-bright);font-weight:600;box-shadow:inset 0 -2px 0 0 var(--accent)}
+.track-item.active{background:var(--accent-veil);color:var(--text-bright);font-weight:600;box-shadow:inset 0 0 0 1px var(--accent)}
 .track-item.warn-item{color:var(--warn)}
 .track-sub.track{padding:2px;border-radius:8px}
 .track-sub .track-item{font-size:11px;min-height:24px;padding:4px 6px}
@@ -214,7 +223,7 @@ h1{font-size:14px;line-height:1.25;margin:0;font-weight:600;letter-spacing:.01em
 .route-empty:hover{border-color:var(--accent);color:var(--accent)}
 
 /* ── 字段 ──────────────────────────────────────────────────── */
-.field-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:7px}
+.field-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:7px}
 .field-head label,.work>label{font-size:11px;font-weight:600;color:var(--text-dim);letter-spacing:.04em}
 .hint-chip{font-size:11px;font-weight:400;color:var(--text-mute);letter-spacing:0}
 
@@ -222,6 +231,14 @@ textarea,input,select{font:inherit;color:var(--text)}
 textarea{display:block;width:100%;resize:vertical;min-height:82px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);padding:10px 11px;line-height:1.55;outline:none;transition:border-color .12s,box-shadow .12s}
 textarea:focus,input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-veil);outline:0}
 textarea::placeholder,input::placeholder{color:var(--text-mute)}
+/* 全局统一下拉框基准：禁用跨平台不一致的原生箭头，改用随主题 token 联动的细线 SVG 尖角，
+   固定单行 30px 基准高度并与同行复选框/输入框像素级齐平（兼容 CEP 61 / 新版 Chromium / UXP）。 */
+select{-webkit-appearance:none;appearance:none;height:30px;line-height:1.25;padding:0 26px 0 9px;background-color:var(--surface);background-image:var(--select-arrow);background-repeat:no-repeat;background-position:right 9px center;background-size:10px 6px;border:1px solid var(--line-strong);border-radius:6px;color:var(--text);font-size:12px;font-variant-numeric:tabular-nums;cursor:pointer;outline:none;transition:border-color .12s,background-color .12s,box-shadow .12s}
+select:hover{border-color:var(--text-mute);background-color:var(--surface-2)}
+select:disabled{opacity:.45;cursor:not-allowed}
+select:disabled:hover{border-color:var(--line-strong);background-color:var(--surface)}
+select::picker-icon{display:none}
+select option{background:var(--surface);color:var(--text)}
 /* 数字框默认带上下箭头，在 48px 宽的倍率格里要吃掉 13px，把 1.272 挤成 1.27。
    这个面板里没有人用点箭头的方式调倍率，隐藏掉，宽度还给数字。 */
 input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
@@ -235,17 +252,20 @@ input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-
  * 加 .legacy-focus，用 :focus 兜底，键盘操作不至于完全失去定位。 */
 button:focus-visible,summary:focus-visible,label:focus-visible{outline:0;box-shadow:inset 0 0 0 1px var(--focus-line)}
 .legacy-focus button:focus,.legacy-focus summary:focus,.legacy-focus label:focus{outline:0;box-shadow:inset 0 0 0 1px var(--focus-line)}
-/* box-shadow 只有一条属性，焦点线会顶掉选中项的底部指示条，这里把两条叠回去。 */
-.track-item.active:focus-visible,.legacy-focus .track-item.active:focus,.channel-card-btn.active:focus-visible,.legacy-focus .channel-card-btn.active:focus,.model-pick-btn.bound:focus-visible,.legacy-focus .model-pick-btn.bound:focus{outline:0;box-shadow:inset 0 0 0 1px var(--focus-line),inset 0 -2px 0 0 var(--accent)}
+/* box-shadow 只有一条属性，无边框选中项的 1px 琥珀内描边会被焦点线顶掉，这里将外圈琥珀与内圈焦点线叠加保留。 */
+.track-item.active:focus-visible,.legacy-focus .track-item.active:focus,.model-pick-btn.bound:focus-visible,.legacy-focus .model-pick-btn.bound:focus,.seg.active:focus-visible,.legacy-focus .seg.active:focus{outline:0;box-shadow:inset 0 0 0 1px var(--accent),inset 0 0 0 2px var(--focus-line)}
 .legacy-focus.pointer button:focus,.legacy-focus.pointer summary:focus,.legacy-focus.pointer label:focus{outline:0;box-shadow:none}
-.legacy-focus.pointer .track-item.active:focus,.legacy-focus.pointer .channel-card-btn.active:focus,.legacy-focus.pointer .model-pick-btn.bound:focus{outline:0;box-shadow:inset 0 -2px 0 0 var(--accent)}
+.legacy-focus.pointer .track-item.active:focus,.legacy-focus.pointer .model-pick-btn.bound:focus,.legacy-focus.pointer .seg.active:focus{outline:0;box-shadow:inset 0 0 0 1px var(--accent)}
 
 /* ── 扩图倍率：画布框里的十字 ─────────────────────────────────
  * 四个数字原来排成一行，用「上 右 下 左」四个字标注，读起来要在大脑里翻译一次方向。
  * 现在把它们摆到画布的四条边上，中间写着「1 = 不扩」——方向即位置，不用翻译。
  * 纯 CSS 网格排布，DOM 还是那四个 label，逻辑和测试都不受影响。 */
-.directions{margin-top:14px}
-.note{color:var(--text-mute);font-size:11.5px;line-height:1.6;margin:0 0 12px}
+.directions{margin-top:12px}
+.note{position:relative;margin:10px 0 0;padding:7px 9px 7px 11px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--text-mute);font-size:11px;line-height:1.5;font-variant-numeric:tabular-nums}
+.note::before{content:'';position:absolute;left:0;top:6px;bottom:6px;width:2px;border-radius:1px;background:var(--line-strong)}
+.note b,.note strong{color:var(--text);font-weight:600}
+.directions .note{margin:0 0 10px}
 .note .scale-warn{display:block;color:var(--warn);font-size:11px;margin-top:4px}
 .scale-grid{display:grid;grid-template-columns:1fr 1fr 1fr;grid-template-rows:auto auto auto;grid-gap:6px;max-width:320px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);padding:9px 8px}
 /* 中间那块虚线就是「原图」。四个数字贴着它的四条边，方向即位置，不用在大脑里翻译一次。 */
@@ -283,7 +303,8 @@ details[open] summary{color:var(--text)}
 .advanced-fields label{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:400;color:var(--text-dim);letter-spacing:0;padding:7px 0;border-bottom:1px solid var(--line);margin:0}
 .advanced-fields label:last-child{border-bottom:0}
 .advanced-fields label span{flex:1;min-width:0}
-.advanced-fields select,.advanced-fields input[type=number]{flex:none;width:112px;padding:5px 7px;background:var(--surface);border:1px solid var(--line-strong);border-radius:5px;color:var(--text);font-size:12px;outline:none}
+.advanced-fields select{flex:none;width:112px;height:30px;padding:0 24px 0 8px}
+.advanced-fields input[type=number]{flex:none;width:112px;height:30px;padding:0 8px;background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);font-size:12px;font-variant-numeric:tabular-nums;outline:none}
 .advanced-fields input[type=range]{-webkit-appearance:none;appearance:none;flex:none;width:112px;height:3px;border-radius:2px;background:var(--line-strong);outline:none}
 .advanced-fields input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:var(--accent);border:0;cursor:pointer}
 .advanced-fields input[type=checkbox]{-webkit-appearance:none;appearance:none;flex:none;width:15px;height:15px;margin:0 8px 0 0;border:1px solid var(--text-mute);border-radius:4px;background:var(--surface);position:relative;cursor:pointer}
@@ -298,16 +319,17 @@ details[open] summary{color:var(--text)}
  *
  * 用 flex 不用 grid：某一项在当前模式下隐藏时，剩下的自动均分，不留空格子；
  * 一项都不可见时（扩图）整块由 main.js 收起。间距用子项右外边距 + 容器负边距，不用 gap（CEP 61 不支持）。 */
-.param-row{display:flex;align-items:flex-start;margin:14px -6px 0 0}
-.param-row label{flex:1 1 0;min-width:0;margin-right:6px}
-.param-row label.wide{flex-grow:1.6}
-.param-row label>span{display:block;margin-bottom:5px;font-size:11px;font-weight:600;color:var(--text-dim);letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.param-row select,.param-row input{display:block;width:100%;padding:6px 7px;background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);font-size:12px;font-variant-numeric:tabular-nums;outline:none}
-/* 参数行内的复选开关（整张重绘）：与同排 select 等高对齐，不另占折叠区 */
+.param-row{display:flex;align-items:stretch;margin:14px -6px 0 0}
+.param-row label{flex:1 1 0;min-width:0;margin-right:6px;display:flex;flex-direction:column;justify-content:flex-end}
+.param-row label.wide{flex-grow:1.35}
+.param-row label>span{display:block;margin-bottom:5px;font-size:11px;line-height:1.3;font-weight:600;color:var(--text-dim);letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.param-row select{width:100%;height:30px}
+.param-row input{display:block;width:100%;height:30px;padding:0 9px;background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);font-size:12px;font-variant-numeric:tabular-nums;outline:none}
+/* 参数行内的复选开关（整张重绘等）：与同排 select 严丝合缝同高 30px、同圆角 6px、同悬停手感 */
 .param-row label.param-check{cursor:pointer}
-.param-row label.param-check>.check-box{display:flex;align-items:center;margin:0;padding:6px 8px;background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);font-size:12px;font-weight:400;letter-spacing:0;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:border-color .12s}
-.param-row label.param-check:hover>.check-box{border-color:var(--text-mute)}
-.param-row label.param-check input[type=checkbox]{-webkit-appearance:none;appearance:none;flex:none;width:14px;height:14px;padding:0;margin:0 6px 0 0;border:1px solid var(--text-mute);border-radius:4px;background:var(--surface-2);position:relative;cursor:pointer}
+.param-row label.param-check>.check-box{display:flex;align-items:center;height:30px;margin:0;padding:0 8px;background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;color:var(--text);font-size:12px;font-weight:400;letter-spacing:0;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:border-color .12s,background-color .12s}
+.param-row label.param-check:hover>.check-box{border-color:var(--text-mute);background:var(--surface-2)}
+.param-row label.param-check input[type=checkbox]{-webkit-appearance:none;appearance:none;flex:none;width:14px;height:14px;padding:0;margin:0 5px 0 0;border:1px solid var(--text-mute);border-radius:4px;background:var(--surface-2);position:relative;cursor:pointer}
 .param-row label.param-check input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent)}
 .param-row label.param-check input[type=checkbox]:checked::after{content:'';position:absolute;left:4px;top:1px;width:4px;height:7px;border:solid var(--accent-text);border-width:0 2px 2px 0;transform:rotate(42deg)}
 .param-row label.param-check>.check-box>span{overflow:hidden;text-overflow:ellipsis}
@@ -374,14 +396,12 @@ details[open] summary{color:var(--text)}
 .apply-all button:hover{background:var(--accent);color:var(--accent-text)}
 
 /* 生成中的占位：让用户看到「图会出现在这里」，而不是盯着空白猜有没有反应。
-   扫描线只是气氛，prefers-reduced-motion 下全局会关掉动画，退化成静态框。 */
+   保持纯色暗房底，不叠渐变扫光，避免视觉噪点。 */
 .preview-placeholder{margin-top:16px;height:190px;border:1px solid var(--line);border-radius:9px;background:var(--preview-bg);position:relative;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center}
-.preview-placeholder::after{content:'';position:absolute;left:0;right:0;top:-40%;height:40%;background:linear-gradient(180deg,rgba(233,163,63,0),rgba(233,163,63,.18),rgba(233,163,63,0));animation:ph-sweep 2.4s linear infinite}
 .preview-placeholder>*{position:relative;z-index:1}
 .ph-ring{width:18px;height:18px;border:2px solid var(--line-strong);border-top-color:var(--accent);border-radius:50%;animation:ph-spin .9s linear infinite;margin-bottom:11px}
 .ph-label{font-size:11.5px;color:var(--text-dim);letter-spacing:.04em}
 .ph-note{font-size:11px;color:var(--text-mute);margin-top:4px}
-@keyframes ph-sweep{from{top:-40%}to{top:100%}}
 @keyframes ph-spin{to{transform:rotate(360deg)}}
 
 /* ── 结果预览（覆盖层）──────────────────────────────────────
@@ -394,8 +414,8 @@ details[open] summary{color:var(--text)}
  * --cmp-w / --cmp-x 是几何读数（同 img.src 的处境），不是外观；颜色与显示仍只由 CSS 决定。 */
 .viewer{position:static;background:var(--bg);padding:0;overflow:visible;display:flex;flex-direction:column}
 .viewer .settings-head{flex:none}
-.viewer-tools{display:flex;align-items:center}
-.viewer-tools .mini{margin-left:0;margin-right:8px}
+.viewer-tools{flex:none;display:flex;align-items:center}
+.viewer-tools .mini{height:26px;padding:0 9px;margin-left:0;margin-right:6px;white-space:nowrap}
 .viewer-photo{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:9px;background:var(--preview-bg)}
 
 .compare{--cmp-x:50%;--cmp-w:100%;position:relative;overflow:hidden;background:var(--preview-bg);border:1px solid var(--line);border-radius:9px;cursor:ew-resize;user-select:none}
@@ -420,6 +440,41 @@ details[open] summary{color:var(--text)}
 /* 说明必须留在滑杆外面：纯生成没有滑杆，那句「这次没有可对照的原图」就挂在这里。
    放进 .compare-bar 里的话，没有对比时它跟着一起被隐藏，用户只看到一张图、不知道为什么没有滑块。 */
 .viewer-note{margin-top:11px}
+.viewer-actions{margin-top:12px;display:flex;align-items:center}
+.viewer-actions .primary{width:100%;margin-top:0}
+.tpl-io-row{display:grid;grid-template-columns:1fr 1fr;grid-gap:8px;margin-top:4px}
+.tpl-io-row button{margin-top:0;height:34px;border-radius:7px;padding:0 10px;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
+
+/* ── 统一输入条（底图来源 + 可选参考图） ────────────────── */
+.input-strip{margin:0 0 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:hidden}
+.input-strip-top{display:flex;align-items:center;min-height:36px;padding:5px 6px 5px 8px}
+.src-group{display:flex;align-items:center;min-width:0;flex:1 1 auto}
+.src-label{position:relative;font-size:11px;font-weight:600;color:var(--text-mute);width:28px;margin-right:6px;white-space:nowrap;flex:none}
+.src-label.is-on{color:var(--text)}
+.src-label.is-on::after{content:'';position:absolute;top:1px;right:1px;width:4px;height:4px;border-radius:50%;background:var(--accent)}
+.src-seg{position:relative;flex:1 1 auto;display:flex;align-items:center;height:26px;background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:1px;min-width:0}
+.src-seg-btn{position:relative;z-index:1;flex:1 1 0;height:22px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:4px;background:transparent;color:var(--text-dim);font:inherit;font-size:11px;line-height:1.2;padding:0 6px;cursor:pointer;white-space:nowrap;transition:color .14s,transform .08s}
+.src-seg-btn:hover{color:var(--text-bright)}
+.src-seg-btn:active{transform:scale(.96)}
+.src-seg-btn.on{color:var(--text-bright);font-weight:600;background:var(--accent-veil);box-shadow:inset 0 0 0 1px var(--accent)}
+.src-seg-btn:focus-visible{outline:0;box-shadow:inset 0 0 0 1px var(--focus-line)}
+.input-strip-ref{display:flex;align-items:center;justify-content:space-between;min-height:36px;padding:5px 6px 5px 8px;border-top:1px solid var(--line);background:var(--surface)}
+.ref-empty-left{display:flex;align-items:center;min-width:0;flex:1 1 auto}
+.ref-empty-hint{font-size:11px;color:var(--text-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:6px;min-width:0;flex:1 1 auto}
+.ref-bar-left{display:flex;align-items:center;min-width:0;flex:1 1 auto}
+.ref-thumb{width:24px;height:24px;border-radius:5px;border:1px solid var(--accent);object-fit:cover;background:var(--preview-bg);flex:none;margin-right:7px}
+.ref-meta{min-width:0;flex:1 1 auto;display:flex;flex-direction:column;justify-content:center}
+.ref-name{display:block;font-size:11.5px;line-height:1.2;font-weight:600;color:var(--text-bright);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ref-sub{display:block;margin-top:1px;font-size:10px;line-height:1.15;color:var(--text-mute);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ref-bar-actions{display:flex;align-items:center;flex:none;margin-left:6px}
+.ref-bar-actions .mini{height:24px;margin-left:4px;padding:0 7px;border-radius:5px;font-size:11px;white-space:nowrap}
+.ref-bar-actions .mini:first-child{margin-left:0}
+.ref-icon-btn{width:24px;height:24px;margin-left:4px;padding:0;border:1px solid var(--line-strong);border-radius:5px;background:var(--surface-2);color:var(--text-dim);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:none;transition:border-color .12s,color .12s,background-color .12s,transform .08s}
+.ref-icon-btn:first-child{margin-left:0}
+.ref-icon-btn:hover{border-color:var(--accent);color:var(--accent);background:var(--surface-3)}
+.ref-icon-btn:active{transform:scale(.94)}
+.ref-icon-btn.is-remove:hover{border-color:var(--err);color:var(--err)}
+.ref-icon-btn svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;display:block}
 
 /* ── 设置页 ─────────────────────────────────────────────────
  * 只分两组：图像渠道（用户来这里的真实目的）、本地服务（平时不用管）。
@@ -428,7 +483,7 @@ details[open] summary{color:var(--text)}
  * 不用 inset:0 —— 那是 Chromium 87+ 的简写，老 CEP 会把整条规则丢掉，设置页会缩成内容宽。 */
 .settings{position:static;background:var(--bg);padding:0;overflow:visible}
 .settings-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
-.settings-head h2{margin:0;font-size:14px;font-weight:600;letter-spacing:.02em;color:var(--text-bright)}
+.settings-head h2{flex:1 1 auto;min-width:0;margin:0 8px 0 0;font-size:14px;font-weight:600;letter-spacing:.02em;color:var(--text-bright);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hidden{display:none!important}
 
 .group{border-top:1px solid var(--line);margin-top:16px;padding-top:14px}
@@ -440,8 +495,11 @@ details[open] summary{color:var(--text)}
 .lock{font-size:10px;font-weight:600;color:var(--err);background:rgba(232,115,94,.1);border:1px solid rgba(232,115,94,.38);border-radius:4px;padding:2px 6px}
 
 .settings label{display:block;margin:0 0 10px;font-size:11px;font-weight:600;color:var(--text-dim);letter-spacing:.03em}
-.settings input,.settings select{display:block;width:100%;padding:8px 10px;margin-top:5px;background:var(--surface);border:1px solid var(--line-strong);border-radius:7px;color:var(--text);font-size:12.5px;outline:none;transition:border-color .12s,box-shadow .12s}
+.settings input{display:block;width:100%;height:34px;padding:0 10px;margin-top:5px;background:var(--surface);border:1px solid var(--line-strong);border-radius:7px;color:var(--text);font-size:12.5px;outline:none;transition:border-color .12s,box-shadow .12s}
+.settings select{width:100%;height:34px;padding:0 28px 0 10px;margin-top:5px;border-radius:7px;font-size:12.5px}
 .settings input:disabled,.settings select:disabled{opacity:.5;cursor:not-allowed}
+.settings .advanced-fields label{display:flex;align-items:center;justify-content:flex-start;margin:0;padding:4px 0;font-size:12px;font-weight:400;letter-spacing:0}
+.settings .advanced-fields input[type=checkbox]{display:inline-block;width:15px;height:15px;padding:0;margin:0 8px 0 0;border-radius:4px}
 .channel-body{padding-bottom:2px}
 .channel-actions{display:grid;grid-template-columns:1fr 1fr;grid-gap:8px;margin-top:2px}
 .channel-actions button{margin-top:0;padding:9px 10px;font-size:12px}
@@ -454,7 +512,7 @@ details[open] summary{color:var(--text)}
 
 /* 本地服务：一行状态 + 一个文字按钮。它不是日常路径，只在服务没起来时才有用。
    启动按钮放在分组标题右侧（标题即作用域），不占一整行。 */
-.mini{flex:none;margin-left:10px;padding:4px 9px;border:1px solid var(--line-strong);border-radius:6px;background:transparent;color:var(--text-dim);font:inherit;font-size:11px;cursor:pointer}
+.mini{flex:none;display:inline-flex;align-items:center;justify-content:center;margin-left:10px;padding:4px 9px;border:1px solid var(--line-strong);border-radius:6px;background:transparent;color:var(--text-dim);font:inherit;font-size:11px;line-height:1.25;cursor:pointer}
 .mini:hover{border-color:var(--accent);color:var(--accent)}
 .mini.danger{border-color:rgba(232,115,94,.45);color:var(--err)}
 .mini.danger:hover{border-color:var(--err);background:rgba(232,115,94,.12);color:var(--err)}
@@ -465,10 +523,10 @@ details[open] summary{color:var(--text)}
 .channel-grid{display:flex;flex-wrap:wrap;justify-content:space-between;margin:0 0 6px}
 .channel-card-btn{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;flex:0 0 48.8%;width:48.8%;max-width:48.8%;min-width:0;margin:0 0 6px;overflow:hidden;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text-dim);font:inherit;text-align:left;cursor:pointer;transition:background .12s,border-color .12s,color .12s}
 .channel-card-btn:hover{background:var(--surface-2);border-color:var(--line-strong);color:var(--text-bright)}
-.channel-card-btn.active{background:var(--surface-3);border-color:var(--line-strong);color:var(--text-bright);box-shadow:inset 0 -2px 0 0 var(--accent)}
+.channel-card-btn.active{background:var(--accent-veil);border-color:var(--accent);color:var(--text-bright)}
 .channel-card-btn.add-btn{border-style:dashed;border-color:var(--line-strong);align-items:center;justify-content:center;color:var(--text-dim);min-height:42px;font-size:11.5px;font-weight:600}
 .channel-card-btn.add-btn:hover{border-color:var(--accent);color:var(--accent)}
-.channel-card-btn.add-btn.active{border-style:solid;border-color:var(--line-strong);color:var(--text-bright)}
+.channel-card-btn.add-btn.active{border-style:solid;border-color:var(--accent);background:var(--accent-veil);color:var(--text-bright)}
 .ch-btn-top{display:flex;align-items:center;justify-content:space-between;width:100%;min-width:0}
 .ch-btn-title{flex:1 1 auto;min-width:0;font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ch-btn-dot{flex:none;width:5px;height:5px;margin-left:6px;border-radius:50%;background:var(--ok)}
@@ -483,11 +541,11 @@ details[open] summary{color:var(--text)}
 .model-pick-track{display:flex;flex-wrap:wrap;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:2px;margin:0 0 8px}
 .model-pick-btn{flex:1 1 30%;min-width:0;margin:1px;border:0;border-radius:6px;background:transparent;color:var(--text-dim);padding:6px 6px;font:inherit;font-size:11.5px;cursor:pointer;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s,color .12s}
 .model-pick-btn:hover{color:var(--text-bright)}
-.model-pick-btn.bound{background:var(--surface-3);color:var(--text-bright);font-weight:600;box-shadow:inset 0 -2px 0 0 var(--accent)}
+.model-pick-btn.bound{background:var(--accent-veil);color:var(--text-bright);font-weight:600;box-shadow:inset 0 0 0 1px var(--accent)}
 
 .custom-add-row{display:flex;align-items:center;margin:0 0 12px}
 .custom-add-row input{flex:1 1 auto;min-width:0;margin-top:0}
-.custom-add-row .mini{margin-left:6px;padding:6px 10px;height:32px}
+.custom-add-row .mini{margin-left:6px;padding:0 10px;height:34px}
 
 /* ── 分段控件（设置页的渠道切换）───────────────────────────── */
 .segmented{display:grid;grid-template-columns:1fr 1fr;grid-gap:2px;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:3px;margin-bottom:12px}
@@ -499,10 +557,71 @@ details[open] summary{color:var(--text)}
 .segmented[data-count="3"] .seg{font-size:11.5px;padding:7px 2px}
 .segmented[data-count="4"]{grid-template-columns:repeat(4,1fr)}
 .segmented[data-count="4"] .seg{font-size:11.5px;padding:7px 2px}
-.seg{border:0;border-radius:7px;background:transparent;color:var(--text-dim);padding:7px 4px;min-height:30px;cursor:pointer;font:inherit;font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seg{display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:7px;background:transparent;color:var(--text-dim);padding:0 4px;height:30px;cursor:pointer;font:inherit;font-size:12px;line-height:1.25;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .seg:hover{color:var(--text-bright)}
-.seg.active{background:var(--surface-3);color:var(--text-bright);font-weight:600;box-shadow:inset 0 -2px 0 0 var(--accent)}
+.seg.active{background:var(--accent-veil);color:var(--text-bright);font-weight:600;box-shadow:inset 0 0 0 1px var(--accent)}
 .seg:disabled{opacity:.45;cursor:default}
+
+/* ── 柔和区块眉标 & 模式说明眉标（10px 静音灰阶，不抢主视线） ── */
+.sec-head{display:flex;align-items:center;justify-content:space-between;margin:0 0 5px;padding:0 1px}
+.sec-title{font-size:10px;font-weight:600;color:var(--text-mute);letter-spacing:.04em}
+.sec-sub{font-size:10px;color:var(--text-mute);opacity:.78;white-space:nowrap}
+.note-title{display:block;font-size:10px;font-weight:600;color:var(--text-mute);letter-spacing:.04em;margin-bottom:2px}
+
+/* ── 自定义暗房下拉菜单（仅桌面 CEP 启用，原生 <select> 保留为数据真值） ── */
+.ui-select{position:relative;width:100%}
+.ui-select-native{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.ui-select-trigger{width:100%;height:30px;padding:0 22px 0 8px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);color:var(--text);font:inherit;font-size:12px;font-variant-numeric:tabular-nums;line-height:1.25;text-align:left;cursor:pointer;display:flex;align-items:center;position:relative;outline:0;transition:border-color .14s,background-color .14s,box-shadow .14s,transform .08s}
+.ui-select-trigger:hover{border-color:var(--text-mute);background:var(--surface-2)}
+.ui-select-trigger:active{transform:scale(.99)}
+.ui-select-trigger:focus-visible,.legacy-focus:not(.pointer) .ui-select-trigger:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-veil)}
+.ui-select.is-open .ui-select-trigger{border-color:var(--accent);background:var(--surface-2);box-shadow:0 0 0 3px var(--accent-veil)}
+.ui-select-text{display:block;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ui-select-chevron{position:absolute;right:7px;top:50%;width:12px;height:12px;margin-top:-6px;color:var(--text-dim);fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;pointer-events:none;transition:transform .2s cubic-bezier(.34,1.4,.64,1),color .14s}
+.ui-select-trigger:hover .ui-select-chevron{color:var(--text-bright)}
+.ui-select.is-open .ui-select-chevron{transform:rotate(180deg);color:var(--accent)}
+
+.ui-select-menu{display:none;position:absolute;left:0;right:0;top:100%;margin-top:4px;z-index:40;background:var(--surface);border:1px solid var(--line-strong);border-radius:7px;padding:3px;max-height:216px;overflow-y:auto;box-shadow:inset 0 1px 0 var(--specular-rim);transform-origin:top center}
+.ui-select.flip-up .ui-select-menu{top:auto;bottom:100%;margin-top:0;margin-bottom:4px;transform-origin:bottom center}
+.ui-select.is-open .ui-select-menu{display:block;animation:ui-menu-in .16s cubic-bezier(.22,1,.36,1) both}
+.ui-select.is-open.flip-up .ui-select-menu{animation-name:ui-menu-up}
+@keyframes ui-menu-in{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
+@keyframes ui-menu-up{from{opacity:0;transform:translateY(4px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
+.ui-select-hover-pill{position:absolute;left:3px;right:3px;top:0;height:28px;border-radius:5px;background:var(--surface-2);pointer-events:none;z-index:0;opacity:0;transition:transform .14s cubic-bezier(.22,1,.36,1),opacity .1s ease}
+.ui-select-opt{position:relative;z-index:1;width:100%;height:28px;padding:0 8px;border:0;border-radius:5px;background:transparent;color:var(--text-dim);font:inherit;font-size:12px;font-variant-numeric:tabular-nums;text-align:left;cursor:pointer;display:flex;align-items:center;justify-content:space-between;outline:0;transition:color .1s,transform .08s}
+.ui-select-opt+.ui-select-opt{margin-top:2px}
+.ui-select-opt:hover,.ui-select-opt.is-hi{color:var(--text-bright)}
+.ui-select-opt:active{transform:scale(.985)}
+.ui-select-opt.is-selected{background:var(--accent-veil);color:var(--text-bright);font-weight:600;box-shadow:inset 0 0 0 1px var(--accent)}
+.ui-select-opt.is-action{margin-top:4px;padding-top:2px;border-top:1px solid var(--line);border-radius:0 0 5px 5px;color:var(--accent)}
+.ui-select-opt.is-action:hover{color:var(--text-bright)}
+.ui-select-opt:disabled{opacity:.45;cursor:not-allowed}
+.ui-select-opt-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1 1 auto;margin-right:6px}
+.ui-select-check{width:12px;height:12px;flex:none;color:var(--accent);fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;opacity:0;transform:scale(.65);transition:opacity .12s,transform .18s cubic-bezier(.34,1.4,.64,1)}
+.ui-select-opt.is-selected .ui-select-check{opacity:1;transform:scale(1)}
+
+/* ── 弹性滑动选框 & 光学高光唇边 & 点阵等待态 ── */
+.segmented,.track-row{position:relative}
+.seg-thumb{position:absolute;left:0;top:0;border-radius:7px;background:var(--accent-veil);border:1px solid var(--accent);box-shadow:inset 0 1px 0 var(--specular-rim);pointer-events:none;z-index:0;opacity:0;transition:transform .24s cubic-bezier(.34,1.28,.64,1),width .24s cubic-bezier(.34,1.28,.64,1),height .2s ease,opacity .12s}
+.seg-thumb.no-anim{transition:none!important}
+.segmented.has-thumb .seg,.track-row.has-thumb .track-item{position:relative;z-index:1}
+.segmented.has-thumb .seg.active,.track-row.has-thumb .track-item.active{background:transparent;box-shadow:none}
+.mode.active,.mode-more.has-active{box-shadow:inset 0 1px 0 var(--specular-rim)}
+.primary:not(:disabled):not(.is-stop){box-shadow:inset 0 1px 0 var(--specular-rim)}
+.primary.is-pulling{transition:background-color .12s,border-color .12s,color .12s!important}
+.dot-matrix-canvas{display:block;width:154px;height:86px;margin-bottom:10px}
+.compare-handle{transition:transform .16s cubic-bezier(.22,1,.36,1)}
+.compare-handle.is-flex{transition:none}
+.compare-handle::after{box-shadow:inset 0 1px 0 var(--specular-rim);transition:transform .16s cubic-bezier(.34,1.4,.64,1),box-shadow .14s ease}
+.compare.is-dragging .compare-handle::after{transform:scale(1.24);box-shadow:inset 0 1px 0 var(--lens-rim),0 0 0 4px var(--accent-veil)}
+.compare-range::-webkit-slider-thumb{box-shadow:inset 0 1px 0 var(--specular-rim);transition:transform .16s cubic-bezier(.34,1.4,.64,1),box-shadow .14s ease}
+.compare-range:active::-webkit-slider-thumb{transform:scaleX(1.38) scaleY(1.1);box-shadow:inset 0 1px 0 var(--lens-rim),0 0 0 3px var(--accent-veil)}
+.mode{transition:background-color .12s,border-color .14s,color .12s,opacity .12s,transform .1s cubic-bezier(.22,1,.36,1)}
+.mode svg{transition:transform .16s cubic-bezier(.22,1,.36,1),color .12s}
+.mode:hover svg{transform:translateY(-1px) scale(1.07)}
+.mode:active{transform:scale(.95)}
+.primary:active:not(:disabled){transform:scale(.985)}
+.secondary:active:not(:disabled),.mini:active:not(:disabled),.icon:active{transform:scale(.955)}
 
 /* 滚动条样式只在 CEP（Chromium）生效；UXP 的 CSS 引擎会忽略不认识的伪元素，不影响其余规则。 */
 ::-webkit-scrollbar{width:12px;height:12px}

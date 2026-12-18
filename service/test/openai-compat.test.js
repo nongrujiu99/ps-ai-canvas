@@ -1235,3 +1235,75 @@ test('upscale is refused on the relay channel instead of repainting the whole im
   );
   assert.equal(calls.length, 0, '拒绝必须发生在发请求之前');
 });
+
+test('cutout and decompose are refused on OpenAI-compat channel before any API request', async () => {
+  const calls = [];
+  const provider = createOpenAiCompatProvider({
+    fetchImpl: async (u) => { calls.push(String(u)); return new Response('{}', { status: 200 }); },
+    baseUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'gpt-image-2.6-sunburst'
+  });
+  await assert.rejects(
+    provider.submit({ operation: 'cutout', image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, prompt: '', n: 1 }),
+    { code: 'INVALID_OPERATION' }
+  );
+  await assert.rejects(
+    provider.submit({ operation: 'decompose', image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, layers: 4, prompt: '', n: 1 }),
+    { code: 'INVALID_OPERATION' }
+  );
+  for (const presetTool of ['remove', 'text', 'translate']) {
+    await assert.rejects(
+      provider.submit({ operation: 'editMasked', presetTool, image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' }, prompt: 'test', n: 1 }),
+      { code: 'INVALID_OPERATION' }
+    );
+  }
+  assert.equal(calls.length, 0, 'OpenAI 通用协议拒绝抠图/分层/消除/换字/翻译必须在发请求前完成，零扣费');
+});
+
+test('editMasked 发送的 mask 选区内为透明(alpha=0)、选区外为不透明(alpha=255)，且回图锁死选区外像素', async () => {
+  const base = await sharp({ create: { width: 128, height: 128, channels: 3, background: { r: 20, g: 40, b: 200 } } }).png().toBuffer();
+  // 中间 32x32 白色=编辑区，其余黑色=保留区
+  const maskRaw = Buffer.alloc(128 * 128, 0);
+  for (let y = 48; y < 80; y++) {
+    for (let x = 48; x < 80; x++) maskRaw[y * 128 + x] = 255;
+  }
+  const maskPng = await sharp(maskRaw, { raw: { width: 128, height: 128, channels: 1 } }).png().toBuffer();
+  // 模拟中转站忽略 mask、把整张图改成纯红色
+  const allRed = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: { r: 240, g: 10, b: 10 } } }).png().toBuffer();
+
+  let sentMask = null;
+  const provider = createOpenAiCompatProvider({
+    fetchImpl: async (url, init) => {
+      sentMask = Buffer.from(await init.body.get('mask').arrayBuffer());
+      return new Response(JSON.stringify({ data: [{ b64_json: allRed.toString('base64') }] }), {
+        status: 200, headers: { 'content-type': 'application/json' }
+      });
+    },
+    baseUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'gpt-image-2.5'
+  });
+
+  const submitted = await provider.submit({
+    operation: 'editMasked',
+    prompt: '换成白色陶瓷花瓶',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + base.toString('base64') },
+    mask: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + maskPng.toString('base64') },
+    n: 1
+  });
+
+  assert.ok(sentMask, '必须发送 mask 字段');
+  const m = await sharp(sentMask).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const cx = Math.floor(m.info.width / 2);
+  const cy = Math.floor(m.info.height / 2);
+  assert.equal(m.data[(cy * m.info.width + cx) * 4 + 3], 0, '选区中心必须为透明 alpha=0（允许编辑）');
+  assert.equal(m.data[3], 255, '选区外左上角必须为不透明 alpha=255（禁止编辑）');
+
+  const outBytes = provider.download(submitted.resultUrls[0]);
+  const out = await sharp(outBytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  // 选区外 (10,10) 应保持原图蓝色 (20,40,200)，不被全红回图污染
+  const outer = (10 * out.info.width + 10) * 4;
+  assert.equal(out.data[outer], 20);
+  assert.equal(out.data[outer + 2], 200);
+  // 选区中心 (64,64) 应为模型返回的红色 (240,10,10)
+  const inner = (64 * out.info.width + 64) * 4;
+  assert.equal(out.data[inner], 240);
+  assert.equal(out.data[inner + 2], 10);
+});

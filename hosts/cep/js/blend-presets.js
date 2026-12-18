@@ -36,23 +36,26 @@
 
   var STORAGE_KEY = 'studio-ai-image.presets.v1';
 
+  var CATEGORIES = ['blend', 'edit', 'retouch', 'portrait', 'scene'];
+
   var builtin = {
-    // 两类均不预置任何模板（2026-12-16 用户要求清空全部预制模板，只保留自定义模板）。
-    // 数组留着而不是把键去掉，因为 readAll / save / fillPresets 都按 kind 取列表。
+    // 均不预置任何模板，只保留用户自定义模板。
     blend: [],
-    edit: []
+    edit: [],
+    retouch: [],
+    portrait: [],
+    scene: []
   };
 
-  // 每一类的默认模板。溶图**没有默认**：内置已经清空（2026-11-19），留空就该是
-  // 空手写，不能凭空造一段文字塞给用户——那正是「预制内容」被取消掉的东西。
-  // 选区编辑也没有默认：留空交给服务端「自然补全」，本来就是它的正常行为。
-  var defaults = { blend: '', edit: '' };
+  var defaults = { blend: '', edit: '', retouch: '', portrait: '', scene: '' };
 
   function store() {
     try { return typeof localStorage === 'undefined' ? null : localStorage; } catch (e) { return null; }
   }
 
-  function emptyData() { return { version: 1, blend: [], edit: [] }; }
+  function emptyData() {
+    return { version: 1, blend: [], edit: [], retouch: [], portrait: [], scene: [] };
+  }
 
   // 外部数据一律当不可信：localStorage 里可能是旧结构、手改过的 JSON、甚至半个字符串。
   // 坏一条就丢一条，不能因为它整块模板消失。
@@ -77,7 +80,12 @@
     if (!raw) return emptyData();
     try {
       var data = JSON.parse(raw);
-      return { version: 1, blend: normalize(data && data.blend), edit: normalize(data && data.edit) };
+      var out = emptyData();
+      for (var i = 0; i < CATEGORIES.length; i++) {
+        var k = CATEGORIES[i];
+        out[k] = normalize(data && data[k]);
+      }
+      return out;
     } catch (e) {
       return emptyData();
     }
@@ -156,8 +164,55 @@
     return fallback ? fallback.prompt : '';
   }
 
+  function exportAll() {
+    return JSON.stringify({
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      templates: readAll()
+    }, null, 2);
+  }
+
+  function importJson(raw, options) {
+    var opts = options || {};
+    var merge = opts.merge !== false;
+    var parsed;
+    try {
+      parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch (e) {
+      return null;
+    }
+    if (!parsed || typeof parsed !== 'object') return null;
+    var src = parsed.templates && typeof parsed.templates === 'object' ? parsed.templates : parsed;
+    var base = merge ? readAll() : emptyData();
+    var imported = 0;
+    var total = 0;
+    for (var i = 0; i < CATEGORIES.length; i++) {
+      var k = CATEGORIES[i];
+      var incoming = normalize(src[k]);
+      var existing = base[k] || [];
+      var seen = {};
+      for (var e = 0; e < existing.length; e++) seen[existing[e].prompt] = true;
+      for (var j = 0; j < incoming.length; j++) {
+        var item = incoming[j];
+        if (seen[item.prompt]) continue;
+        seen[item.prompt] = true;
+        existing.push({
+          id: 'u' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36),
+          name: item.name || makeName(item.prompt),
+          prompt: item.prompt
+        });
+        imported++;
+      }
+      base[k] = existing;
+      total += existing.length;
+    }
+    if (!writeAll(base)) return null;
+    return { imported: imported, total: total };
+  }
+
   return {
     storageKey: STORAGE_KEY,
+    categories: CATEGORIES.slice(),
     builtinFor: builtinFor,
     customFor: customFor,
     allFor: allFor,
@@ -167,6 +222,8 @@
     save: save,
     remove: remove,
     promptFor: promptFor,
+    exportAll: exportAll,
+    importJson: importJson,
     defaultId: function (kind) { return defaults[kind] || ''; },
     // 内置数据本身也暴露一下：测试要按类校验措辞结构。
     builtin: builtin
