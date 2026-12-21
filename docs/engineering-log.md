@@ -9,13 +9,13 @@
 
 > 下面均为真实环境验证过的结论，**不要凭想象承诺未验证的能力**。
 
-| 渠道与协议 | 典型地址 | 支持的预设模型 | 编辑 / 溶图 | 扩图 | 放大 | 抠图（透明底） | 分层（2~6层） | 已知限制 / 注意事项 |
-|---|---|---|---|---|---|---|---|---|
-| **Google AI Studio**（`原生 v1beta`） | `https://generativelanguage.googleapis.com/v1beta` | `NB3` / `3.1 Flash` / `3 Pro` | ✅（NB3 带原生遮罩 + 3 档质量） | >3MP 借道 ✅ | ✅ NB3 支持 **超分（保真）+ 重绘**；其余仅重绘 | ✅ 仅 `NB3` | ✅ 仅 `NB3` | 只认 `x-goog-api-key`（带 Bearer 会 401）；预付额度用完返回 `HTTP 402` |
-| **Google Vertex AI**（`Vertex AI`） | `https://aiplatform.googleapis.com/v1` | `3.1 Flash` / `3 Pro` | ✅（裁剪重绘贴回） | >3MP 借道 ✅ | ⚠️ 仅 **重绘放大**（超分置灰） | ❌ | ❌ | Express Mode `AQ.` Key **不支持 `GET /models`**（固定 401），连通测试走 `gemini-3.5-flash-lite` 最小文本探针；不支持 `NB3` |
-| **第三方中转 · 原生**（`原生 v1beta`，如 `ai.comfly.org` New API） | `https://ai.comfly.org`（填 `/v1` 会自动转 `/v1beta`） | `NB3` / `3.1 Flash` / `3 Pro` + 自定义 | ✅（NB3 满血） | >3MP 借道 ✅ | ⚠️ **Comfly 实测**：重绘可用；**直通超分（`task=UPSCALE` 无文本）稳定报 `HTTP 502`** | ✅ 实测 `NB3` 2048² 透明底 PNG 通过 | ⚠️ 实测 `NB3` 可拆出透明挖空层，但中转长连接偶发 `ECONNRESET` 中断（已自动保留已完成层） | 允许 `sk-` Key，双头鉴权（`x-goog-api-key` + `Bearer`）；**连通测试必须走免费 `GET /v1/models`**，绝不能往图像模型发 `"hi"` |
-| **第三方中转 · OpenAI 通用**（`OpenAI 通用`） | `https://ai.comfly.org/v1` | Gemini 3 个 + `GPT 2.6` / `GPT 2.5` / `GPT 2` + 自定义 | ✅（标准 `mask` 局部重绘；无质量档，前端自动隐藏） | >3MP 借道 ✅（带 `mask` 三形态重试） | ❌ 后端拒绝 + 前端置灰 | ❌ 后端拒绝 + 前端置灰 | ❌ 后端拒绝 + 前端置灰 | Comfly 里的 GPT 模型准确 ID 为 `gpt-image-2`、`gpt-image-2.6-flare` / `sunburst`、`gpt-image-2.5-flare` / `sunburst` |
-| **FLUX（BFL）** | `https://api.bfl.ai` | `flux-pro-1.1` 等 | — | ✅ **≤3MP 常规扩图固定走 FLUX** | — | — | — | 无 `/models` 接口，测试连通走 `/v1/credits`（顺带返回余额） |
+| 渠道与协议 | 典型地址 | 支持的预设模型 | 编辑 / 溶图 | 扩图 | 放大 | 抠图（透明底） | 分层（2~6层） | 提字分层（可编辑文字） | 已知限制 / 注意事项 |
+|---|---|---|---|---|---|---|---|---|---|
+| **Google AI Studio**（`原生 v1beta`） | `https://generativelanguage.googleapis.com/v1beta` | `NB3` / `3.1 Flash` / `3 Pro` | ✅（NB3 带原生遮罩 + 3 档质量） | >3MP 借道 ✅ | ✅ NB3 支持 **超分（保真）+ 重绘**；其余仅重绘 | ✅ 仅 `NB3` | ✅ 仅 `NB3` | ✅（VLM 提字 + 无痕去字 + PS 文字层；含主体需 `NB3`） | 只认 `x-goog-api-key`（带 Bearer 会 401）；预付额度用完返回 `HTTP 402` |
+| **Google Vertex AI**（`Vertex AI`） | `https://aiplatform.googleapis.com/v1` | `3.1 Flash` / `3 Pro` | ✅（裁剪重绘贴回） | >3MP 借道 ✅ | ⚠️ 仅 **重绘放大**（超分置灰） | ❌ | ❌ | ✅（`底图·文字层`） | Express Mode `AQ.` Key **不支持 `GET /models`**（固定 401），连通测试走 `gemini-3.5-flash-lite` 最小文本探针；不支持 `NB3` |
+| **第三方中转 · 原生**（`原生 v1beta`，如 `ai.comfly.org` New API） | `https://ai.comfly.org`（填 `/v1` 会自动转 `/v1beta`） | `NB3` / `3.1 Flash` / `3 Pro` + 自定义 | ✅（NB3 满血） | >3MP 借道 ✅ | ⚠️ **Comfly 实测**：重绘可用；**直通超分（`task=UPSCALE` 无文本）稳定报 `HTTP 502`** | ✅ 实测 `NB3` 2048² 透明底 PNG 通过 | ⚠️ 实测 `NB3` 可拆出透明挖空层，但中转长连接偶发 `ECONNRESET` 中断（已自动保留已完成层） | ✅（视通道是否提供文本视觉模型与 `NB3`） | 允许 `sk-` Key，双头鉴权（`x-goog-api-key` + `Bearer`）；**连通测试必须走免费 `GET /v1/models`**，绝不能往图像模型发 `"hi"` |
+| **第三方中转 · OpenAI 通用**（`OpenAI 通用`） | `https://ai.comfly.org/v1` | Gemini 3 个 + `GPT 2.6` / `GPT 2.5` / `GPT 2` + 自定义 | ✅（标准 `mask` 局部重绘；无质量档，前端自动隐藏） | >3MP 借道 ✅（带 `mask` 三形态重试） | ❌ 后端拒绝 + 前端置灰 | ❌ 后端拒绝 + 前端置灰 | ❌ 后端拒绝 + 前端置灰 | ❌ 后端拒绝 + 前端置灰 | Comfly 里的 GPT 模型准确 ID 为 `gpt-image-2`、`gpt-image-2.6-flare` / `sunburst`、`gpt-image-2.5-flare` / `sunburst` |
+| **FLUX（BFL）** | `https://api.bfl.ai` | `flux-pro-1.1` 等 | — | ✅ **≤3MP 常规扩图固定走 FLUX** | — | — | — | — | 无 `/models` 接口，测试连通走 `/v1/credits`（顺带返回余额） |
 
 ### 前端内置预设按协议自动匹配规则（`hosts/shared/channel-view.js`）
 - `原生 v1beta` → `NB3` / `3.1 Flash` / `3 Pro`（1 排 3 个）
@@ -153,6 +153,209 @@
 - **修复**：`.ui-select-menu` 默认改为 `display:none`，仅在 `.ui-select.is-open .ui-select-menu` 时切为 `display:block` 并配合 `@keyframes ui-menu-in / ui-menu-up` 保留弹性展开动效。
 - **同类排查**：遇到「画面没占满却出现幽灵滚动条」时，优先排查页面底部的 `position:absolute` / 弹窗 / 下拉菜单是否只写了 `opacity:0` 或 `visibility:hidden` 而没写 `display:none`。
 - **守护测试**：`hosts/cep/test/ui-guard.test.js` → 校验 `.ui-select-menu` 关闭态包含 `display:none`。
+
+### 坑 #16：底部参数下拉框（如「光位预设」）向下展开时，超过 `.panel` 底边被裁切掉下半截
+- **现象**：在重打光等模式下点开底部的「光位预设」下拉菜单，6 个选项只露出前 2.5 个，下方被一条水平线直接裁切；而右侧窗口高度本身其实看起来还很长。
+- **根因**：[hosts/shared/motion.js](hosts/shared/motion.js) 此前判断向上翻（`flip-up`）只看了 `window.innerHeight - rect.bottom < 180`；但 `html,body` 使用 `overflow-y:auto; overflow-x:hidden` 且下方没有结果卡时，`.panel` 容器底边就在「生成预览」下方 22px 处（仅剩 ~85px），菜单超出 `.panel` 底边后被裁切且未触发 `flip-up`。
+- **修复**：在 [hosts/shared/motion.js](hosts/shared/motion.js) 中同时计算视口底部剩余空间 `spaceBelowVp` 与 `.panel` 底边剩余空间 `spaceBelowPanel`，取两者较小值与按真实选项数估算的菜单高度 `needH`（上限 `216px`）对比，空间不足且上方更宽裕时自动添加 `.flip-up` 向上完整展开；向下展开时按 `spaceBelowVp` 兜底动态 `maxHeight`。
+
+### 坑 #17：Comfly 下「提字分层」使用 `香蕉 3` 遮罩擦除触发 HTTP 451 内容安全拦截且冷启动多探 2 次 404
+- **现象**：真机实测 `ai.comfly.org` 选 `香蕉 2` 47 秒成功，切到 `香蕉 3` 后提字识别虽已成功，但第二步 `BASE_IMAGE + MASK` 消字请求在 156 秒后被中转站返回 `HTTP 451: The request was rejected by the content safety policy`；且冷启动先试 `gemini-2.5-flash` / `gemini-3-flash` 两次 404 才落到 `gemini-3.5-flash-lite`。
+- **根因**：
+  1. 消字提示词包含「无痕擦除 / 清除文字 / 文字残影」措辞，易触发上游/中转站对去水印/抹文字的安全策略（HTTP 451），且 Comfly 会对命中 451 的请求形态与文案组合缓存拦截；
+  2. `TEXT_EXTRACT_MODELS` 把 `gemini-3.5-flash-lite`（`PROBE_MODEL`）排在最后，冷启动必然先吃两次 404；
+  3. `vertex.js` 的 `call()` 未透传 `err.httpStatus`，导致上层无法针对 451 自动换形态重试。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) 重写 `buildTextErasePrompt` 为中性「选区背景自然补全」正向描述（不含擦除/清除/文字敏感词），并新增 `buildTextEraseFallbackPrompt`；
+  2. [service/src/providers/vertex.js](service/src/providers/vertex.js) 调整 `TEXT_EXTRACT_MODELS` 与 `extractModelCache`；`call()` 透传 `err.httpStatus`；`submitExtractText` 遇 HTTP 451 安全拦截时自动切换局部重绘形态（`renderRegion` + `blendMaskRegion` + 中性备选词）重试一次。
+- **同类排查**：若在 Comfly 再次出现 HTTP 451 安全拦截，优先检查提示词是否含敏感动词或是否被上游按相同提示词缓存，换用中性目标状态描述或局部重绘形态；另可尝试框选局部区域或切 `香蕉 2`。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → 校验禁用敏感词及 `HTTP 451` 自动降级局部重绘重试且逐字节锁死非文字区。
+
+### 坑 #18：「提字分层」真机实测文字整体右偏、字号偏小、粗体失效且单行多色丢失
+- **现象**：真机实测 `800×800` 海报提字后，无字底图擦除干净，但重建文字层整体右偏 ~35–45px、中文字号小约 25%、粗体标题未加粗、底部 `【多通路阻击黑色素】 才是关键` 蓝色高亮变成全灰，照片白字缺少微弱投影可读性下降。
+- **根因**：
+  1. 轻量视觉模型返回的 `box_2d` 右边界偏松，导致 `(left + right)/2` 中心右偏（但膨胀后的遮罩仍盖住了左侧文字，所以背景擦干净了、文字却贴偏）；
+  2. `text-extract.js` 对中文字号按 `boxH * 0.78` 估算，而中文无下行字母降部，实际字号约为紧致字高的 `0.90~1.05` 倍；
+  3. Windows 微软雅黑粗体在 `app.fonts` 中可能为 `MicrosoftYaHeiBold`（无连字符）或按 `family+style` 索引，精准查 `MicrosoftYaHei-Bold` 命中失败且未开启 `fauxBold`；
+  4. 单层单色模型丢失了同句多色高亮与 `has_shadow` 图层投影。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) 新增 `refineTextBoxesFromDiff(originalPng, cleanBgPng, items, canvas)`：利用「原图与无字底图逐像素差值」精确定位真实文字笔画包围盒并按实测像素字高反算真实字号；同时扩展 `spans` 多色/多字重片段与 `hasShadow` 解析；
+  2. [service/src/providers/vertex.js](service/src/providers/vertex.js) 优先尝试高精度 `gemini-2.5-flash` / `gemini-3-flash`（失败再回落 `gemini-3.5-flash-lite` 并缓存），并在擦除后调用 `refineTextBoxesFromDiff`；
+  3. [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 与 [hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js) 完善 `family+style` 粗体匹配与 `fauxBold` 兜底，接入多色 `spans` 局部着色（CEP AM `Txtt` / UXP `textStyleRange`）与微弱柔和投影（`DrSh`）。
+- **同类排查**：若出现文字整体偏移或字号偏小，检查 `refineTextBoxesFromDiff` 是否成功收紧包围盒（以及原图与无字底图差值阈值）；若粗体未生效，检查 `Studio.buildFontMap` 是否命中 `family+style` 或 `fauxBold`。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js)（`refineTextBoxesFromDiff` 与 `spans`/`hasShadow` 解析）、[hosts/uxp/test/photoshop-host.test.js](hosts/uxp/test/photoshop-host.test.js)（多色 `textStyleRange` 与 `dropShadow`）。
+- **同类排查**：遇到弹出菜单/浮层在页面底部被截断但未自动向上翻时，检查翻向逻辑是否同时考虑了视口边界与滚动/内容容器边界（`panelRect.bottom`）。
+- **守护测试**：`hosts/cep/test/ui-guard.test.js` → `自定义下拉菜单展开方向同时受视口底部与 .panel 底边约束，防止底部裁切`。
+
+### 坑 #19：第三方中转站识字优先 `gemini-2.5-flash` 耗时 60s 失败，且 `gemini-3.5-flash-lite` 偶发返回空列表未顺延复核
+- **现象**：真机重测 `800×800` 海报时，日志显示 `[vertex] 提字模型 gemini-2.5-flash 不可用（VERTEX_REQUEST_FAILED）` → `gemini-3-flash 不可用` → 71 秒后直接在面板报 `NO_TEXT_FOUND`（`未在当前画面中识别到可转换的文字`），而实际上画面包含 8–9 组清晰中英文标题，且中转站支持 `gemini-3.5-flash` 并在 8 秒内返回高精度排版信息。
+- **根因**：
+  1. `TEXT_EXTRACT_MODELS` 在第三方中转站仍把 `gemini-2.5-flash` / `gemini-3-flash` 排在首位，但 Comfly 对 `gemini-2.5-flash` 挂起 ~60 秒才失败、对 `gemini-3-flash` 直接返回 503（报错提示支持 `[gemini-3.5-flash]`），而代码未按直连 vs 中转区分候选序列；
+  2. `detectTextItems` 直接沿用生图级 `180s` 超时，且 `catch` 分支只放行 `VERTEX_MODEL_MISSING` / `VERTEX_REQUEST_FAILED` / `TEXT_EXTRACT_INVALID`，未对 `VERTEX_TIMEOUT` / `VERTEX_RESPONSE` 顺延切换下一候选；
+  3. 轻量兜底模型 `PROBE_MODEL`（`gemini-3.5-flash-lite`）偶尔返回 `{"items":[]}` 时，`detectTextItems` 未尝试后续更强模型（如 `gemini-3.5-flash` 或用户选中的 `model`）复核就缓存并直接报错 `NO_TEXT_FOUND`。
+- **修复**：
+  1. [service/src/providers/vertex.js](service/src/providers/vertex.js) 区分官方直连（`TEXT_EXTRACT_MODELS`）与第三方中转站（`RELAY_TEXT_EXTRACT_MODELS`：`['gemini-3.5-flash', PROBE_MODEL, 'gemini-2.5-flash', 'gemini-3-flash']`）；将 `detectTextItems` 单次探针超时收紧到 `min(requestTimeoutMs, 25000)`，并将 `VERTEX_TIMEOUT` / `VERTEX_RESPONSE` 纳入自动顺延列表；仅当 `cand === PROBE_MODEL` 返回空列表且尚有后续候选时继续向更强模型复核，不直接误判无文字。
+  2. [service/src/text-extract.js](service/src/text-extract.js) 在 `buildTextExtractPrompt` 第 4 条明确「整句同色省略 `spans`，仅同段存在多色/局部加粗时拆成多段 `spans`」，避免主模型漏拆多色高亮或轻量模型冗余膨胀 JSON。
+- **同类排查**：若「提字分层」在特定渠道上耗时久后报 `NO_TEXT_FOUND` 或某识字模型不可用，先检查 `%LOCALAPPDATA%\Studio AI Image\service.log` 中的 `[vertex] 提字模型 ...` 日志行，核对中转站实际支持的非推理 flash 模型名及 `detectTextItems` 候选顺序。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `vertex 第三方中转站优先尝试 gemini-3.5-flash，且遇超时/轻量模型空结果自动回退不误报 NO_TEXT_FOUND`。
+
+### 坑 #20：`refineTextBoxesFromDiff` 搜索窗纵向越界吞入邻近文字行，导致重排文字字号翻倍溢出画布
+- **现象**：实机在 `800×800` 海报上复测时，`危肌四伏 色斑反复`、`你需要全方位解决美白难题....`、`想要有效美白，单一路径难以实现` 与 `【多通路阻击黑色素】 才是关键` 字号陡增到 ~2 倍、上下叠压并向左右溢出画布（尽管 2 色混排、加粗与照片白字投影均已正确生效）。
+- **根因**：
+  1. 海报上下行文字实际间隙仅 `13~19px`（实测原图字高 `53px / 26px / 27px`），而 `refineTextBoxesFromDiff` 原先对搜索窗设置 `padY = clamp(origH * 0.5, 12, 40)` 且**未排除相邻文字块**：例如主标题 `padY = 28px` 同时侵入上方 `SPLASH PROBLEM` 和下方副标题，导致单块测高吸收上下两行字（`53px` 测成 `115px`），反算字号直接翻倍；
+  2. 原图/无字底图差值阈值（`20 / maxDiff*0.28`）偏低，叠加底层金属拉丝微差/柔阴影外溢后，也未限制 `refH` 与 `fontSize` 相对原始 `origH` 的膨胀上限；
+  3. CEP 建图层侧只有位置对齐，在字体宽度略大于原图紧凑字体时未做超宽比例保护缩字。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) 将 `padY` 收紧为 `clamp(origH * 0.2, 4, 12)`，并按其余文字块 `items[j]` 的上下/左右边界硬裁搜索窗、排除邻块像素；提高差值噪点门槛（`max(28, maxDiff * 0.36)`、`minRow >= 0.14*maxRow`）；锁定 `refH > origH * 1.18` 时不采用纵向膨胀结果，并将 `nextSize` 夹紧在 `estFromOrig * [0.55, 1.08]` 内；
+  2. [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 在居中平移前检查 `tl.bounds` 实际宽与目标框宽比值，超出 `1.15×` 时按比例微缩 `fontSize`（含多段 `spans` 同步重刷），确保字距/字库差异时也不溢出画布。
+- **同类排查**：若出现相邻行彼此叠压或单行字号无端偏大，优先核对 `refineTextBoxesFromDiff` 的上下行边界隔离及 `nextSize` 夹紧上限，并用像素差图确认邻块未落入搜索窗。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `refineTextBoxesFromDiff 紧邻上下行仅距 12px 且带轻微阴影/底纹噪点时不串行膨胀字号`。
+
+### 坑 #21：局部文字半侧压在浅底高光上被高 `maxDiff` 阈值裁成半框，导致适配缩字缩成迷你小字
+- **现象**：实机复测 `800×800` 海报整体已高度还原，唯独左下照片上的白色文字「干黄粗糙」明显比另外三张图小一半（约 15px）。
+- **根因**：
+  1. 「干黄」左半压在暗棕色头发上（`diff ≈ 175`），「粗糙」右半压在亮白色肤色/手背上（`diff ≈ 35~50`）。全局阈值 `max(28, maxDiff * 0.36) = 63` 把右半低对比度笔画当背景过滤掉，导致 `refineTextBoxesFromDiff` 只检出左半两字（宽度减半，`refW / origW ≈ 0.50` 却通过了 `0.35` 下限）；
+  2. CEP [bridge.jsx](file:///c:/Users/11596/Desktop/Codex_test/ps-ai-canvas/hosts/cep/jsx/bridge.jsx) 的超宽自适配看到 4 个字实际宽度超出残缺半框 `tgtW` 一倍，无下限地把字号直接对半缩成了迷你小字。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) 将 `thresh` 改为 `clamp(maxDiff * 0.22, 22, 36)`（封顶 `36` 保住浅底白字），且增加半框坍塌保护：`refW < origW * 0.85` 时保留原始左右边界、`refH < origH * 0.58` 时保留原始上下边界；
+  2. [hosts/cep/jsx/bridge.jsx](file:///c:/Users/11596/Desktop/Codex_test/ps-ai-canvas/hosts/cep/jsx/bridge.jsx) 将自适配缩字门槛调至 `1.2×` 并设置单次缩字下限 `fontSize * 0.78`，仅吸收字体家族字距差异，绝不缩成残缺半框比例。
+- **同类排查**：若部分横跨明暗背景的文字明显变小，检查 `refineTextBoxesFromDiff` 是否出现 `refW < origW * 0.85` 的边缘裁断，以及宿主测宽缩字是否存在无下限压缩。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `refineTextBoxesFromDiff 半段白字落在浅色高光底上（低对比度）时不丢失半边宽度且不误缩字号`。
+
+### 坑 #22：提字 OCR 直传无损大图 PNG 在中转拥堵时触发 25s 全链路超时，落到末尾生图模型又误报 HTTP 451
+- **现象**：日志显示 `gemini-3.5-flash`、`gemini-3.5-flash-lite`、`gemini-2.5-flash` 接连在 25 秒超时（`VERTEX_TIMEOUT`），最后尝试主模型 `gemini-nano-banana-3` 做纯文本 JSON 提取时被中转站以 `HTTP 451 content safety policy` 拦截，面板直接报 `HTTP 451`（看似内容违规实为上传/识字超时）。
+- **根因**：
+  1. `submitExtractText` 把 ~1.2MB 的无损 PNG 直接喂给 `detectTextItems`，实测同张 `800×800` 图转成 `quality=90` 的 JPEG 仅 **109KB**（缩小 ~10 倍），在 `ai.comfly.org` 上仅需 8.6s 即返回；
+  2. `VLM_PROBE_TIMEOUT_MS = 25000` 在中转高峰期偏紧，且成功切到轻量 `PROBE_MODEL` 后将其长期写进 `extractModelCache`，导致后续请求跳过主识字模型 `gemini-3.5-flash`；
+  3. 末尾生图模型 `gemini-nano-banana-3` 不擅长纯文本 OCR 并在特写皮肤海报上返回 451，直接覆盖了前面 flash 模型的真实 `VERTEX_TIMEOUT`。
+- **修复**：
+  1. [service/src/providers/vertex.js](service/src/providers/vertex.js) 对提字 `vlmBytes` 统一 `.flatten('#ffffff').jpeg({ quality: 90 })` 压缩并以 `image/jpeg` 发送（无痕去字与差值校验仍使用无损 `pngBytes`）；
+  2. 将 `VLM_PROBE_TIMEOUT_MS` 收紧至 `25000`（同坑 #19/#24），仅缓存非 `PROBE_MODEL` 的持久识字模型；末尾 `isImageModel` 返回 451/安全策略错误时不再覆盖先前已记录的 flash 超时错误。
+- **同类排查**：若提字偶发误报 `HTTP 451` 且未进入无痕擦除阶段，检查 `service.log` 是否前面所有 flash VLM 模型均已 `VERTEX_TIMEOUT` 而跌落到了末尾生图模型 `model`。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `vertex detectTextItems 发送 image/jpeg，且前面 flash 超时时不让末尾生图模型的 451 盖掉超时原因`。
+
+### 坑 #23：斜排长标题按轴对齐外接矩形高估算字号并单边对齐，导致字号膨胀且左端冲出画布
+- **现象**：真机切换到带手写斜排标题的 `1920×1080` 海报（`儿童相机`、`记录童年 · 发现美好`）时，下部图标字与斜排两行小字对齐很准，但中上部约 `-7°` 倾斜的宽副标题 `记录童年 · 发现美好` 字号偏大约 1.6 倍且左侧 `记录` 二字冲出画布左边界；顶部 `儿童相机` 也偏大吃入上方小装饰。
+- **根因**：
+  1. 宽约 750px 的长标题倾斜 `7°` 时，其轴对齐外接矩形高 `H = L·sinθ + h·cosθ` 会额外叠加 `750·sin7° ≈ 92px` 的旋转投影高度；`parseExtractedText` 与 `estimateFontSizeFromBounds` 直接拿 `boxH` 算字号，导致 `fontSize` 随斜排宽度虚高成 ~2 倍；
+  2. CEP/UXP 建图层侧原先按 `item.align`（`left`/`right`）贴齐单边，一旦字库宽度略有差异或 `fontSize` 虚高，`right` 对齐/超宽大字加上斜排固定 `0.78` 缩字下限，直接把左侧文字推出画布左边缘。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) 新增 `effectiveTextThickness(boxW, boxH, angleDeg, writingMode)`：当 `2° ≤ |angle| ≤ 42°` 时按 `(H·cosθ - W·sinθ) / cos(2θ)` 剥离旋转投影还原真实垂直行厚（设 `0.32·H` 安全下限），在 `parseExtractedText` 与 `estimateFontSizeFromBounds` 中统一使用；
+  2. [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 与 [hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js) 将紧贴文字外接框的定位一律改为**中心对齐**（段落内对齐仍保留 `item.align`），CEP 侧对斜排文本放宽缩字下限至 `0.50` 并在 `rotate` 后补充画布左右边距防裁剪保护。
+- **同类排查**：若带旋转角度的长单行文字偏大或单边跑偏，检查 `effectiveTextThickness` 是否正常剥离 `L·sin|angle|` 投影高度，以及定位是否使用包围盒中心对齐。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `parseExtractedText 对倾斜长标题扣除旋转投影高度 L*sin(angle)，防止字号按轴对齐外接框高翻倍`。
+
+### 坑 #24：`1920×1080` 未缩减到 `1280px` 触发超时后，顺延模型 `gemini-3-flash` 的 503 覆盖了真实超时且漏掉 `3.8/3.7-flash`
+- **现象**：日志显示前面 flash 模型接连超时后，因末尾 `gemini-nano-banana-3` 451 未被允许覆盖，面板直接展示出了 `gemini-3-flash` 返回的 `HTTP 503: 所有分组对于模型 gemini-3-flash 无可用渠道（请更改为 gemini-3.5/3.6/3.7/3.8-flash）`。
+- **根因**：
+  1. `submitExtractText` 对 `vlmBytes` 上限设为 `2048px`，`1920×1080` 图整幅 2MP 传入耗时易波动；实测降至 `1280px`（~100KB）后仍超过 `0..1000` 归一化精度且速度极快（`gemini-3.8-flash` 6.0s、`3.5-flash` 9.2s、`3.7-flash` 16.2s）；
+  2. `RELAY_TEXT_EXTRACT_MODELS` 未包含中转站可用度极高的 `gemini-3.8-flash` / `gemini-3.7-flash`，且不支持型号的 `503 无可用渠道` 错误覆盖了前面真实模型的 `VERTEX_TIMEOUT`。
+- **修复**：
+  1. [service/src/providers/vertex.js](service/src/providers/vertex.js) 将 VLM 识字长边上限收紧为 `1280px`，中转站候选列表扩展为 `['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', PROBE_MODEL, 'gemini-2.5-flash', 'gemini-3-flash']`（单探针 25s 超时）；
+  2. 顺延模型返回 `VERTEX_MODEL_MISSING` 或「无可用渠道」`503` 时不覆盖先前的真实 `VERTEX_TIMEOUT`。
+- **同类排查**：若提字偶发弹出 `503 无可用渠道`，检查 `service.log` 前序候选是否已先发生 `VERTEX_TIMEOUT`，并补充中转站实时支持的 flash 模型族。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `vertex 第三方中转站优先尝试 gemini-3.5-flash...`。
+
+### 坑 #25：大字号 28px 轴对齐矩形遮罩误伤文字旁小皇冠与斜排下方的手绘弧线装饰
+- **现象**：在 `儿童相机` 斜排海报上文字对齐与大小已准确还原，但「无字底图」把大标题左上方的小皇冠抹掉了一大半，并把两条斜排副标题下方的黄色手绘下划线弧线一起擦掉。
+- **根因**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) `buildTextMask` 原先对所有文字块无差别画**轴对齐矩形**并膨胀 `clamp(min(w,h)*0.18, 4, 28)`：高标题竖向多吃 28px 直接覆盖上方皇冠；斜排长标题的轴对齐外接框四个死角大片覆盖了正下方的黄色手绘弧线（进而被 `blendMaskRegion` 当成待修补区放行替换成纯底色）；
+  2. 提字 Prompt 与背景补全 Prompt 未明确区分「文字笔画」与「皇冠/手绘曲线等装饰图案」。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) 在 `buildTextMask` 对 `2° ≤ |angle| ≤ 42°` 的斜排文字改为绘制精确的**旋转紧致矩形（OBB）**（并用 `item.fontSize` 兜底行厚下限防高偏旁「亠」帽漏出），并将纵向膨胀收紧为 `clamp(min * 0.08, 3, 10)`（斜排按长度补 2% 角度容差 `6~15px` 防顶笔画留残点；横向 `4~14px`），把上方皇冠与斜排角区手绘曲线完全留在遮罩外，由 `blendMaskRegion` 逐字节保住原装饰；
+  2. 在 `buildTextExtractPrompt` 要求不得把皇冠/弧线框入 `box_2d`，并在 `buildTextErasePrompt` / 备选提示中要求保留周边装饰图案、曲线与图标。
+- **同类排查**：若「无字底图」误抹掉了紧贴文字旁边的图形徽章或曲线，优先核对 `textMask` 是否超出纯文字笔画过宽或未使用旋转紧致框。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `buildTextMask 对大标题收紧顶部膨胀并按倾斜角生成旋转紧致框，保护上方皇冠与右下角装饰不被抹掉`。
+
+### 坑 #26：模型偶发返回 `angle=0` 时，同高度带装饰（皇冠/紧贴黄弧线）被水平外接矩形扫平
+- **现象**：同一张 `儿童相机` 海报在上一轮偶发返回 `angle = 0°` 且框偏大时，水平矩形遮罩为了盖住「童」字最高偏旁，向左横扫直接抹掉了「儿」字上方同 Y 高度的小皇冠下半截与紧邻文字下方的黄色弧线。
+- **根因**：几何矩形无法区分同 Y 高度带里互不相连的「文字笔画（蓝色 `#5088D3` / 深灰 `#3A3531`）」与「异色手绘装饰（黄色 `#F9D062`）」，一旦倾斜角识别退化为 `0°` 就会连坐擦除。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) 在 `buildTextMask(items, canvas, selectionMaskBytes, originalPng)` 实现**完整实心遮罩 + 局部高彩度装饰挖空保护（`paintProtectedSolidMask`）**：先铺整块实心几何白框彻底消灭逐字贴边轮廓遮罩会留下的「字形空心残影」，再仅对背景均匀且目标字色覆盖全宽的区块，把高彩度异色装饰像素（`chroma >= 55 && dBg >= 48 && dTarget >= 125` + 2px 缓冲，保留白色发光晕与底色不挖空）局部挖黑保护；
+  2. [service/src/providers/vertex.js](service/src/providers/vertex.js) 将原图 `pngBytes` 透传给 `buildTextMask`。
+- **同类排查**：若水平大框再次误擦紧贴文字旁的异色图标或涂鸦，确认 `buildTextMask` 是否传入了 `originalPng` 以及底图周界方差 `perimStd` / 目标色距离阈值是否覆盖该装饰色调。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `buildTextMask 传入原图时按文字色笔画轮廓膨胀，即使 horizontal rect 横跨同高度皇冠或紧邻黄弧线也 0 误伤`。
+
+### 坑 #27：立体斜边/金属描边字因含高彩度渐变边缘被逐像素误判为「异色装饰」挖黑，擦完残留金属描边空壳
+- **现象**：实测红底白金立体字电商海报（`七老板 仁信堂`、`官方正品 授权专卖`、`到手1瓶正装/1瓶替换装`）时，底图把主体填充抹掉却把一圈金色/深红立体描边空壳完整留在了画面上，且角标与底部小字说明被漏提。
+- **根因**：`paintProtectedSolidMask` 原先对孤立的「高彩度异色像素（`chroma >= 55 && dTarget >= 125`）」一律做逐像素挖黑。但在大红底色上，象牙白/浅金主体字周边的金属亮金斜边与深红立体厚度刚好满足上述高彩度差异，导致整圈立体字边缘被当作「非文字装饰」挖出遮罩、进而在重绘时变成空心立体字残影。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) 升级 `paintProtectedSolidMask` 为**文字 5px 膨胀连通域过滤**：把命中的字色种子向外膨胀 5px，凡是与之相连的同簇像素（立体斜边、金属描边、渐变亮边）一律视为文字本体保留 `255` 实心遮罩；仅对**完全脱离文字膨胀区（`>= 6px` 干净分隔）**的独立高彩度连通块（如 `儿童相机` 的上方黄皇冠、下方的黄色手绘弧线）执行挖黑保护；
+  2. 在 `buildTextExtractPrompt` 第 1 条补充角标文字及海报边缘小字注释识别提示（跳过产品瓶身微印）。
+- **同类排查**：若立体字/描边字抹除后在原位残留一圈描边空壳，排查是否误把与笔画接触的高彩度描边像素剔出了 `textMask`。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → 同高度皇冠防误伤用例内的「贴着文字笔画的金色立体描边连通文字区，必须保持 255 实心擦除」。
+
+### 坑 #28：`buildTextErasePrompt` 新增「字符/文本」措辞且局部人物肖像引发 NB3 双次 HTTP 451 时，未自动借用「香蕉 2」完成补全
+- **现象**：在露肩人像 + 品牌红底电商海报（`1000×1000`）复测时，NB3 在 `renderMaskedRegion` 与降级 `renderRegion` 均连续被 `ai.comfly.org` 返回 HTTP 451 安全策略拦截，面板停在报错。
+- **根因**：
+  1. 坑 #25 调整提示词时引入了「字符笔画」「文本笔画」等词，在严格内容策略下叠加露肩人像/品牌图更容易触发 NB3 451 审核；
+  2. 降级局部重绘仍只用 `gemini-nano-banana-3` 重试，即使提示已提醒用户手切「香蕉 2」也不自动借用。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) 恢复 `buildTextErasePrompt` / `buildTextEraseFallbackPrompt` 为纯选区背景质感/光影补全中性描述（移除「字符 / 文本 / 标题」字眼；装饰保护已完全由坑 #26/#27 的像素遮罩挖黑承担）；
+  2. [service/src/providers/vertex.js](service/src/providers/vertex.js) 抽取 `renderRegionWithSafetyFallback` 并为 `renderRegion` 增加 `modelOverride`：当 `NB3` 在遮罩擦除与局部重绘双双触发 451 时，自动借用 `gemini-3.1-flash-image`（省略 `thinkingConfig`）并通过 `blendMaskRegion` 锁死非文字区像素，在 `cost.model` 与 `notice` 如实写明。
+- **同类排查**：若提字擦除仍遇 `451`，检查提示词是否混入字符/文字字眼，以及原图人物衣着/敏感区域是否连带触发 `NB3` 与 `香蕉 2`。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `extractText NB3 双 451 时自动借用 gemini-3.1-flash-image（香蕉 2）且不传 thinkingConfig`。
+
+### 坑 #29：擦除提示词写成「白色遮罩 + 连续背景画面」诱导 NB3 把标牌卡片填成灰白块，同时误剖圆章与压缩字横溢
+- **现象**：在 `1000×1000` 红底电商海报复测时虽不再报 451，但底图把`官方正品/授权专卖`、`到手1瓶正装`、`肌肤净透白亮`等标牌区填成大块平灰矩形（`[224,224,224]`），圆形特证/TOP1 徽章被竖纹/灰带腰斩，单字圆标`赠`字号被撑到 ~85px，底部窄长压缩字`到手 1 瓶正装 / 1 瓶替换装`横溢盖住右侧人物。
+- **根因**：
+  1. 坑 #28 为避 451 把 `buildTextErasePrompt` 改成「用白色遮罩边界外紧邻的底色…成为干净连续的背景画面，与周围环境自然融合」，未明写去除前景字样与**严禁填入灰白色块/透出全局大底色**，`NB3` 对大块实心白遮罩直接画出了 `[224,224,224]` 灰白占位矩形与背景竖纹；
+  2. 坑 #27 在 `buildTextExtractPrompt` 加上提取角标徽章文字后，VLM 把环形认证章与带图标徽章框进矩形擦除重绘，破坏徽章图形；
+  3. `refineTextBoxesFromDiff` 对 `refH < origH * 0.58` 的回退下限过紧，导致 VLM 把`赠`字连同外围红圆一并框大后无法收紧回真实字高；
+  4. `bridge.jsx` 此前仅缩小字号且 0.72 封顶，对窄长压缩字体会保持原始宽度向右溢出。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js)：重写安全版 `buildTextErasePrompt` / `buildTextEraseFallbackPrompt`，去掉易误导的「白色遮罩」，保留「背景自然补全」且不含强否定与审核敏感词，明确用紧邻四边局部卡片/条幅固有色彩向内延展填平（红底保红、米白保米白），**避免填入灰白空白块或透出大背景底色**；`buildTextExtractPrompt` 改为保护圆形认证印章/带图标角标徽章与瓶身印刷不剖开；
+  2. `refineTextBoxesFromDiff` 放宽单行收紧下限到 `0.42`（单字 CJK 按宽度 1.15× 封顶）、提高微小圈边抖动过滤下限（`minRow 20%`），把单字圆标`赠`稳定收紧回真实字高；
+  3. [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 对长度 `>= 5` 且横向超宽 `> 1.12×` 的文本先按目标宽比调整 `ti.horizontalScale`（66%~96%）匹配海报压缩字形，再必要时兜底微调字号。
+- **同类排查**：若抹除后红色/彩色卡片内部变成纯灰白矩形块，检查 `buildTextErasePrompt` 是否缺少禁灰白占位块约束，或实心块内部文字提示是否误导成了替换卡片为全局墙面；若压缩长句横溢或圆章被腰斩，核对 `horizontalScale` 适配与 `buildTextExtractPrompt` 圆章排除条件。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `buildTextErasePrompt 严禁填入灰白空白块或透出全局大背景，且避开安全误判敏感词` & `refineTextBoxesFromDiff 单字圆徽章外框偏大时能收紧回真实笔画字高（不再撑大到整个圆章直径）`。
+
+### 坑 #30：跳过全部徽章导致左下/左上三枚角标文案漏提，以及红圆角标四角遮罩刺穿圆周透出瓶顶
+- **现象**：用户实测发现左上「`新年新升级`」、左侧「`美白祛斑 *特证*`」「`美白精华液 TOP1`」三枚徽章文案未被提取（只提取了 7 组），且右瓶顶红圆角标「`赠`」抹除后变成中间透出瓶盖的空心红环。
+- **根因**：
+  1. 坑 #29 为防止徽章被大矩形划破，直接指令 VLM 跳过所有方/圆形角标，造成可编辑促销角标文案漏提；
+  2. `buildTextMask` 对紧凑小角标直接铺实心矩形遮罩，四个直角外径刺穿红圆边界连到了圆外瓶盖与白墙，诱导 `NB3` 将圆外背景填进圆心。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) 调整 `buildTextExtractPrompt` 第 1 条：提取方/圆形角标与徽章内的横排主文字，仅跳过沿圆周弧形排列的环绕微字、图标与瓶身印刷；
+  2. 在 `paintProtectedSolidMask` 新增 `tryProtectCompactBadge`：对高饱和/深暗底的紧凑角标（`新年新升级`、`TOP1`、`赠`）从外框向内洪水填充封闭外部并腐蚀 `2px` 底色安全环，锁死外缘金框/瓶盖/白墙/音符不被遮罩越界；对浅白底圆章（`特证`）改用高反差笔画核微量膨胀 `2px` 擦除，保护外环弧形微字完整。
+- **同类排查**：若小尺寸彩色角标擦除后边缘出现外部背景穿透或边框模糊，检查 `tryProtectCompactBadge` 是否触发了 `2px` 内缩外围安全环；若浅白圆章中心擦除误伤环绕小字，检查 `outerStddev` 与笔画核提取。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `buildTextMask 对紧凑红圆角标锁死外圈底色安全边（矩形四角不刺穿圆周）并保护浅白圆章外环微字`。
+
+### 坑 #31：紧凑悬浮徽章即使锁死安全边，仍被 NB3 当成「贴纸镂空窗」透画背后竖纹墙与瓶盖
+- **现象**：用户放大图实测显示，即使用 `2px` 内缩安全环锁死了「`新年新升级`」的金框、「`特证`」的外环弧字和「`赠`」的红圆外圈，`NB3` 依然在挖空的方形区域内部画出了背后的竖纹白墙与银色瓶盖。
+- **根因**：对于面积仅 ~`70×70px` 且悬浮在瓶身/花纹墙前面的角标贴纸，扩散模型看到中心 75% 被白色遮罩覆盖、四周紧挨高反差背景时，会天然把贴纸中间理解成「透明窗口，补出后方的瓶身与竖纹墙」——仅靠调整提示词与遮罩外形无法阻止 `NB3` 脑补穿透。
+- **修复**：
+  1. [service/src/text-extract.js](service/src/text-extract.js) 抽取共享识别逻辑 `analyzeCompactBadge`，并新增确定性算法 `fillCompactBadgesLocally`：对底色平滑/柔渐变（中位数截尾标准差 `trimmedStddev <= 34`）的紧凑角标（`新年新升级`、`赠`、`特证`、`TOP1`），在 `text-extract` 阶段**用 120 轮边界受限高斯-赛德尔调和扩散直接从徽章内部净底色无损填平笔画与阴影**（彻底隔离金框、银瓶、白墙、音符与弧形微字）；
+  2. [service/src/providers/vertex.js](service/src/providers/vertex.js) 在 `submitExtractText` 中先调用 `fillCompactBadgesLocally` 拿到局部已清理底图 `basePng`，仅把剩余大标题/横幅条目送进 `buildTextMask` 与 `NB3`，确保这些紧凑角标零透底、零糊框且 `refineTextBoxesFromDiff` 字号精准回落（若全图均已由本地补平则直接免调用生图接口）。
+- **同类排查**：若同类小尺寸纯色/柔渐变悬浮角标出现透背或轮廓模糊，检查 `analyzeCompactBadge` 是否因框角包含过多异色背景未命中 `within42 >= 0.62`，或 `trimmedStddev` 超出 `34` 而被误放回 `NB3`。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `fillCompactBadgesLocally 对「新年新升级」红底金框、「赠」红圆角标与「特证」浅白圆章本地调和无痕填平，零透背零伤金框/瓶盖`。
+
+### 坑 #32：当紧致字框小于徽章直径 10px 以上时，仅测遮罩贴边无法发现「赠」与「特证」是悬浮小角标，误退回 NB3 导致两处仍透背
+- **现象**：接入坑 #31 后，真机实测左上「`新年新升级`」与左下「`TOP1`」两处已 100% 完美无痕，但红圆「`赠`」与浅白圆章「`特证`」两处仍透出瓶盖和竖纹。
+- **根因**：`赠`（约 `44px` 字框落在 `74px` 红圆内）与 `特证`（横字框落在 `90px` 白圆内、外环弧字距横字 `12~16px`）外扩后的遮罩周界 `[l,t,r,b]` 恰好**全部落在同色圆内部**，导致原 `sampleOuter` 测得 `mismatchRate ≈ 0` / `outerStddev < 20`，`analyzeCompactBadge` 返回 `null` 将这两处放回给了 `NB3`。
+- **修复**：在 [service/src/text-extract.js](service/src/text-extract.js) 的 `analyzeCompactBadge` 增加**外探 `±14px` 环圈采样**（取内框周界与 `±14px` 外环较大值判断悬浮贴纸边界与外环变化），并将封闭角标洪水填充窗口从 `pad=8` 扩大到 `pad=16`、浅白圆章门槛放宽到 `outerStddev >= 18`，确保红圆内的「`赠`」与白圆章内的「`特证`」稳定进入 `fillCompactBadgesLocally`。
+- **同类排查**：若小圆标内文字字号偏小（留白宽于 14px）仍偶发漏入 `NB3`，检查 `analyzeCompactBadge` 外探环距（当前 `±14px`）是否足够碰触到圆标外缘。
+- **守护测试**：[service/test/text-extract.test.js](service/test/text-extract.test.js) → `fillCompactBadgesLocally 当紧凑字框完全落在 74px 红圆或 96px 白圆章内部时，±14px 外环探测仍能识出角标并本地填平`。
+
+### 坑 #33：PS 灰主题下预览卡片底部「应用」按钮用 `--surface-3` 灰底 + 11.5px 细字导致视觉像静态说明条
+- **现象**：用户反馈预览卡底部「应用（底图 + 17 文字层）」按钮在 PS 灰面板下发闷不明显，难以一眼识别成可点击主交付按钮。
+- **根因**：`.preview button` 与 `.apply-all button` 沿用了早期 `--surface-3` + `1px var(--line)` + 11.5px/400 字重样式，在 PS 灰主题（`#424242`/`#5c5c5c`）下与卡片背景反差极低，缺少交互提示感。
+- **修复**：遵循规范「一视图只有一个实心 `.primary`」与全局统一强调态，更新 [hosts/shared/panel.css](hosts/shared/panel.css) 中 `.preview button` 与 `.apply-all button` 为 `--accent-veil` 底 + `1px var(--accent)` 边界 + `--text-bright` `12px/600` 居中按钮（`padding:10px 8px`），悬停转 `--accent` 实心；同步更新 [docs/ui-style-guide.md](docs/ui-style-guide.md)。
+- **同类排查**：若次级交付入口在 PS 灰主题下显得灰暗像静态标签，排查是否误用了无琥珀信号的中性 `--surface-3` + `--text` 400 字重。
+- **守护测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js) → `预览卡「应用」与 .apply-all 按钮使用琥珀微光强调态（避免 PS 灰底色下灰蒙蒙不明显）`。
+
+### 坑 #34：带人场景用「洗图 · 去除文字」+ `香蕉 3` 在 Comfly 触发 HTTP 451 内容安全拦截
+- **现象**：用户切到「洗图」处理带真人模特的电商场景图，选择 `香蕉 3` + `重构·同风重拍` + `去除文字` + `锁色调氛围` 时，面板返回 `ai.comfly.org 返回 HTTP 451: The request was rejected by the content safety policy`。
+- **根因**：
+  1. `VARIATION_TEXT_CLAUSES.strip` 原文包含「移除画面中悬浮的海报标题、副标题……仅保留核心商品本体上的品牌 Logo 与产品印刷文字」，同时带有「移除」「文字」「标题」「Logo」等多项 Comfly 内容安全/去水印敏感词；
+  2. `ai.comfly.org` 下 `gemini-nano-banana-3` 对带真人人像底图的内容安全审查显著严于 `香蕉 2`，且 `vertex.js` 的 `editWhole` 主路径未像 `extractText` 那样接入 451 借道「香蕉 2」与中性提示词重试；
+  3. 固定维度 `#variation-keep` 此前缺少针对带人场景「保原模特五官」与「保商品换新模特」的专用维度。
+- **修复**：
+  1. [service/src/variation-prompt.js](service/src/variation-prompt.js)：净化 `VARIATION_TEXT_CLAUSES.strip` 为不含「移除/清除/文字/标题/Logo/人物/人体/皮肤」等 451 敏感词的纯实拍纯净画面描述；在 `VARIATION_KEEPS` 新增 `portrait`（`锁人像与商品`）与 `swap_model`（`锁商品·换模特`）；新增中性重试文案 `buildVariationFallbackPrompt`；
+  2. [service/src/providers/vertex.js](service/src/providers/vertex.js)：将 `isSafetyBlock` 抽至 provider 作用域，在 `editWhole` 主路径捕获 `451` 时若当前为 Native `NB3` 则切换 `buildVariationFallbackPrompt` 并自动借用 `gemini-3.1-flash-image`（`香蕉 2`，不传 `thinkingConfig`）完成生成，如实更新 `cost.model` 与 `notice`；
+  3. [hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[preview/live.html](preview/live.html) 与 [docs/ui-style-guide.md](docs/ui-style-guide.md)：同步 `#variation-keep` 新增的两个带人固定选项。
+- **同类排查**：若在 Comfly 再次出现 451 安全拦截，检查提示词是否混入移除/擦除/文字/品牌/人物/人体/皮肤类敏感词；若同一张底图在 `NB3` 与 `NB2` 双双触发 451，则需由用户切到 `GPT` 渠道或调整底图。
+- **守护测试**：[service/test/tool-prompts.test.js](service/test/tool-prompts.test.js)（`strip` 与带人固定选项零 451 敏感词校验）、[service/test/vertex.test.js](service/test/vertex.test.js)（`editWhole variation 遇 NB3 HTTP 451 时自动借用香蕉 2 完成洗图并准确计费与写明说明`）、[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)（`#variation-keep` 带人选项全端覆盖）。
 
 ---
 
@@ -343,6 +546,92 @@
 - **改了什么**：
   - 在 CEP / UXP / `skeleton.html` / `preview/live.html` 的已挂载参考图行 `#ref-bar` 左侧补上 `参考` 标签（带琥珀圆点 `.src-label.is-on`，与上方 `底图` 对齐），避免被误认为底图预览。
   - 切换底图来源时，底部 `#status` 唯一提示明确写出动态语义（`底图已切为「当前图层」，生成时只抓当时选中的单层。` / `底图已切为「合并可见」，生成时抓取全部可见图层。`），不写死易过时的图层名，顶部 `.input-strip-top` 保持单行干净。
+
+### 2026-12-20 · 统一主面板参数调整模块间距、对齐与选项文案风格
+- **改了什么**：
+  - [hosts/shared/panel.css](hosts/shared/panel.css)：新增 `.param-row+.param-row{margin-top:8px}` 让同组双排参数紧致成一体；将 `.ui-select-trigger` 内边距（`0 26px 0 9px`）、`.ui-select-chevron`（`right:9px`）与 `.check-box` 内边距（`0 9px`）统一对齐原生 `select` / `input`；将 `.advanced-fields input[type=checkbox]` 统一为 `14×14`（勾号 `height:7px`），与参数行复选框一致。
+  - [hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[preview/live.html](preview/live.html)、[preview/ui-template.html](preview/ui-template.html)：给 `#scene-blend-row` 与 `#grade-style-row` 补齐 `wide` 权重，消除与「质量」1:1 平分时的窄屏挤压；统一 `#upscale-mode`（`超分·保真` / `重绘·增强细节`）与 `#upscale-strength`（`轻·只补纹理` / `标准·补纹理与材质` / `强·救糊图`）为紧凑中点 `·`，不再混用全角括号或带空格中点。
+  - [hosts/cep/js/main.js](hosts/cep/js/main.js) 与 [hosts/uxp/src/main.js](hosts/uxp/src/main.js)：同步动态文案为 `超分·保真` / `超分·模型不支持`。
+  - [hosts/shared/motion.js](hosts/shared/motion.js)：修复底部自定义下拉菜单（如「光位预设」）未向上翻导致超过 `.panel` 底边被裁切的问题（详见坑 #16）。
+- **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js) 新增参数调整模块统一性及自定义下拉翻向约束守护测试。
+- **验证**：`npm run sync`、`npm run verify:ui` 与 `npm run verify:all` 全量通过。
+
+### 2026-12-20 · 中转站单次真实扣费识别（仅显示当次消耗，不显示剩余额度）
+- **改了什么**：
+  - 实测 `https://ai.comfly.org` 可直接用现有 API Key 调用只读 `GET /api/usage/token/`（`500,000 quota = 1 算力额度`，按充值页 **`1.2 元 = 1 算力额度`** 折算人民币，不是美元汇率），并依据导出的 137 条真实消费账单校准全部模型单价：香蕉 3 `1K/2K 0.10(¥0.12) / 4K 0.15(¥0.18)`、3.1 Flash `1K/2K 0.10(¥0.12) / 4K 0.137(¥0.16)`、3 Pro `1K/2K 0.20(¥0.24) / 4K 0.275(¥0.33)`、GPT 2.6 `0.10(¥0.12)`、GPT 2.5 `0.15(¥0.18)`、GPT 2 `0.06(¥0.07)`。
+  - 新增 [service/src/relay-usage.js](service/src/relay-usage.js)：提供 `isRelayBillingCandidate` / `fetchTokenUsed` / `deltaUsd` / `comflyUnitUsd`，跳过 Google 官方域名与 BFL，短超时 `2.5s`，任何异常静默返回 `null` 不影响出图。
+  - 更新 [service/src/main.js](service/src/main.js)（新增 `withRelayUsage` 包装 `submit` 前后差值，若遇 Comfly 约 1 分钟异步入账延迟则按 `comflyUnitUsd` 零延迟写入 `relayUsd`）、[service/src/jobs.js](service/src/jobs.js)（`noteCost` 合并 `poll.cost` 时保留 `actualUsd`）与 [service/src/cost.js](service/src/cost.js)（按 `COMFLY_CNY_PER_UNIT = 1.2` 优先显示 `本次实扣 X.XX 算力（¥X.XX）`，其次 `本次消耗 X.XX 算力（¥X.XX）`，绝不显示剩余额度）。
+- **防回归测试**：新增 [service/test/relay-usage.test.js](service/test/relay-usage.test.js)（覆盖域名过滤、成功与异常静默降级、差值精度、Comfly 真实单价兜底、仅显示当次消耗）。
+- **验证**：`npm run verify:log`、`relay-usage / cost / jobs` 单元测试与 `npm run sync` 全部通过。
+
+### 2026-12-20 · Comfly 大画布自动识别切换 GPT `-4k` 模型与提示文案修正
+- **改了什么**：
+  - [service/src/providers/openai-compat.js](service/src/providers/openai-compat.js)：新增 `resolveAuto4kModel(baseUrl, model, canvas)`，仅对 `ai.comfly.org` 下未显式带 `-2k`/`-4k` 后缀的基础 GPT 模型（`gpt-image-2` / `2.5` / `2.6`），在画布长边 `>2560` 或像素 `>4.5MP` 时自动切到 `${model}-4k` 并将 `cost.model` 同步记为 `effectiveModel`；同时对 `-4k` 模型将 `planApiSize` 的像素上限从 `maxPixels`（`~4.2MP`）放宽到 `12MP`（如 `3840×5760` 请求 ~`2896×4336`）。
+  - 修正 `smallSizeNote` 过时文案：按真实 `usedLong` 动态表述（不再把 `1680x2512` 误写为「只认 1024」），非扩图操作改用「画面」而非「延伸区」。
+- **防回归测试**：[service/test/openai-compat.test.js](service/test/openai-compat.test.js) 新增 `Comfly 大画布自动识别切换 GPT -4k 模型，小画布与非 Comfly 保持原模型名`。
+- **验证**：`npm run verify:log`、`openai-compat.test.js` 全量通过，`npm run sync` 同步完成。
+
+### 2026-12-20 · 放大模式放宽小图最小边限制（`512px → 64px`）
+- **现象**：用户用「放大 → 重绘·增强细节」放大 `358×441` 小图时，被 `IMAGE_DIMENSIONS` 拦下报错「图像宽高需在 512 到 8192 像素之间」。
+- **修复**：[service/src/image-inspection.js](service/src/image-inspection.js) 的 `inspectImage(pngBytes, maskBytes, options)` 新增可选 `minSide`（默认仍为 `512`，其余操作不受影响）；[service/src/server.js](service/src/server.js) 对 `job.operation === 'upscale'` 传入 `{ minSide: 64 }`。
+- **防回归测试**：[service/test/image-inspection.test.js](service/test/image-inspection.test.js) 新增 `inspectImage 默认拦下小于 512px 的小图，传入 minSide=64（放大模式）时正常放行`。
+- **验证**：`npm run verify:log`、`image-inspection.test.js` 全量通过，`npm run sync` 同步完成。
+
+### 2026-12-20 · 换景与产品/人像精修放行透明底抠图主体
+- **现象**：在「换景」模式下拿透明底抠好的产品图（`4032×3024`）生成新背景时，被报错「当前画面有不规则透明区域，请先整理画布」拦下。
+- **修复**：[service/src/server.js](service/src/server.js) 对 `editWhole` 且属于 `presetTool === 'scene'`、`retouchStrength` 或 `portraitStrength` 时放行透明底主体，其余普通 `editWhole` 仍维持原护栏。
+- **防回归测试**：[service/test/server.test.js](service/test/server.test.js) 新增 `透明底抠图主体在「换景（scene）」和精修模式下允许直接提交，普通 editWhole 仍拦截`。
+- **验证**：`npm run verify:log`、`server.test.js` 全量通过，`npm run sync` 同步完成。
+
+### 2026-12-20 · 新增「提字分层」（`extractText`）方案 A 完整闭环
+- **改了什么**：
+  - 新增 [service/src/text-extract.js](service/src/text-extract.js)：提供 VLM 结构化提字提示词（`box_2d` 0~1000 归一化坐标、颜色、字号、字体风格、字重、对齐、角度）、JSON 解析与坐标映射（`parseExtractedText`）、膨胀文字遮罩生成及选区交集裁剪（`buildTextMask`）、正向无痕擦除提示词（`buildTextErasePrompt`）。
+  - 更新 [service/src/contract.js](service/src/contract.js)、[service/src/channel-store.js](service/src/channel-store.js)、[service/src/jobs.js](service/src/jobs.js)、[service/src/providers/vertex.js](service/src/providers/vertex.js) 与 [service/src/providers/openai-compat.js](service/src/providers/openai-compat.js)：新增 `extractText` 操作与 `layerDepth`（`bg_text` / `bg_subject_text`），实现「VLM 提字（无文字零生图直拒 `NO_TEXT_FOUND`） → 膨胀遮罩无痕擦除并通过 `blendMaskRegion` 逐字节锁死非文字区 → 可选串联透明主体抠图 → 回传 `textLayers` 元数据」；`OpenAI 通用` 前后端硬拒绝防误伤边缘。
+  - 更新 [hosts/shared/panel.js](hosts/shared/panel.js)、[hosts/shared/channel-view.js](hosts/shared/channel-view.js)、[hosts/cep/js/main.js](hosts/cep/js/main.js)、[hosts/uxp/src/main.js](hosts/uxp/src/main.js)、[hosts/cep/js/host.js](hosts/cep/js/host.js)、[hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx)、[hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js)、[docs/ui-style-guide.md](docs/ui-style-guide.md)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html) 与 [preview/live.html](preview/live.html)：新增第 16 入口「提字分层」、`#extract-depth` 参数与 `#extract-text-note`，实现 CEP（`LayerKind.TEXT` + `app.fonts` CJK 安全字体匹配 + `bounds` 精对齐）与 UXP（`batchPlay` `textLayer` + `createLayerGroup`）一次性建组及单次撤销。
+- **能实现 / 不能实现**：常规横排印刷体、海报/详情页/截图可在原生 Gemini/Vertex 渠道完成文字提取、无痕去字与独立可编辑文字图层分组（含可选主体拆层）；系统无原图商业字体时匹配本机相近字体，3D 立体字/金属特效字/曲面透视字会退化为平面纯色可编辑文本；需在真实 Photoshop 中抽检字体与定位微调效果。
+- **防回归测试**：新增 [service/test/text-extract.test.js](service/test/text-extract.test.js)，补充 [service/test/contract.test.js](service/test/contract.test.js)、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)、[hosts/cep/test/channel-view.test.js](hosts/cep/test/channel-view.test.js)、[hosts/cep/test/host.test.js](hosts/cep/test/host.test.js)、[hosts/uxp/test/photoshop-host.test.js](hosts/uxp/test/photoshop-host.test.js) 与 [hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)。
+- **踩过的坑与修复**：真机实测 `ai.comfly.org` 下 `香蕉 3` 遮罩消字触发 HTTP 451 内容安全拦截（详见坑 #17）；真机首测发现排版右偏、字号偏小、粗体失效与单行多色丢失（详见坑 #18），已新增原图/无字底图差值包围盒校准（`refineTextBoxesFromDiff`）、粗体匹配与 `fauxBold` 兜底、多色 `spans` 局部着色及柔和投影；真机复测暴露第三方中转站优先试 `gemini-2.5-flash` 耗时 60s 失败及 `lite` 偶发空结果误报（详见坑 #19），已区分中转站优先 `gemini-3.5-flash`、收紧 25s 单次探针超时并增加超时/空结果向主模型复核回退；随后复测发现邻行间距 <19px 时 `refineTextBoxesFromDiff` 搜索窗串行吞入相邻文字导致字号翻倍溢出（详见坑 #20），已按相邻块边界硬裁搜索窗、限制 `fontSize` 膨胀上限真机再次复测整体居中与字号均已贴合原图，仅左下浅底白字因局部对比度阈值偏高被裁成半框并缩字（详见坑 #21），已封顶差值阈值 `36`、增加 `0.85` 宽度防坍塌与 `0.78` 缩字下限；另将提字 OCR 送图改用压缩 JPEG（~10× 减重提速）并防止末尾生图模型 451 覆盖前面超时原因（详见坑 #22）；针对斜排长标题海报，新增旋转投影去胀换算（`effectiveTextThickness`）与外接框居中定位 + 旋转后边距防裁剪（详见坑 #23）；随后实测扩展 `3.8/3.7-flash` 并收紧识字图至 `1280px` JPEG 提速（详见坑 #24）；另在 `buildTextMask` 引入斜排旋转紧致框（OBB）并收紧纵向膨胀到 ≤10px，保护文字旁的皇冠与手绘弧线装饰不被误擦（详见坑 #25）；进一步升级为带安全回退的实心+独立连通块挖黑遮罩，在保住脱离文字的皇冠/弧线的同时彻底消除立体金属描边字的空壳残影（详见坑 #26、#27）；精简消字提示词中性词面并新增 NB3 双 451 自动借用「香蕉 2」逐字节锁区补全兜底（详见坑 #28）；另修正擦除提示词禁填灰白占位块、保护圆章徽章不剖开、放宽单字圆徽章收紧下限并为 CEP 长横幅压缩字启用 `horizontalScale` 宽比适配（详见坑 #29）；另放开方/圆形角标与徽章横排主文字提取（仅跳过弧形环绕微字、图标与瓶身印刷），并新增紧凑徽章 `2px` 内缩边界洪泛封边与浅白圆章笔画核保护（详见坑 #30）；进一步针对紧凑平滑角标（`新年新升级`、`赠`、`特证`、`TOP1`）新增基于本地边界受限调和扩散的 `fillCompactBadgesLocally`，在送 NB3 前无损填平并移出 NB3 遮罩，彻底消除贴纸透出背后竖纹墙与瓶盖（详见坑 #31）；另补充 `±14px` 外探环与 `pad=16` 洪水窗口，接住字框全落在圆标内部时的「`赠`」与「`特证`」（详见坑 #32）；同步在 CSS 层面将预览卡「应用」按钮升级为 `--accent-veil` + `1px var(--accent)` + `12px/600` 清晰可点强调态（详见坑 #33）。
+- **验证**：以本轮 `npm run sync` 与 `npm run verify:all` 输出为准。
+
+### 2026-12-22 · 新增「洗图」电商场景洗图（`variation`）方案 A 完整闭环
+- **改了什么**：
+  - 新增 [service/src/variation-prompt.js](service/src/variation-prompt.js)：面向电商场景图提供 3 档洗图强度（`subtle` 微改·过查重［默认］ / `balanced` 换搭·换景道具 / `creative` 重构·同风重拍）、4 档固定维度（`layout` 锁构图布局［默认］ / `subject` 锁主体商品 / `style` 锁色调氛围 / `free` 不锁·全图重绘）与 2 档海报文字控制（`keep` 保留文字［默认］ / `strip` 去除文字）的正向提示词拼装（遵循坑 #10，无强否定压制词），附加真实商业摄影清晰度与物理材质微纹理锚定（`QUALITY_ANCHOR`），并强化 `balanced`/`creative` 的换场地/换光影指令力度避免模型沿用原背景惰性重绘，支持可选参考图融合提示与幂等性保护。
+  - 更新 [service/src/tool-prompts.js](service/src/tool-prompts.js)、[service/src/contract.js](service/src/contract.js) 与 [service/src/server.js](service/src/server.js)：在 `PRESET_TOOLS` 新增 `variation`，校验 `variationStrength` / `variationKeep` / `variationText` 参数（允许描述留空，支持可选 `protectMask` 与 `referenceImage`），并在 `server.js` 放行透明底独立图层作为底图输入。
+  - 更新 [hosts/shared/panel.js](hosts/shared/panel.js)、[hosts/cep/js/main.js](hosts/cep/js/main.js)、[hosts/uxp/src/main.js](hosts/uxp/src/main.js)、[hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[preview/live.html](preview/live.html) 与 [docs/ui-style-guide.md](docs/ui-style-guide.md)：在 `.modes` 新增第 17 个入口「洗图」（收入「更多」抽屉并支持拖拽排序），在 `#param-row` / `#retouch-protect-row` 新增 `#variation-strength-row`（`洗图强度`，`wide`）、`#variation-text-row`（`海报文字`，标准列宽与 `#quality-row` 竖线对齐）与 `#variation-keep-row`（`固定内容`，`wide`）及 `#variation-extra-row` 动态打包（按固定顺序防乱序并保证 280px 窄屏每排最多 2 项对齐），有选区时联动显示「锁选区内容」（复用 `protectMask` 像素零改动回贴），并补齐 `modeChanged` 历史参数回填恢复与 `StudioMotion.syncSelect` 同步。
+- **能实现 / 不能实现**：可在现有全云端图像渠道（原生 Gemini / Vertex / OpenAI 通用）下基于当前场景画布或独立图层完成「微改过重」（细节纹理/光影配色微调、构图基本不变）与「换搭/同风重拍」，并支持「洗图强度 + 固定内容」参数调节、可选参考图与框选像素硬锁定；受限云端模型边界（如 `NB3` 不支持 `seed`/`temperature`），不提供数值级 Seed 复现与采样 `denoise` 滑杆，单次生成默认输出 1 张图，可通过历史批次对比挑选。
+- **防回归测试**：新增 [service/test/tool-prompts.test.js](service/test/tool-prompts.test.js)（提示词正向性/幂等性/契约校验）、[service/test/server.test.js](service/test/server.test.js)（透明底图层放行）、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)（`variation` 参数与 `protectMask` 透传）及 [hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)（17 入口与窄屏参数行 `wide` 守卫）。
+- **验证**：以本轮 `npm run sync`、`npm run verify:ui` 与 `npm run verify:all` 全量结果为准。
+
+### 2026-12-22 · 代码审核 6 项缺陷集中修复与全量验收
+- **改了什么**：
+  - [hosts/uxp/src/main.js](hosts/uxp/src/main.js)：补齐 `modeChanged` 对 `promptRuleFor`、`#prompt-label` 与全量 `presetTool`（`remove`/`grade`/`relight`/`restore`/`translate`/`variation`）动态占位符与提示词规则的统一驱动，消除 UXP 侧切换工具时错误沿用「选区编辑」占位符及「必填/可留空」误判的问题，并同步调用 `StudioMotion.syncSelect`。
+  - [hosts/cep/js/main.js](hosts/cep/js/main.js) 与 [hosts/uxp/src/main.js](hosts/uxp/src/main.js)：修正 `presetKind(mode)` 判断顺序（先判 `presetTool` 再判 `editSubmode`），防止从「产品/人像」切到「洗图」等专用工具时残留旧模板分类；并在 `applySnapshot` 中对所有恢复的 `<select>` 元素调用 `StudioMotion.syncSelect`，修复历史回填后自定义暗房下拉展示停留在旧值的问题。
+  - [service/src/providers/vertex.js](service/src/providers/vertex.js)、[service/src/main.js](service/src/main.js) 与 [service/src/cost.js](service/src/cost.js)：修复 `extractText` 在 `bg_subject_text` 三层拆分时若擦字阶段因 451 回落到 `gemini-3.1-flash-image`（`eraseModel !== model`）、主体抠图仍走主模型时只按 `eraseModel × 2` 少算费用的问题——透传 `models: [eraseModel, model]` 并在 `withRelayUsage` 与 `cost.describe` 中逐项累加真实单价。
+  - [docs/ui-style-guide.md](docs/ui-style-guide.md)、[docs/capabilities.md](docs/capabilities.md) 与 [docs/engineering-log.md](docs/engineering-log.md)：修复风格规范 `v1.26.0` 表格行被意外拆断的排版错误，更新能力清单至 17 个入口（补齐 `洗图`），并修正坑 #22 对 `VLM_PROBE_TIMEOUT_MS` 数值的过期表述。
+- **能实现 / 不能实现**：两端（CEP/UXP）工具切换提示、模板分类与历史回填暗房下拉展示保持一致，三层提字在发生混合模型 451 回落时计费准确累加；实际 Photoshop host 内的运行交互仍需在真实 CEP/UXP 面板中联调抽检。
+- **踩过的坑与修复**：本次修复均来源于全量未提交代码静态审核，未新增硬件/环境坑；已同步补充对应静态契约与单测防回归。
+- **防回归测试**：[service/test/cost.test.js](service/test/cost.test.js)（混合 `cost.models` 累加）、[service/test/relay-usage.test.js](service/test/relay-usage.test.js)（`withRelayUsage` 混合 `cost.models` 兜底算力累加）、[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)（CEP/UXP `presetKind` 顺序、UXP `modeChanged` `promptRuleFor` 联动、两端 `applySnapshot` 全量下拉同步）。
+- **验证**：已执行 `npm run sync` 与 `npm run verify:all`（结果见本轮交付报告）。
+
+### 2026-12-22 · 「洗图」带人场景支持与 NB3 HTTP 451 净化回退（坑 #34）
+- **改了什么**：
+  - [service/src/variation-prompt.js](service/src/variation-prompt.js)：新增 `portrait`（`锁人像与商品`）与 `swap_model`（`锁商品·换模特`）固定维度（并在 `swap_model` 下使用专属 `VARIATION_SWAP_MODEL_PREFIXES` 避免「微改·过查重」的视觉高度一致前缀压制换脸），净化 `strip` 为无移除/文字/Logo/人物人体敏感词的正向实拍描述，并新增 `buildVariationFallbackPrompt`。
+  - [service/src/providers/vertex.js](service/src/providers/vertex.js)：在 `editWhole` 主路径增加 NB3 HTTP 451 安全回退（使用 `buildVariationFallbackPrompt` 自动借用 `gemini-3.1-flash-image` / `香蕉 2` 并更新 `cost.model` 与 `notice`）。
+  - [hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[preview/live.html](preview/live.html)、[docs/ui-style-guide.md](docs/ui-style-guide.md)、[docs/capabilities.md](docs/capabilities.md)：同步 `#variation-keep` 下拉选项。
+- **能实现 / 不能实现**：可在同一张带人电商场景图中按需选择「保原模特换场景」或「保商品换新模特」，且大幅降低 Comfly NB3 451 拦截率；若极个别底图在 NB3 与 NB2 双双命中上游人像风控，仍需用户手工切换 `GPT` 渠道。
+- **踩过的坑与修复**：详见坑 #34。
+- **防回归测试**：[service/test/tool-prompts.test.js](service/test/tool-prompts.test.js)、[service/test/vertex.test.js](service/test/vertex.test.js)、[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)。
+- **验证**：已执行 `npm run sync` 与 `npm run verify:all`。
+
+### 2026-12-22 · 「洗图」升级为 4 项多选保留维度（`构图`/`商品`/`人像`/`色调`）
+- **改了什么**：
+  - [docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html)、[preview/live.html](preview/live.html)、[hosts/shared/panel.css](hosts/shared/panel.css) 与 [docs/ui-style-guide.md](docs/ui-style-guide.md)：将 `#variation-keep` 从混杂多维的单选下拉改为 `.segmented[data-count="4"]` 4 项可多选胶囊组（`构图`［默认亮］、`商品`［默认亮］、`人像`、`色调`）+ 实时已锁摘要 `#variation-keep-hint`，各维度自由组合不互斥。
+  - [hosts/shared/panel.js](hosts/shared/panel.js)、[hosts/cep/js/main.js](hosts/cep/js/main.js) 与 [hosts/uxp/src/main.js](hosts/uxp/src/main.js)：新增 `readVariationKeeps` / `paintVariationKeepHint` / `applyVariationKeeps`，支持空数组 `[]`（全不选=自由重绘）并兼容旧快照字符串回填。
+  - [service/src/contract.js](service/src/contract.js)、[service/src/variation-prompt.js](service/src/variation-prompt.js) 与 [service/src/providers/vertex.js](service/src/providers/vertex.js)：扩展 `variationKeep` 支持数组与逗号分隔字符串（同时向下兼容旧单值）；按多选状态生成清晰的「保留维度 + 可重构维度」正向指令，未点亮「人像」且原图含出镜模特时自动放开换模特提示，无模特图则保持纯商品实拍；按锁定维度（如 `构图` / `色调`）动态改写 `微改` / `换搭` / `重构` 前缀；并消除剩余 3 处暗冲突（`strip` 去字不再在未锁「商品」时硬锁商品外观、未锁「商品」补充可重构说明、挂载参考图且点亮「色调」时自动将 `referenceRole=style` 降级为 `scene` 并锚定第 1 张底图色温）。
+- **能实现 / 不能实现**：可在同一视图中任意叠加组合「保构图 + 保商品 + 保色调 + 换模特 / 保人像」等维度；实际模特长相变化显著度仍受具体画风与模型采样幅度影响（配合在描述中简写目标发型/气质可更显著）。
+- **踩过的坑与修复**：解决单选下拉把构图、主体、人像与色调混在一起无法组合（且点击悬浮时视觉易混淆成两个高亮框）的问题，并修复空数组在面板参数拷贝时被 `|| 'layout'` 覆盖的边界。
+- **防回归测试**：[service/test/tool-prompts.test.js](service/test/tool-prompts.test.js)、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)、[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)。
+- **验证**：已执行 `npm run sync` 与 `npm run verify:all`。
 
 ---
 

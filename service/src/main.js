@@ -10,6 +10,7 @@ const { createBflProvider } = require('./providers/bfl');
 const { createChannelStore, ROUTE_LABELS } = require('./channel-store');
 const { createChannelProbe } = require('./channel-probe');
 const { loadClientToken } = require('./client-token');
+const { isRelayBillingCandidate, fetchTokenUsed, deltaUsd, comflyUnitUsd } = require('./relay-usage');
 
 // 扩图路由的落盘记录（service/expand-history.log）。
 //
@@ -111,6 +112,45 @@ function withNotice(provider, notice) {
   };
 }
 
+// 对支持 /api/usage/token/ 的中转站，在 submit 前后各查一次只读累计用量，
+// 只记录当次真实差值 actualUsd（不返回剩余额度）；若因异步延迟尚未入账，
+// 则按已核对的 Comfly 账单单价写入 relayUsd，保证零延迟报出当次花费。
+function withRelayUsage(provider, channel, opts) {
+  if (!isRelayBillingCandidate(channel)) return provider;
+  return {
+    submit: async (job) => {
+      const before = await fetchTokenUsed(channel, opts);
+      const out = await provider.submit(job);
+      const baseCost = out && out.cost && typeof out.cost === 'object' ? out.cost : {};
+      if (before !== null) {
+        const after = await fetchTokenUsed(channel, opts);
+        const actualUsd = deltaUsd(before, after);
+        if (actualUsd !== null) {
+          return { ...out, cost: { ...baseCost, actualUsd } };
+        }
+      }
+      const models = Array.isArray(baseCost.models) && baseCost.models.length ? baseCost.models : null;
+      const tier = baseCost.tier || (job && job.tier);
+      if (models) {
+        const prices = models.map((m) => comflyUnitUsd(channel.baseUrl, m || channel.model, tier));
+        if (prices.every((p) => p !== null)) {
+          const relayUsd = prices.reduce((sum, p) => sum + p, 0);
+          return { ...out, cost: { ...baseCost, relayUsd } };
+        }
+      }
+      const model = baseCost.model || channel.model;
+      const unitUsd = comflyUnitUsd(channel.baseUrl, model, tier);
+      if (unitUsd !== null) {
+        const count = Math.max(1, Number(baseCost.imageCount) || Number(job && job.n) || 1);
+        return { ...out, cost: { ...baseCost, relayUsd: unitUsd * count } };
+      }
+      return out;
+    },
+    poll: (taskId) => provider.poll(taskId),
+    download: (url) => provider.download(url)
+  };
+}
+
 function createRuntime({ channelStore, providerFactory, channelProbe, allowedOrigins = ['null', 'file://', 'plugin://'], clientToken = loadClientToken() } = {}) {
   const channels = channelStore || createChannelStore();
 
@@ -173,8 +213,10 @@ function createRuntime({ channelStore, providerFactory, channelProbe, allowedOri
     if (channel.kind === 'bfl') return createBflProvider({ requestTimeoutMs, ...channel });
     // Vertex 是另一套协议（:generateContent + x-goog-api-key），不能交给
     // OpenAI 兼容适配器——那样会拿 Bearer 去敲 /images/edits，必然 401。
-    if (isVertexChannel(channel)) return createVertexProvider({ requestTimeoutMs, ...channel });
-    return createOpenAiCompatProvider({ requestTimeoutMs, ...channel });
+    const raw = isVertexChannel(channel)
+      ? createVertexProvider({ requestTimeoutMs, ...channel })
+      : createOpenAiCompatProvider({ requestTimeoutMs, ...channel });
+    return withRelayUsage(raw, channel);
   }
   // 面板的「测试连通」只敲只读接口，不生成图：不花钱、几秒出结果。
   const probeChannel = channelProbe || createChannelProbe({ fetchImpl: fetch });
@@ -233,4 +275,4 @@ function start() {
 
 if (require.main === module) start();
 
-module.exports = { createRuntime, start };
+module.exports = { createRuntime, start, withRelayUsage };

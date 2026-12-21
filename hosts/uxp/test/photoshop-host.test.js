@@ -209,3 +209,58 @@ test('applyLayers 中途失败时把已经建好的层删掉', async () => {
   assert.equal(created.length, 2, '第二层失败时只建了两层');
   assert.equal(created.filter((layer) => !layer.deleted).length, 0, '建好的层必须删干净，不能留半个图层栈');
 });
+
+test('applyTextLayers 在一个 modal 里创建无字底图与原生 textLayer 并分组', async () => {
+  const s = scene({ selection: null });
+  let modals = 0;
+  s.core.executeAsModal = async (fn) => { modals++; return fn(); };
+  const textLayer = { id: 88, bounds: { left: 0, top: 0, right: 1, bottom: 1 }, deleted: false, translate: async (dx, dy) => s.calls.push(['translate', dx, dy]), delete() { textLayer.deleted = true; } };
+  s.doc.activeLayers = [textLayer];
+  s.doc.createPixelLayer = async (args) => {
+    const layer = { id: 70, name: args.name, deleted: false, delete() { layer.deleted = true; } };
+    s.calls.push(['pixelLayer', args.name]);
+    return layer;
+  };
+  s.doc.createLayerGroup = async (args) => {
+    s.calls.push(['group', args.name, args.fromLayers.length]);
+    return { id: 99, name: args.name };
+  };
+  s.action.batchPlay = async (descs) => {
+    const d = descs[0];
+    if (d._obj === 'make' && d.using) {
+      s.calls.push(['batchPlay', d._obj, d.using.textKey, d.using.name, d.using.textStyleRange.length]);
+    } else {
+      s.calls.push(['batchPlay', d._obj]);
+    }
+  };
+  const host = createHost(s);
+  const capture = await host.capture('extractText');
+  const raw = { data: Uint8Array.from(Array(16).fill(255)), width: 2, height: 2 };
+  const result = await host.applyTextLayers([raw], [
+    {
+      text: '重点提示',
+      left: 0,
+      top: 0,
+      right: 2,
+      bottom: 2,
+      fontSize: 16,
+      color: '#333333',
+      fontStyle: 'sans',
+      fontWeight: 'bold',
+      align: 'center',
+      angle: 0,
+      hasShadow: true,
+      spans: [
+        { text: '重点', color: '#1F5699', fontWeight: 'bold' },
+        { text: '提示', color: '#333333', fontWeight: 'normal' }
+      ]
+    }
+  ], capture);
+  assert.equal(modals, 1);
+  assert.equal(result.imageCount, 1);
+  assert.equal(result.textCount, 1);
+  assert.ok(s.calls.some((c) => Array.isArray(c) && c[0] === 'pixelLayer' && c[1] === '无字底图'));
+  assert.ok(s.calls.some((c) => Array.isArray(c) && c[0] === 'batchPlay' && c[1] === 'make' && c[2] === '重点提示' && c[4] === 2));
+  assert.ok(s.calls.some((c) => Array.isArray(c) && c[0] === 'batchPlay' && c[1] === 'set'));
+  assert.ok(s.calls.some((c) => Array.isArray(c) && c[0] === 'group' && c[1] === 'AI 图像工坊 提字分层' && c[2] === 2));
+});

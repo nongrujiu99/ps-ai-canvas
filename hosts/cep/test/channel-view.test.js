@@ -361,4 +361,9 @@ test('operationBlockReason blocks cutout/decompose without transparent cap and u
   assert.equal(operationBlockReason(flashNative, 'edit', 'remove'), '', '原生香蕉 2 支持消除');
   assert.equal(operationBlockReason(nb3Native, 'edit', 'translate'), '', '原生香蕉 3 支持翻译');
   assert.equal(operationBlockReason(gptOpenAi, 'edit', 'scene'), '', '换景保留 GPT 可用');
+
+  assert.match(operationBlockReason(gptOpenAi, 'extractText', '', 'bg_text'), /香蕉/);
+  assert.equal(operationBlockReason(flashNative, 'extractText', '', 'bg_text'), '', '原生香蕉 2 支持底图·文字层');
+  assert.match(operationBlockReason(flashNative, 'extractText', '', 'bg_subject_text'), /香蕉 3/, '含主体分层需要透明底能力');
+  assert.equal(operationBlockReason(nb3Native, 'extractText', '', 'bg_subject_text'), '');
 });

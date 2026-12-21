@@ -118,3 +118,32 @@ test('upscale capture skips the mask even when a selection exists', async () => 
   // 图本身不能丢：放大要的就是整张画面。
   assert.equal(capture.image.dataUrl, 'data:image/png;base64,aW1hZ2U=');
 });
+
+test('applyTextLayers stages images, invokes Studio.applyTextLayers with textLayers, and cleans up temps', async () => {
+  const calls = [];
+  const written = [];
+  const removed = [];
+  let seq = 0;
+  const cs = {
+    evalScript: (script, done) => {
+      calls.push(script);
+      if (script.indexOf('Studio.applyTextLayers') >= 0) {
+        done(JSON.stringify({ ok: true, value: { documentId: 7, imageCount: 1, textCount: 1 } }));
+        return;
+      }
+      done('bridge-ok');
+    }
+  };
+  const fs = {
+    writeFile: (p) => { written.push(p); return { err: 0 }; },
+    deleteFile: (p) => { removed.push(p); return { err: 0 }; },
+    stat: () => ({ err: 1 })
+  };
+  const host = createHost({ cs, fs, encoding: { Base64: 1 }, tempPath: () => 'C:\\Temp\\txt-' + (++seq) + '.png' });
+  const textLayers = [{ text: '标题', left: 10, top: 20, right: 100, bottom: 50, fontSize: 28, color: '#FFFFFF' }];
+  const res = await host.applyTextLayers(['data:image/png;base64,cG5n'], textLayers, { context: { documentId: 7, width: 512, height: 512 } });
+  assert.equal(res.textCount, 1);
+  assert.equal(written.length, 1);
+  assert.deepEqual(removed, written);
+  assert.ok(calls.some((s) => s.indexOf('Studio.applyTextLayers(') >= 0 && s.indexOf('"标题"') >= 0));
+});

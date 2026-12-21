@@ -1307,3 +1307,12 @@ test('editMasked 发送的 mask 选区内为透明(alpha=0)、选区外为不透
   assert.equal(out.data[inner], 240);
   assert.equal(out.data[inner + 2], 10);
 });
+
+test('Comfly 大画布自动识别切换 GPT -4k 模型，小画布与非 Comfly 保持原模型名', () => {
+  const { resolveAuto4kModel } = require('../src/providers/openai-compat');
+  assert.equal(resolveAuto4kModel('https://ai.comfly.org', 'gpt-image-2.6-sunburst', { width: 3840, height: 5760 }), 'gpt-image-2.6-sunburst-4k');
+  assert.equal(resolveAuto4kModel('https://ai.comfly.org/v1', 'gpt-image-2.5-flare', { width: 3000, height: 2000 }), 'gpt-image-2.5-flare-4k');
+  assert.equal(resolveAuto4kModel('https://ai.comfly.org', 'gpt-image-2', { width: 2048, height: 2048 }), 'gpt-image-2');
+  assert.equal(resolveAuto4kModel('https://ai.comfly.org', 'gpt-image-2.6-sunburst-2k', { width: 3840, height: 5760 }), 'gpt-image-2.6-sunburst-2k');
+  assert.equal(resolveAuto4kModel('https://api.openai.com/v1', 'gpt-image-2.6-sunburst', { width: 3840, height: 5760 }), 'gpt-image-2.6-sunburst');
+});

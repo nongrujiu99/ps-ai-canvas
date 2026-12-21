@@ -355,3 +355,12 @@ test('blendRegionFeathered：选区核心 100% 保留新图，上下文外沿平
   const mid = px(b, 124, 300);
   assert.ok(mid[0] > orig[0] + 20 && mid[0] < 220, `羽化中段应处于平滑过渡值: ${mid}`);
 });
+
+test('inspectImage 默认拦下小于 512px 的小图，传入 minSide=64（放大模式）时正常放行', async () => {
+  const { inspectImage } = require('../src/image-inspection');
+  const small = await sharp({ create: { width: 358, height: 441, channels: 3, background: '#8899aa' } }).png().toBuffer();
+  await assert.rejects(() => inspectImage(small), (err) => err.code === 'IMAGE_DIMENSIONS');
+  const info = await inspectImage(small, undefined, { minSide: 64 });
+  assert.equal(info.width, 358);
+  assert.equal(info.height, 441);
+});

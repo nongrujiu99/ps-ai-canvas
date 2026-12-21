@@ -101,10 +101,11 @@ async function decodeCapture(image, mask) {
   return { pngBytes, maskBytes };
 }
 
-async function inspectImage(pngBytes, maskBytes) {
+async function inspectImage(pngBytes, maskBytes, options = {}) {
   if (!Buffer.isBuffer(pngBytes)) {
     throw problem('IMAGE_TOO_LARGE', '图像数据不是有效的 PNG。');
   }
+  const minSide = Number.isFinite(options && options.minSide) ? Math.max(1, options.minSide) : 512;
   // 先读文件头拿真实尺寸，再判断体积。只读头部，几 MB 和几百 MB 的代价一样。
   const meta = await sharp(pngBytes).metadata();
   const { width, height } = meta;
@@ -112,8 +113,8 @@ async function inspectImage(pngBytes, maskBytes) {
   // 宽很常见（4200×2560 的画布以前会被一句「宽高需在 512 到 4096」直接拒掉，
   // 用户完全看不懂）。后续无论送模型还是合成都会缩放到模型能吃的尺寸，
   // 这里只需要挡住真正会撑爆内存的巨图。
-  if (width < 512 || width > 8192 || height < 512 || height > 8192) {
-    throw problem('IMAGE_DIMENSIONS', `图像宽高需在 512 到 8192 像素之间（这张是 ${width}×${height}）。`);
+  if (width < minSide || width > 8192 || height < minSide || height > 8192) {
+    throw problem('IMAGE_DIMENSIONS', `图像宽高需在 ${minSide} 到 8192 像素之间（这张是 ${width}×${height}）。`);
   }
   // 体积上限必须跟着像素走，不能是个固定数字：Photoshop 存出来的是近似无压缩的
   // PNG，一张 8MP 的写实照片就有 30MB 上下，而 8192² 的合法画布本来能到上百 MB。

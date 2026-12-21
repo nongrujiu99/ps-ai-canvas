@@ -53,7 +53,7 @@ test('nothing has been saved: 固定路由已经定好，两个渠道都还没�
   // 之前 describe() 手抄四条，T12 加了操作却漏了视图，面板靠「缺键默认 gemini」蒙对）。
   assert.deepEqual(view.routes, {
     editMasked: 'gemini', editWhole: 'gemini', expand: 'bfl',
-    upscale: 'gemini', cutout: 'gemini', decompose: 'gemini'
+    upscale: 'gemini', cutout: 'gemini', decompose: 'gemini', extractText: 'gemini'
   });
   assert.equal((await store.resolve('editMasked')).route, 'gemini');
   assert.equal((await store.resolve('editWhole')).route, 'gemini');
@@ -497,7 +497,7 @@ test('配置形状升到 v3：不再存「文生图用哪个」，路由表也�
   const view = await store.describe();
 
   assert.equal(view.version, 5);
-  assert.deepEqual(Object.keys(view.routes).sort(), ['cutout', 'decompose', 'editMasked', 'editWhole', 'expand', 'upscale']);
+  assert.deepEqual(Object.keys(view.routes).sort(), ['cutout', 'decompose', 'editMasked', 'editWhole', 'expand', 'extractText', 'upscale']);
   assert.equal(view.gemini.sizeMode, undefined, '尺寸模式属于文生图，不该再回给面板');
 
   await store.save({ gemini: { ...GEMINI_BLOCK } });

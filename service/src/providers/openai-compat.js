@@ -247,6 +247,27 @@ async function shrinkForUpload(bytes, maxBytes = UPLOAD_MAX_BYTES) {
   return { bytes: fallback, type: 'image/jpeg', name: 'image.jpg' };
 }
 
+// Comfly 中转站大画布自动识别并切换对应 GPT -4k 模型。
+// 仅对尚未显式指定 -2k/-4k 后缀的基础 GPT 模型生效，且只针对已核实的 ai.comfly.org。
+const AUTO_4K_HOST_RE = /(^|\.)ai\.comfly\.org$/i;
+const AUTO_4K_MODEL_RE = /^gpt-image-2(?:\.(?:5|6)-(?:sunburst|flare))?$/i;
+function resolveAuto4kModel(baseUrl, baseModel, canvas) {
+  const name = String(baseModel || '').trim();
+  if (!name || !AUTO_4K_MODEL_RE.test(name)) return name;
+  if (!canvas || !canvas.width || !canvas.height) return name;
+  try {
+    if (!AUTO_4K_HOST_RE.test(new URL(String(baseUrl || '')).hostname)) return name;
+  } catch {
+    return name;
+  }
+  const longEdge = Math.max(canvas.width, canvas.height);
+  const pixels = canvas.width * canvas.height;
+  if (longEdge > 2560 || pixels > 4.5 * 1024 * 1024) {
+    return name + '-4k';
+  }
+  return name;
+}
+
 // 把「这次请求了多大一张图」写进错误里。用户看到的红字只有一句 "10k pool"，
 // 无从判断是自己图太大还是站方挂了；带上尺寸和像素量，才好做减法（换小图/换模型）。
 function sizeNote(size) {
@@ -499,9 +520,9 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
   }
 
   // 把 API 尺寸对齐到 16 的倍数并限制在像素上限内；宽高比保持不变。
-  function planApiSize(canvas) {
+  function planApiSize(canvas, pixelCap = maxPixels) {
     if (!canvas) return null;
-    const scale = canvas.width * canvas.height > maxPixels ? Math.sqrt(maxPixels / (canvas.width * canvas.height)) : 1;
+    const scale = canvas.width * canvas.height > pixelCap ? Math.sqrt(pixelCap / (canvas.width * canvas.height)) : 1;
     const width = Math.max(16, Math.round(canvas.width * scale / 16) * 16);
     const height = Math.max(16, Math.round(canvas.height * scale / 16) * 16);
     return { width, height };
@@ -716,7 +737,8 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
     return { data: items };
   }
 
-  async function sendEdit({ images, mask, prompt, size, count, aspect }) {
+  async function sendEdit({ images, mask, prompt, size, count, aspect, modelOverride }) {
+    const activeModel = modelOverride || model;
     if (String(protocol || '').toLowerCase() === 'chat') {
       const content = [{ type: 'text', text: String(prompt || DEFAULT_FILL_PROMPT) }];
       for (let index = 0; index < images.length; index++) {
@@ -735,12 +757,12 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
       const payload = await callApi('/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, messages: [{ role: 'user', content }] })
+        body: JSON.stringify({ model: activeModel, messages: [{ role: 'user', content }] })
       });
       return extractChatImages(payload);
     }
     const form = new FormData();
-    form.append('model', model);
+    form.append('model', activeModel);
     form.append('prompt', String(prompt || DEFAULT_FILL_PROMPT));
     // Gemini 那一类只出一张，多传 n 反而可能被判非法参数；只有真要多个候选时才发。
     if (count > 1 || sizeMode !== 'tier') form.append('n', String(count));
@@ -776,9 +798,12 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
     }
     // 抠图与分层需要原生透明底 PNG（background=TRANSPARENT），OpenAI 通用协议不具备该能力，
     // 绝不能掉进下方整图编辑分支白扣一次费、回一张不透明废图。
-    if (job && (job.operation === 'cutout' || job.operation === 'decompose')) {
-      const opName = job.operation === 'cutout' ? '抠图' : '分层';
-      throw problem('INVALID_OPERATION', `${opName}需要支持透明底的模型（原生 v1beta 协议 + 香蕉 3）。当前 OpenAI 通用协议不支持，请切换渠道协议与模型后重试。`);
+    if (job && (job.operation === 'cutout' || job.operation === 'decompose' || job.operation === 'extractText')) {
+      const opName = job.operation === 'cutout' ? '抠图' : job.operation === 'decompose' ? '分层' : '提字分层';
+      const reqDesc = job.operation === 'extractText'
+        ? '原生 Gemini / Vertex 协议（请切到「香蕉 3」或「香蕉 2」）'
+        : '支持透明底的模型（原生 v1beta 协议 + 香蕉 3）';
+      throw problem('INVALID_OPERATION', `${opName}需要${reqDesc}。当前 OpenAI 通用协议不支持，请切换渠道协议与模型后重试。`);
     }
     // 消除 / 换字 / 翻译对局部语义遮罩与文字排版保真度要求极高，真机实测 OpenAI 通用协议
     // 易沿选区边缘误切主体或产生文字变形，仅允许原生 Gemini / Vertex（香蕉 3 / 香蕉 2）。
@@ -791,7 +816,12 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
     // 四条操作都以底图为前提（契约层已经拦过），这里不必再判 job.image 是否存在。
     const { pngBytes, maskBytes } = await decodeCapture(job.image, job.mask);
     const canvas = await sharp(pngBytes).metadata().then((m) => ({ width: m.width, height: m.height }));
-    const apiSize = planApiSize(canvas);
+    const effectiveModel = resolveAuto4kModel(baseUrl, model, canvas);
+    if (effectiveModel !== model) {
+      process.stderr.write('[provider] 大画布自动识别调用 4K 模型: ' + model + ' -> ' + effectiveModel + '\n');
+    }
+    const apiPixelCap = /-4k$/i.test(effectiveModel) ? Math.max(maxPixels, 12 * 1024 * 1024) : maxPixels;
+    const apiSize = planApiSize(canvas, apiPixelCap);
     let bounds = null;
     // 扩图需要知道「原照片在画布中的位置」。优先用 PS 传来的图层范围，
     // 没有就从透明区反推——两条都不通时放弃 mask，退回整图指令编辑。
@@ -905,7 +935,8 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
                 prompt: buildExpandPrompt(job.prompt, { bounds, canvas, attempt, shape, reason, stamp: stamp + attempt }),
                 size,
                 count,
-                aspect: effectiveAspect
+                aspect: effectiveAspect,
+                modelOverride: effectiveModel
               });
             } catch (error) {
               // 内容安全拦截是中转站给出的确定性判定（HTTP 451 / "content safety policy"）。
@@ -1056,7 +1087,7 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
               : job.presetTool
                 ? buildPresetToolPrompt(job)
                 : job.softMask ? buildBlendPrompt(job.prompt) : job.prompt);
-          payload = await sendEdit({ images: baseImages, mask: inverted, prompt: editPrompt, size, count });
+          payload = await sendEdit({ images: baseImages, mask: inverted, prompt: editPrompt, size, count, modelOverride: effectiveModel });
         } else {
           const base = canvas && (canvas.width !== apiSize.width || canvas.height !== apiSize.height)
             ? await sharp(pngBytes).resize(apiSize.width, apiSize.height, { fit: 'fill' }).png().toBuffer()
@@ -1075,7 +1106,7 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
               : job.presetTool
                 ? buildPresetToolPrompt(job)
                 : job.softMask ? buildBlendPrompt(job.prompt) : job.prompt);
-          payload = await sendEdit({ images: baseImages, prompt: editPrompt, size, count });
+          payload = await sendEdit({ images: baseImages, prompt: editPrompt, size, count, modelOverride: effectiveModel });
         }
 
         const collected = images || await collectImages(payload);
@@ -1158,13 +1189,15 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
           const canvasLong = Math.max(canvas.width, canvas.height);
           if (usedLong < canvasLong * 0.95) {
             const factor = (canvasLong / usedLong).toFixed(1);
-            smallSizeNote = `本次按 ${size} 生成，再放大 ${factor} 倍贴到画布：这个渠道只认 1024 这一档标准尺寸，`
-              + '比例是对的（接缝不会错位），但延伸区的细节会比原图软。'
-              + '想更清楚需要换一个能接受大尺寸的渠道。';
+            const areaWord = job.operation === 'expand' ? '延伸区' : '画面';
+            const reason = usedLong <= 1024
+              ? '当前渠道只认 1024 这一档标准尺寸'
+              : `当前渠道按 ${usedLong} 档上限生成`;
+            smallSizeNote = `本次按 ${size} 生成，再放大 ${factor} 倍贴回画布（${reason}），比例一致但${areaWord}细节会略软。`;
           }
         }
         return { taskId, resultUrls: urls, size, notice: [downshiftFrom ? `当前渠道在 ${downshiftFrom} 这种大尺寸下没有可用上游，已按 ${size} 生成再放大到画布，细节会比原图软一些。` : '', smallSizeNote, expandNotice].filter(Boolean).join(' '),
-          cost: { channel: 'openai', label: '中转站', model, imageCount: urls.length || 1 } };
+          cost: { channel: 'openai', label: '中转站', model: effectiveModel, imageCount: urls.length || 1 } };
       } catch (error) {
         if (error && error.sizeRejected) {
           // 比例被改写 = 这个渠道不认自定义尺寸。记住这件事，并把标准档提前到
@@ -1260,4 +1293,4 @@ function createOpenAiCompatProvider({ fetchImpl = fetch, baseUrl, apiKey, model 
   return { submit, poll, download, listModels, model, root };
 }
 
-module.exports = { createOpenAiCompatProvider, normalizeBaseUrl, DEFAULT_ALLOWED_SIZES, aspectForCanvas, aspectBox, ratioValue };
+module.exports = { createOpenAiCompatProvider, normalizeBaseUrl, DEFAULT_ALLOWED_SIZES, aspectForCanvas, aspectBox, ratioValue, resolveAuto4kModel };

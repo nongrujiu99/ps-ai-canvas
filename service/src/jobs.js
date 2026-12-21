@@ -42,14 +42,23 @@ function createJobManager({ provider, providerFactory, now = Date.now, sleep = (
   function publicState(job) {
     // hasOrigin 让面板知道「这次有没有可比的原图」。纯生成（generate）没有底稿，
     // 面板就不该画一个拖不动的对比滑块——那比没有还糟。
-    return { jobId: job.id, status: job.status, resultCount: job.status === 'succeeded' ? job.results.length : 0, errorCode: job.errorCode, errorMessage: job.errorMessage || '', notice: job.notice || '', seed: job.seed === undefined ? null : job.seed, hasOrigin: !!job.origin };
+    const state = { jobId: job.id, status: job.status, resultCount: job.status === 'succeeded' ? job.results.length : 0, errorCode: job.errorCode, errorMessage: job.errorMessage || '', notice: job.notice || '', seed: job.seed === undefined ? null : job.seed, hasOrigin: !!job.origin };
+    if (job.status === 'succeeded' && Array.isArray(job.textLayers)) {
+      state.textLayers = job.textLayers;
+    }
+    return state;
   }
 
   // 成功时把成本拼进 notice（面板原本就会显示这一行，不用改 UI）。
   // 只加一次：完整重跑会新建 job，只重下（recover）复用旧 job，都不该重复报。
   function noteCost(job, poll) {
     if (job.costNoted) return;
-    if (poll && poll.cost) job.cost = poll.cost;
+    if (poll && poll.cost) {
+      const actualUsd = job.cost && job.cost.actualUsd;
+      job.cost = (typeof actualUsd === 'number' && actualUsd > 0 && poll.cost.actualUsd === undefined)
+        ? { ...poll.cost, actualUsd }
+        : poll.cost;
+    }
     const line = cost.describe(job.cost);
     if (line) job.notice = job.notice ? job.notice + ' ' + line : line;
     job.costNoted = true;
@@ -115,6 +124,7 @@ function createJobManager({ provider, providerFactory, now = Date.now, sleep = (
       // 供应商实际用的种子要跟着结果回面板：留空时是服务端摇的随机数，用户只有
       // 知道这个数才能把满意的那张再出一遍。
       if (submitted.seed !== undefined) job.seed = submitted.seed;
+      if (Array.isArray(submitted.textLayers)) job.textLayers = submitted.textLayers;
       if (job.cancelled) return;
       job.status = 'running';
       while (!job.cancelled) {
@@ -133,6 +143,7 @@ function createJobManager({ provider, providerFactory, now = Date.now, sleep = (
           const results = await collectResults(job, job.resultUrls);
           if (job.cancelled) return;
           job.results = results;
+          if (Array.isArray(poll.textLayers)) job.textLayers = poll.textLayers;
           job.status = 'succeeded';
           job.resultUrls = null;
           job.fetchResult = null;

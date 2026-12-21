@@ -127,8 +127,8 @@ font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",syst
 | 14 | 600 | 面板标题 `h1`、设置页标题 `h2` |
 | 13 | 400 | 正文基准、`textarea`、设置页普通输入 |
 | 12.5 | 400/600 | 模式按钮、设置页 `input/select` |
-| 12 | 400 | 高级选项表格行、表格内控件、`seg`、设置页操作按钮 |
-| 11.5 | 400 | 渠道信号行、折叠条 `summary`、状态行、说明 `note`、预览卡按钮、占位标签 |
+| 12 | 400/600 | 高级选项表格行、表格内控件、`seg`、设置页操作按钮、预览卡应用按钮（600） |
+| 11.5 | 400 | 渠道信号行、折叠条 `summary`、状态行、说明 `note`、占位标签 |
 | 11 | 400/600 | 字段标签（600）、`hint-chip`、分组标题 `h3`（600,`.06em`）、`mini` 按钮、`hint`、文档副标 |
 | 10 | 600 | 卡片序号角标（`.08em`）、锁定徽章 |
 
@@ -198,7 +198,7 @@ font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",syst
 | **高级选项表 `.advanced-fields`** | 每行 `label`：名称靠左、控件靠右（宽 112px）、行间 1px 线 | 只放**有强绑条件的低频开关**（如 UXP 额外请求确认）；一项都不可见时整块 `details` 由 JS 收起，不留空壳 |
 | **主操作 `.primary`** | 琥珀实心，`--accent-text` 字，圆角 8，`padding 11px 12px` | 一个视图内**只允许一个** `.primary`。生成中的「停止」降级为 `.quiet` 窄按钮靠右（补救动作不与主动作平分视线） |
 | **状态行 `.status`** | `role="status"`，`:not(:empty)` 时左侧 2px 指示条 | 语义 class：`.ok` / `.warn` / `.error` 同时改文字色与指示条色。空内容时不留孤线 |
-| **结果卡 `.previews` / `.preview`** | 容器 `data-count` 控制列数（1 列 / 2 列），图 `object-fit:contain`，左上 `.idx` 角标，右上 `.preview-zoom` 放大键，底部整宽按钮 | 卡片**复用不重建**；图按真实比例显示，不裁切；悬停按钮变琥珀。**图本身就是入口**（`cursor:zoom-in`，点开预览层）；放大键只是给「看不出图能点」的人留的第二入口，不能替代点图 |
+| **结果卡 `.previews` / `.preview`** | 容器 `data-count` 控制列数（1 列 / 2 列），图 `object-fit:contain`，左上 `.idx` 角标，右上 `.preview-zoom` 放大键，底部整宽「应用」按钮（`--accent-veil` 底 + 1px `var(--accent)` 顶边 + `--text-bright` 12px/600） | 卡片**复用不重建**；图按真实比例显示，不裁切；悬停按钮转实心琥珀；不引入第二个 `.primary` 实心按钮，同时在深灰/PS 灰面板下保持一眼可点。**图本身就是入口**（`cursor:zoom-in`，点开预览层）；放大键只是给「看不出图能点」的人留的第二入口，不能替代点图 |
 | **结果预览 `.viewer` / `.compare`** | 覆盖层，头部复用 `.settings-head`（标题 + 右侧 `.viewer-tools`：`.mini` 切换 + 关闭 `.icon`）。有原图时是 `.compare`：`.compare-before` 在文档流里定容器大小，`.compare-reveal` 按 `--cmp-x` 裁切，里面 `.compare-after` 宽度取 `--cmp-w`；竖线 `.compare-handle` + 两个角标；下方 `.compare-bar` 里一条 `.compare-range` + `.hint` | 两层图**必须严格同宽**：`--cmp-w` 由 `compare-view.js` 写成像素值（百分比会被裁切框压扁，`clip-path` 在 UXP 上不保证支持）。没有原图（纯生成）时**不画滑块**，退化成 `.viewer-photo` 单图并说明原因。Esc 关闭、方向键每次 2%；关闭时摘掉 `src` 释放内存 |
 | **生成占位 `.preview-placeholder`** | `.ph-ring` 转圈 + `.ph-label` + `.ph-note` + 扫描线 | 占位高度固定 190px，避免出现结果时面板跳动 |
 | **设置页 `.settings`** | 流式切换视图（打开时隐藏 `#main-view`，无固定高度限制），`.settings-head` + 若干 `.group` | 三组：图像渠道（用户真实目的在前）、本地服务（平时不用管）、外观（最后，改一次就不再动）。「图像渠道」组内顺序固定为：**协议徽章（组标题右侧） → 渠道按钮网格 `.channel-grid`（全部已配 Gemini/第三方渠道 + FLUX + 新增渠道） → 当前选中渠道编辑区 → 操作按钮**。渠道全部采用按钮切换（无下拉框），模型启用采用满宽等分 `.model-pick-track` 点击点亮，支持自定义模型 ID 与删除渠道。 |
@@ -222,7 +222,7 @@ font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",syst
 工作区
   ├ 画面描述（label + hint-chip + textarea；放大「超分」时整块隐藏——那条路不吃描述）
   ├ 模式专属区（如扩图的倍率十字；仅当前模式可见）
-  ├ 参数行（质量 / 整张重绘 / 产品精修强度 / 人像精修强度 / 放大方式 / 输出档位 / 层数，常显一行；质量用于编辑/产品精修/人像精修/溶图/抠图/分层、整张重绘仅普通编辑、产品精修强度仅产品精修、人像精修强度仅人像精修、放大方式与输出档位仅放大、层数仅分层；都不可见时整块收起）
+  ├ 参数行（质量 / 整张重绘 / 产品精修强度 / 人像精修强度 / 放大方式 / 输出档位 / 层数 / 分层方式，常显一行；质量用于编辑/产品精修/人像精修/溶图/抠图/分层/提字分层、整张重绘仅普通编辑、产品精修强度仅产品精修、人像精修强度仅人像精修、放大方式与输出档位仅放大、层数仅分层、分层方式仅提字分层；都不可见时整块收起）
   ├ 背景与保护选区行（产品精修显示「换纯白底」，有选区时产品/人像精修显示「选区保护」锁死原图像素）
   ├ 增强强度行（仅「放大 → 重绘」可见：轻 / 标准 / 强；独立一行 param-row，超分时整块收起）
   ├ 更多选项（details 折叠，只有条件项在里面；无可见项时整块收起）
@@ -268,6 +268,7 @@ font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",syst
 | `upscale` 放大 | 整张画布（不需要选区） | 全图重建到 2K/4K 档 | **新文档**，原文档不动 |
 | `cutout` 抠图 | 整张画布（不需要选区） | 主体保留、背景变透明（真 alpha PNG） | 新图层（透明底），原图层不动 |
 | `decompose` 分层 | 整张画布（不需要选区） | 按层数拆成 3~6 张透明底图 | **一次成 N 层**，一撤销回原样；结果区只给一个「应用全部 N 层」 |
+| `extractText` 提字分层 | 整张画布或选区 | 识别文字属性并无痕擦除文字区，可选抠出主体 | **一次建组**（无字底图 + 可选主体层 + N 个原生可编辑文字图层），一撤销回原样 |
 
 **「生成」已随 v1.23 整体下线**：服务端 `OPERATIONS` 里没有 `generate`，旧面板发过来直接
 `INVALID_OPERATION`。面板不再有第五个模式，`#count`（候选数量）/`#seed`（随机种子）/
@@ -580,6 +581,10 @@ node --test hosts/cep/test/*.test.js hosts/uxp/test/*.test.js
 | v1.25.6 | 2026-12-18 | **280px 并排打包 + 能力驱动显隐/置灰 + 纯净等待态**：① `.param-row label.wide` 由 `1.6` 调为 `1.35`、`.check-box` 水平内边距收至 `8px`，双端新增 `syncParamRowPacking()`，当质量档因模型不支持而隐藏时自动将上下各 1 项并排合并为单排，确保 280px 默认基准下零文本溢出与零孤立双排；② 质量档按「协议 + 模型能力」动态显隐（仅原生 v1beta + 香蕉 3 展示），不支持透明底或放大协议时主按钮前置置灰提示；③ 移除 `.preview-placeholder::after` 琥珀渐变扫光条与 `@keyframes ph-sweep`，保持纯净暗房纯色底；④ PS 灰主题琥珀提亮至 `#ffb84d` / `rgba(255,184,77,.26)`，`.note` 升级为暗房微提示条。 |
 | v1.25.7 | 2026-12-18 | **15 入口全景升级 + 暗房动效 + 统一输入条与工作流闭环**：① 顶部 `.modes` 扩展至 15 个工具（7 固定 + 第 8 格「更多」展开抽屉与拖拽重排），新增 7 个专用修图入口（去杂物/换背景/调色/重打光/修复/改字/翻译）及条件必填联动；② 新增 `hosts/shared/motion.js` 实现自定义暗房下拉/分段滑块/点阵等待画布（无扫光）/对比竖线弹性阻尼与区块眉标 `.sec-head`；③ 主面板新增统一输入条 `#input-strip`（`合并可见 | 当前图层` + 条件参考图行含三态防重抓与同层碰撞拦截）；④ 补齐 `#viewer-apply`（支持 `Enter`）、`#history-replay` 参数回填及设置页 5 类模板 JSON 导出/导入。 |
 | v1.26.0 | 2026-12-19 | **v1.26.0 封版与防误解标识优化**：① 已挂载参考图行 `#ref-bar` 左侧补齐带琥珀圆点 `.src-label.is-on` 的「参考」标签，切换底图来源时在 `#status` 明确播报动态语义；② 「消除 / 换字 / 翻译」在非原生协议下前后端硬限制，并修复 OpenAI 通用协议 `editMasked` alpha 遮罩编码与回图锁死。 |
+| v1.26.1 | 2026-12-20 | **新增「提字分层」（`extractText`）入口**：① `.modes` 新增第 16 格 `extractText`（收入「更多」抽屉并支持拖拽排序）；② 参数行新增 `#extract-depth-row`（`#extract-depth`：`底图·文字层` / `背景·主体·文字`）与 `#extract-text-note` 说明条，与 `#quality-row` 并排常显；③ 应用结果一次性新建图层组（无字底图 + 可选透明主体 + 原生可编辑 `TextLayer`），单次撤销还原；零新增 CSS token、字号或圆角。 |
+| v1.26.2 | 2026-12-21 | **增强预览卡片底部「应用」按钮可视性**：在不引入第二个 `.primary` 实心按钮的前提下，将 `.preview button` 与 `.apply-all button` 从低对比灰底（`--surface-3` + 11.5px 细字）调整为全局统一的轻量琥珀强调态（`--accent-veil` 底 + 1px `var(--accent)` 边界 + `--text-bright` 12px/600 + `10px 8px` 内边距），悬停转实心琥珀。零新增字号、圆角、间距或字面色值。 |
+| v1.26.3 | 2026-12-22 | **新增「洗图」电商场景洗图入口（`variation`）**：① `.modes` 新增第 17 格 `variation`（按钮文案「洗图」，收入「更多」抽屉并支持拖拽排序）；② 参数行新增 `#variation-strength-row`（`洗图强度`：`微改·过查重` 默认 / `换搭·换景道具` / `重构·同风重拍`，`wide`）、`#variation-text-row`（`海报文字`：`保留文字` 默认 / `去除文字`，标准列宽与 `#quality-row` 中缝对齐），「固定内容」升级为独立满宽 4 格可多选胶囊组 `#variation-keep-row` / `#variation-keep`（`.segmented[data-count="4"]`：`构图`［默认亮］ / `商品`［默认亮］ / `人像` / `色调` + 右侧 `#variation-keep-hint` 实时已锁摘要，全不选=自由重绘），并保留 `#variation-extra-row` 及有选区时联动的「锁选区内容」（`protectMask` 像素零改动回贴）。零新增 CSS token、字号或圆角。 |
+| v1.27.0 | 2026-12-22 | **v1.27.0 封版**：聚合「提字分层（`extractText`）」、「电商洗图（`variation` 4 项多选保留维度 + NB3 451 安全回退）」、卡片应用按钮轻琥珀强调态与中转站真实扣费/余额核对。 |
 
 ---
 

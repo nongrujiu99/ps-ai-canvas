@@ -98,3 +98,16 @@ test('单一价模型忽略档位', () => {
   assert.equal(perImageUsd('openai', 'gemini-3.1-flash-image', '4K'), 0.039);
   assert.equal(perImageUsd('openai', 'gemini-3-pro-image', '4K'), 0.134);
 });
+
+test('extractText 混合模型（如擦字降级 NB2 + 主体抠图 NB Pro）按 models 逐项累加公开价估算', () => {
+  const mixed = describe({
+    channel: 'openai',
+    label: 'gemini',
+    model: 'gemini-3.1-flash-image',
+    models: ['gemini-3.1-flash-image', 'gemini-3-pro-image'],
+    imageCount: 2,
+    tier: '2K'
+  });
+  // 0.039 + 0.134 = 0.173 USD -> ¥1.16（0.039*2 会少报成 ¥0.52）
+  assert.match(mixed, /¥1\.16/);
+});

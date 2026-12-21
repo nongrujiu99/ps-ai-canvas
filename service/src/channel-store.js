@@ -30,7 +30,8 @@ const FIXED_ROUTES = {
   expand: 'bfl',
   upscale: 'gemini',
   cutout: 'gemini',
-  decompose: 'gemini'
+  decompose: 'gemini',
+  extractText: 'gemini'
 };
 
 const ROUTE_OVERRIDES = (function readRouteOverrides() {

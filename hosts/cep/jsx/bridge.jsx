@@ -759,6 +759,365 @@ Studio.applyLayers = function (resultPaths, snapshot) {
     });
 };
 
+Studio.buildFontMap = function () {
+    var byPs = {};
+    var list = [];
+    try {
+        var fonts = app.fonts;
+        for (var i = 0; i < fonts.length; i++) {
+            var f = fonts[i];
+            var ps = f.postScriptName;
+            if (!ps) continue;
+            var entry = {
+                ps: String(ps),
+                family: String(f.family || ''),
+                style: String(f.style || ''),
+                name: String(f.name || '')
+            };
+            byPs[entry.ps.toLowerCase()] = entry;
+            list.push(entry);
+        }
+    } catch (_) {}
+    return { byPs: byPs, list: list };
+};
+
+Studio.pickPostScriptFont = function (text, style, weight, fontMap) {
+    var hasCJK = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(String(text || ''));
+    var bold = weight === 'bold';
+    var byPs = (fontMap && fontMap.byPs) || {};
+    var list = (fontMap && fontMap.list) || [];
+    var candidates = [];
+    if (hasCJK) {
+        if (style === 'serif') {
+            candidates = ['SimSun', 'NSimSun', 'SongtiSC-Regular', 'STSong', 'SourceHanSerifCN-Regular', 'FangSong'];
+        } else if (style === 'handwriting') {
+            candidates = ['KaiTi', 'STKaiti', 'KaitiSC-Regular', 'STXingkai', 'FZShuTi'];
+        } else if (bold) {
+            candidates = ['MicrosoftYaHei-Bold', 'MicrosoftYaHeiBold', 'MicrosoftYaHeiUI-Bold', 'MicrosoftYaHeiUIBold', 'PingFangSC-Semibold', 'SourceHanSansCN-Bold', 'NotoSansCJKsc-Bold', 'DengXian-Bold', 'DengXianBold', 'SimHei', 'MicrosoftYaHei'];
+        } else {
+            candidates = ['MicrosoftYaHei', 'MicrosoftYaHeiUI', 'PingFangSC-Regular', 'SourceHanSansCN-Regular', 'NotoSansCJKsc-Regular', 'DengXian', 'SimHei'];
+        }
+    } else {
+        if (style === 'serif') {
+            candidates = bold ? ['TimesNewRomanPS-BoldMT', 'Georgia-Bold', 'TimesNewRomanPSMT'] : ['TimesNewRomanPSMT', 'Georgia', 'SimSun'];
+        } else if (style === 'mono') {
+            candidates = ['Consolas', 'CourierNewPSMT', 'Menlo-Regular'];
+        } else if (style === 'handwriting') {
+            candidates = ['SegoeScript', 'BrushScriptMT', 'KaiTi', 'ArialMT'];
+        } else if (bold) {
+            candidates = ['Arial-BoldMT', 'HelveticaNeue-Bold', 'SegoeUI-Bold', 'MicrosoftYaHei-Bold', 'MicrosoftYaHeiBold', 'ArialMT'];
+        } else {
+            candidates = ['ArialMT', 'HelveticaNeue', 'SegoeUI', 'MicrosoftYaHei'];
+        }
+    }
+    var i;
+    for (i = 0; i < candidates.length; i++) {
+        var hit = byPs[candidates[i].toLowerCase()];
+        if (hit) return { ps: hit.ps, isBold: /bold|black|heavy|semibold|demibold|simhei/i.test(hit.ps + ' ' + hit.style) };
+    }
+    if (bold) {
+        var familyPattern = hasCJK ? /yahei|微软雅黑|pingfang|sourcehan|notosans|dengxian|等线|simhei|黑体/i : /arial|helvetica|segoe|yahei/i;
+        for (i = 0; i < list.length; i++) {
+            var e = list[i];
+            if (familyPattern.test(e.family + ' ' + e.ps) && /bold|black|heavy|semibold|demibold/i.test(e.style + ' ' + e.ps)) {
+                return { ps: e.ps, isBold: true };
+            }
+        }
+    }
+    if (hasCJK) {
+        for (i = 0; i < list.length; i++) {
+            var cjk = list[i];
+            if (/yahei|微软雅黑|pingfang|simhei|simsun|song|hei|kai|sourcehan|notosans|dengxian/i.test(cjk.ps + ' ' + cjk.family)) {
+                return { ps: cjk.ps, isBold: /bold|black|heavy|simhei/i.test(cjk.ps + ' ' + cjk.style) };
+            }
+        }
+    }
+    return { ps: '', isBold: false };
+};
+
+Studio.hexToRgbTriplet = function (hex) {
+    var clean = String(hex || '#111111').replace(/^#/, '');
+    if (!/^[0-9a-f]{6}$/i.test(clean)) return { r: 17, g: 17, b: 17 };
+    return {
+        r: parseInt(clean.slice(0, 2), 16),
+        g: parseInt(clean.slice(2, 4), 16),
+        b: parseInt(clean.slice(4, 6), 16)
+    };
+};
+
+Studio.applyTextSpansAM = function (rawText, spans, fontSize, fontStyle, fontMap) {
+    try {
+        var desc = new ActionDescriptor();
+        var ref = new ActionReference();
+        ref.putEnumerated(charIDToTypeID('TxLr'), charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
+        desc.putReference(charIDToTypeID('null'), ref);
+        var txDesc = new ActionDescriptor();
+        txDesc.putString(charIDToTypeID('Txt '), rawText);
+        var list = new ActionList();
+        var offset = 0;
+        for (var i = 0; i < spans.length; i++) {
+            var sp = spans[i];
+            var spText = String((sp && sp.text) || '').replace(/\r\n/g, '\n').replace(/\n/g, '\r');
+            if (!spText) continue;
+            var picked = Studio.pickPostScriptFont(spText, fontStyle || 'sans', sp.fontWeight || 'normal', fontMap);
+            var rgb = Studio.hexToRgbTriplet(sp.color);
+            var rangeDesc = new ActionDescriptor();
+            rangeDesc.putInteger(charIDToTypeID('From'), offset);
+            rangeDesc.putInteger(charIDToTypeID('T   '), offset + spText.length);
+            var styleDesc = new ActionDescriptor();
+            if (picked.ps) styleDesc.putString(stringIDToTypeID('fontPostScriptName'), picked.ps);
+            styleDesc.putUnitDouble(charIDToTypeID('Sz  '), charIDToTypeID('#Pxl'), fontSize);
+            if (sp.fontWeight === 'bold' && !picked.isBold) {
+                styleDesc.putBoolean(stringIDToTypeID('syntheticBold'), true);
+            }
+            var clrDesc = new ActionDescriptor();
+            clrDesc.putDouble(charIDToTypeID('Rd  '), rgb.r);
+            clrDesc.putDouble(charIDToTypeID('Grn '), rgb.g);
+            clrDesc.putDouble(charIDToTypeID('Bl  '), rgb.b);
+            styleDesc.putObject(charIDToTypeID('Clr '), charIDToTypeID('RGBC'), clrDesc);
+            rangeDesc.putObject(charIDToTypeID('TxtS'), charIDToTypeID('TxtS'), styleDesc);
+            list.putObject(charIDToTypeID('Txtt'), rangeDesc);
+            offset += spText.length;
+        }
+        if (!offset) return;
+        txDesc.putList(charIDToTypeID('Txtt'), list);
+        desc.putObject(charIDToTypeID('T   '), charIDToTypeID('TxLr'), txDesc);
+        executeAction(charIDToTypeID('setd'), desc, DialogModes.NO);
+    } catch (_) {}
+};
+
+Studio.applySubtleDropShadow = function () {
+    try {
+        var desc = new ActionDescriptor();
+        var ref = new ActionReference();
+        ref.putProperty(charIDToTypeID('Prpr'), charIDToTypeID('Lefx'));
+        ref.putEnumerated(charIDToTypeID('Lyr '), charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
+        desc.putReference(charIDToTypeID('null'), ref);
+        var lefx = new ActionDescriptor();
+        lefx.putUnitDouble(charIDToTypeID('Scl '), charIDToTypeID('#Prc'), 100);
+        var drsh = new ActionDescriptor();
+        drsh.putBoolean(charIDToTypeID('enab'), true);
+        drsh.putEnumerated(charIDToTypeID('Md  '), charIDToTypeID('BlnM'), charIDToTypeID('Mltp'));
+        var clr = new ActionDescriptor();
+        clr.putDouble(charIDToTypeID('Rd  '), 0);
+        clr.putDouble(charIDToTypeID('Grn '), 0);
+        clr.putDouble(charIDToTypeID('Bl  '), 0);
+        drsh.putObject(charIDToTypeID('Clr '), charIDToTypeID('RGBC'), clr);
+        drsh.putUnitDouble(charIDToTypeID('Opct'), charIDToTypeID('#Prc'), 48);
+        drsh.putBoolean(charIDToTypeID('uglg'), true);
+        drsh.putUnitDouble(charIDToTypeID('lagl'), charIDToTypeID('#Ang'), 120);
+        drsh.putUnitDouble(charIDToTypeID('Dstn'), charIDToTypeID('#Pxl'), 2);
+        drsh.putUnitDouble(charIDToTypeID('Ckmt'), charIDToTypeID('#Pxl'), 0);
+        drsh.putUnitDouble(charIDToTypeID('blur'), charIDToTypeID('#Pxl'), 6);
+        drsh.putUnitDouble(charIDToTypeID('Nose'), charIDToTypeID('#Prc'), 0);
+        lefx.putObject(charIDToTypeID('DrSh'), charIDToTypeID('DrSh'), drsh);
+        desc.putObject(charIDToTypeID('T   '), charIDToTypeID('Lefx'), lefx);
+        executeAction(charIDToTypeID('setd'), desc, DialogModes.NO);
+    } catch (_) {}
+};
+
+Studio.applyTextLayers = function (resultPaths, textLayers, snapshot) {
+    return Studio.safe(function () {
+        if (!app.documents.length) Studio.fail('STALE_DOCUMENT', '原文档已关闭，无法应用提字分层结果。');
+        var target = app.activeDocument;
+        var current = Studio.context(target);
+        if (current.documentId !== snapshot.documentId)
+            Studio.fail('STALE_DOCUMENT', '这批结果属于另一个文档，请回到生成它的那个文档再点应用。');
+        if (current.width !== snapshot.width || current.height !== snapshot.height)
+            Studio.fail('STALE_DOCUMENT', '画布尺寸在等待期间变了（改过画布大小或裁切过），结果没法对齐，请重新生成。');
+
+        var paths = resultPaths || [];
+        if (!paths.length) Studio.fail('NO_PREVIEW', '没有可应用的无字底图结果。');
+        var items = textLayers || [];
+        var opened = [];
+        var created = [];
+        var group = null;
+        var priorHistory = null;
+        try { priorHistory = target.activeHistoryState; } catch (_) { priorHistory = null; }
+        var prevRuler = app.preferences.rulerUnits;
+        var prevType = app.preferences.typeUnits;
+        try {
+            app.preferences.rulerUnits = Units.PIXELS;
+            app.preferences.typeUnits = TypeUnits.PIXELS;
+            group = target.layerSets.add();
+            group.name = 'AI 图像工坊 提字分层';
+
+            for (var i = 0; i < paths.length; i++) {
+                var file = File(paths[i]);
+                if (!file.exists) Studio.fail('RESULT_MISSING', '第 ' + (i + 1) + ' 层图像文件不存在。');
+                var source = app.open(file);
+                opened.push(source);
+                var w = Math.round(source.width.as('px'));
+                var h = Math.round(source.height.as('px'));
+                if (Math.abs(w - current.width) > 2 || Math.abs(h - current.height) > 2) {
+                    source.close(SaveOptions.DONOTSAVECHANGES);
+                    Studio.fail('RESULT_SIZE', '第 ' + (i + 1) + ' 层图像尺寸与画布不同，无法应用。');
+                }
+                var imgLayer = source.activeLayer.duplicate(target, ElementPlacement.PLACEATBEGINNING);
+                app.activeDocument = target;
+                imgLayer.name = i === 0 ? '无字底图' : (i === 1 ? '前景主体' : '图像层 ' + (i + 1));
+                imgLayer.move(group, ElementPlacement.INSIDE);
+                created.push(imgLayer);
+                try { source.close(SaveOptions.DONOTSAVECHANGES); } catch (_) {}
+                app.activeDocument = target;
+            }
+
+            var fontMap = Studio.buildFontMap();
+            var createdText = [];
+            for (var t = items.length - 1; t >= 0; t--) {
+                var item = items[t];
+                var rawText = String((item && item.text) || '').replace(/\r\n/g, '\n').replace(/\n/g, '\r');
+                if (!rawText) continue;
+                var tl = group.artLayers.add();
+                tl.kind = LayerKind.TEXT;
+                var shortName = rawText.replace(/\r/g, ' ');
+                if (shortName.length > 14) shortName = shortName.slice(0, 14) + '…';
+                tl.name = '文字 · ' + shortName;
+                var ti = tl.textItem;
+                ti.kind = TextType.POINTTEXT;
+                var fontSize = Math.max(8, Number(item.fontSize) || 24);
+                ti.size = UnitValue(fontSize, 'px');
+                var hex = String(item.color || '#111111').replace(/^#/, '');
+                if (/^[0-9a-f]{6}$/i.test(hex)) {
+                    var solid = new SolidColor();
+                    solid.rgb.hexValue = hex.toUpperCase();
+                    ti.color = solid;
+                }
+                var picked = Studio.pickPostScriptFont(rawText, item.fontStyle || 'sans', item.fontWeight || 'normal', fontMap);
+                if (picked.ps) {
+                    try { ti.font = picked.ps; } catch (_) {}
+                }
+                if (item.fontWeight === 'bold' && !picked.isBold) {
+                    try { ti.fauxBold = true; } catch (_) {}
+                }
+                ti.justification = item.align === 'center' ? Justification.CENTER
+                    : item.align === 'right' ? Justification.RIGHT
+                        : Justification.LEFT;
+                ti.position = [UnitValue(Number(item.left) || 0, 'px'), UnitValue((Number(item.top) || 0) + fontSize, 'px')];
+                ti.contents = rawText;
+
+                if (item.spans && item.spans.length > 1) {
+                    target.activeLayer = tl;
+                    Studio.applyTextSpansAM(rawText, item.spans, fontSize, item.fontStyle || 'sans', fontMap);
+                    try {
+                        ti.justification = item.align === 'center' ? Justification.CENTER
+                            : item.align === 'right' ? Justification.RIGHT
+                                : Justification.LEFT;
+                    } catch (_) {}
+                }
+
+                var boxTgtL = Number(item.left) || 0;
+                var boxTgtR = Number(item.right) || boxTgtL;
+                try {
+                    var b = tl.bounds;
+                    var curL = b[0].as('px');
+                    var curT = b[1].as('px');
+                    var curR = b[2].as('px');
+                    var curB = b[3].as('px');
+                    var curW = curR - curL;
+                    var tgtL = boxTgtL;
+                    var tgtT = Number(item.top) || 0;
+                    var tgtR = Number(item.right) || (tgtL + curW);
+                    var tgtB = Number(item.bottom) || (tgtT + (curB - curT));
+                    var tgtW = tgtR - tgtL;
+                    boxTgtR = tgtR;
+                    var angleAbs = Math.abs(Number(item.angle) || 0);
+                    var minShrinkRatio = angleAbs >= 2 ? 0.50 : 0.72;
+                    if (curW > 0 && tgtW > 20 && curW > tgtW * 1.12) {
+                        var compactRaw = String(rawText || '').replace(/\s+/g, '');
+                        if (compactRaw.length >= 5) {
+                            var hScale = Math.max(66, Math.min(96, Math.round(((tgtW * 1.02) / curW) * 100)));
+                            try {
+                                ti.horizontalScale = hScale;
+                                b = tl.bounds;
+                                curL = b[0].as('px');
+                                curT = b[1].as('px');
+                                curR = b[2].as('px');
+                                curB = b[3].as('px');
+                                curW = curR - curL;
+                            } catch (_) {}
+                        }
+                        if (curW > tgtW * 1.12) {
+                            var minFitSize = Math.max(8, Math.round(fontSize * minShrinkRatio));
+                            var fitSize = Math.max(minFitSize, Math.round(fontSize * ((tgtW * 1.02) / curW)));
+                            if (fitSize < fontSize) {
+                                fontSize = fitSize;
+                                if (item.spans && item.spans.length > 1) {
+                                    target.activeLayer = tl;
+                                    Studio.applyTextSpansAM(rawText, item.spans, fontSize, item.fontStyle || 'sans', fontMap);
+                                    try {
+                                        ti.justification = item.align === 'center' ? Justification.CENTER
+                                            : item.align === 'right' ? Justification.RIGHT
+                                                : Justification.LEFT;
+                                    } catch (_) {}
+                                } else {
+                                    ti.size = UnitValue(fontSize, 'px');
+                                }
+                                b = tl.bounds;
+                                curL = b[0].as('px');
+                                curT = b[1].as('px');
+                                curR = b[2].as('px');
+                                curB = b[3].as('px');
+                            }
+                        }
+                    }
+                    if (curR > curL && curB > curT) {
+                        // 目标框是紧密贴合文字的包围盒：以几何中心对齐，避免字体微差被单边放大成整体左/右偏移
+                        var dx = ((tgtL + tgtR) / 2) - ((curL + curR) / 2);
+                        var dy = ((tgtT + tgtB) / 2) - ((curT + curB) / 2);
+                        if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) {
+                            tl.translate(UnitValue(dx, 'px'), UnitValue(dy, 'px'));
+                        }
+                    }
+                } catch (_) {}
+
+                var angle = Number(item.angle) || 0;
+                if (Math.abs(angle) >= 2) {
+                    try { tl.rotate(angle, AnchorPosition.MIDDLECENTER); } catch (_) {}
+                }
+                if (boxTgtL >= 4 && boxTgtR <= current.width - 4) {
+                    try {
+                        var fb = tl.bounds;
+                        var fL = fb[0].as('px');
+                        var fR = fb[2].as('px');
+                        if (fR > fL && (fR - fL) <= current.width - 8) {
+                            if (fL < 4) tl.translate(UnitValue(4 - fL, 'px'), UnitValue(0, 'px'));
+                            else if (fR > current.width - 4) tl.translate(UnitValue((current.width - 4) - fR, 'px'), UnitValue(0, 'px'));
+                        }
+                    } catch (_) {}
+                }
+                if (item.hasShadow) {
+                    target.activeLayer = tl;
+                    Studio.applySubtleDropShadow();
+                }
+                created.push(tl);
+                createdText.push({ layerId: tl.id, layerName: tl.name });
+            }
+
+            app.activeDocument = target;
+            return {
+                documentId: target.id,
+                groupId: group ? group.id : null,
+                groupName: group ? group.name : 'AI 图像工坊 提字分层',
+                imageCount: paths.length,
+                textCount: createdText.length,
+                operation: 'extractText'
+            };
+        } catch (error) {
+            app.activeDocument = target;
+            if (group) { try { group.remove(); } catch (_) {} }
+            for (var k = created.length - 1; k >= 0; k--) { try { created[k].remove(); } catch (_) {} }
+            if (priorHistory) { try { target.activeHistoryState = priorHistory; } catch (_) {} }
+            throw error;
+        } finally {
+            try { app.preferences.rulerUnits = prevRuler; } catch (_) {}
+            try { app.preferences.typeUnits = prevType; } catch (_) {}
+            for (var m = 0; m < opened.length; m++) { try { if (opened[m] !== target) opened[m].close(SaveOptions.DONOTSAVECHANGES); } catch (_) {} }
+            app.activeDocument = target;
+        }
+    });
+};
+
 Studio.openSeparate = function (resultPath) {
     return Studio.safe(function () {
         var file = File(resultPath);

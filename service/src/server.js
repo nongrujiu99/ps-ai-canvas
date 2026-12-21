@@ -181,7 +181,7 @@ function createServer({ jobManager, channelStore, channelTester, allowedOrigins 
         if (job.image) {
           const { pngBytes, maskBytes } = await decodeCapture(job.image, job.mask);
           originPreview = await previewPng(pngBytes);
-          const inspected = await inspectImage(pngBytes, maskBytes);
+          const inspected = await inspectImage(pngBytes, maskBytes, job.operation === 'upscale' ? { minSide: 64 } : undefined);
           // 扩图提交的范围要在计费之前核一遍。活动图层停在画布底部那条透明带上时，
           // 这个范围同样「在画布内、够大、确实有新增区」，但它是画面的一角，不是原照片。
           // 拿它做遮罩和提示词，模型会在整块画面上作画，贴回来就是一条竖条纹。
@@ -199,7 +199,15 @@ function createServer({ jobManager, channelStore, channelTester, allowedOrigins 
           // 范围是几何真值，「规则」只是 alpha 反推的前提条件。否则照片边缘带一圈描边
           // 就会被拦成「当前画面有不规则透明区域」，而用户其实什么都没做错。
           const trustBounds = job.operation === 'expand' && !!job.canvasBounds;
-          if ((job.operation === 'editWhole' || (job.operation === 'expand' && !job.mask && !trustBounds)) && !inspected.regularTransparency) {
+          // 换景（scene）和产品/人像精修经常直接输入「抠好的透明底主体图层」，
+          // 不应被当成「不规则透明区域」拦下；其余 editWhole 仍维持原护栏。
+          const allowTransparentWhole = job.operation === 'editWhole' && (
+            job.presetTool === 'scene'
+            || job.presetTool === 'variation'
+            || Boolean(job.retouchStrength)
+            || Boolean(job.portraitStrength)
+          );
+          if (((job.operation === 'editWhole' && !allowTransparentWhole) || (job.operation === 'expand' && !job.mask && !trustBounds)) && !inspected.regularTransparency) {
             throw problem('IRREGULAR_TRANSPARENCY', '当前画面有不规则透明区域，请先整理画布。');
           }
           if (job.operation === 'editMasked' && inspected.selectionKind !== 'inside') {

@@ -6,7 +6,7 @@
   'use strict';
 
   function scriptCall(name, args) {
-    if (!/^(inspect|capture|captureLayerRef|apply|applyLayers|openSeparate)$/.test(name)) throw new Error('Invalid bridge method');
+    if (!/^(inspect|capture|captureLayerRef|apply|applyLayers|applyTextLayers|openSeparate)$/.test(name)) throw new Error('Invalid bridge method');
     return 'Studio.' + name + '(' + args.map(function (arg) { return JSON.stringify(arg); }).join(',') + ')';
   }
   function hashText(str) {
@@ -215,6 +215,23 @@
         }
         return invoke('applyLayers', [paths, capture.context], 180000).then(function (value) { cleanup(); return value; },
           function (error) { cleanup(); throw error; });
+      },
+      applyTextLayers: function (previews, textLayers, capture) {
+        var list = previews || [];
+        var paths = [];
+        try {
+          for (var i = 0; i < list.length; i++) paths.push(stage(dataUrlOf(list[i])));
+        } catch (error) {
+          for (var j = 0; j < paths.length; j++) { try { fs.deleteFile(paths[j]); } catch (_) {} }
+          throw error;
+        }
+        function cleanup() {
+          for (var k = 0; k < paths.length; k++) { try { fs.deleteFile(paths[k]); } catch (_) {} }
+        }
+        return invoke('applyTextLayers', [paths, textLayers || [], capture.context], 180000).then(
+          function (value) { cleanup(); return value; },
+          function (error) { cleanup(); throw error; }
+        );
       },
       openSeparate: function (preview) {
         var path = stage(dataUrlOf(preview));

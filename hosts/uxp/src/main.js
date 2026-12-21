@@ -51,7 +51,7 @@ let lastState = null;
 let lastCtx = null;
 // 编辑子模式：'edit'（普通编辑）| 'retouch'（产品精修）| 'portrait'（人像精修）。
 let editSubmode = 'edit';
-// 专属新工具：'' | 'remove' | 'scene' | 'grade' | 'relight' | 'restore' | 'text' | 'translate'
+// 专属新工具：'' | 'remove' | 'scene' | 'grade' | 'relight' | 'restore' | 'text' | 'translate' | 'variation'
 let presetTool = '';
 
 const TOOL_NOTES = {
@@ -61,7 +61,8 @@ const TOOL_NOTES = {
   relight: '<span class="note-title">模式说明</span><b>重塑主光源方向与明暗</b> · 支持锁 Logo',
   restore: '<span class="note-title">模式说明</span><b>划痕折痕 / 上色 / 去反光</b> · 提分辨用放大',
   text: '<span class="note-title">模式说明</span><b>紧贴文字边缘框选</b> · 清除文字请用消除',
-  translate: '<span class="note-title">模式说明</span><b>整图或选区原位译图</b> · 保持原有版式<br>框选 Logo 勾保护可防长译文覆盖'
+  translate: '<span class="note-title">模式说明</span><b>整图或选区原位译图</b> · 保持原有版式<br>框选 Logo 勾保护可防长译文覆盖',
+  variation: '<span class="note-title">模式说明</span><b>电商场景洗图·构图可控微改</b> · 可框选锁商品/Logo'
 };
 
 function promptRuleFor(mode, hasRef) {
@@ -138,13 +139,18 @@ function renderPreviews(state) {
   renderHistoryBar(state);
   // 分层是「一组」结果：点哪张卡都是把 N 层一起铺上去，所以卡片上不给「应用」，
   // 改在下面一个「应用全部 N 层」。别的模式仍然一张卡一个「应用」。
-  const grouped = state.mode === 'decompose';
+  const items = state.previews || [];
+  const txtCount = (state.textLayers && state.textLayers.length) || 0;
+  const grouped = state.mode === 'decompose' || (state.mode === 'extractText' && items.length > 1);
   const applyAll = $('apply-all');
   if (applyAll) applyAll.classList.toggle('hidden', !(grouped && state.status === 'preview'));
   if (state.status !== 'preview') { box.classList.add('hidden'); return; }
   box.classList.remove('hidden');
-  const items = state.previews;
-  if (grouped && $('apply-all-btn')) $('apply-all-btn').textContent = '应用全部 ' + items.length + ' 层';
+  if (grouped && $('apply-all-btn')) {
+    $('apply-all-btn').textContent = state.mode === 'extractText'
+      ? ('应用全部（' + items.length + ' 图层 + ' + txtCount + ' 文字层）')
+      : ('应用全部 ' + items.length + ' 层');
+  }
   // 单张候选改成整宽（样式里按 data-count 切列数），否则图只占半边、还小得像缩略图。
   box.setAttribute('data-count', items.length);
   while (previewCards.length > items.length) box.removeChild(previewCards.pop().el);
@@ -169,6 +175,9 @@ function renderPreviews(state) {
     card.badge.textContent = (i < 9 ? '0' : '') + (i + 1);
     card.img.src = previewSrc(items[i]);
     card.use.classList.toggle('hidden', grouped);
+    card.use.textContent = (state.mode === 'extractText' && !grouped && txtCount > 0)
+      ? ('应用（底图 + ' + txtCount + ' 文字层）')
+      : '应用';
     // 复用卡片时用 onclick，避免 addEventListener 越叠越多。
     card.use.onclick = () => controller.accept(i).catch(showError);
     card.img.onclick = () => { updateCardFocus(i); openViewer(i); };
@@ -233,7 +242,7 @@ function updateRunButton(busyOverride) {
   const retouch = mode === 'edit' && !presetTool && editSubmode === 'retouch';
   const portrait = mode === 'edit' && !presetTool && editSubmode === 'portrait';
   const isRetouchAny = retouch || portrait;
-  const supportsProtect = isRetouchAny || (mode === 'edit' && ['scene', 'grade', 'relight', 'translate'].indexOf(presetTool) >= 0);
+  const supportsProtect = isRetouchAny || (mode === 'edit' && ['scene', 'grade', 'relight', 'translate', 'variation'].indexOf(presetTool) >= 0);
   const hasSel = !!(lastCtx && lastCtx.selectionBounds);
   if ($('retouch-white-bg-row')) {
     $('retouch-white-bg-row').classList.toggle('hidden', !retouch);
@@ -242,7 +251,7 @@ function updateRunButton(busyOverride) {
     $('retouch-protect-label').classList.toggle('hidden', !(supportsProtect && hasSel));
   }
   if ($('retouch-protect-text')) {
-    $('retouch-protect-text').textContent = portrait ? '锁五官/细节' : (presetTool === 'scene' ? '锁主体/Logo' : presetTool === 'translate' ? '锁 Logo' : '锁 Logo/文字');
+    $('retouch-protect-text').textContent = portrait ? '锁五官/细节' : (presetTool === 'scene' ? '锁主体/Logo' : presetTool === 'translate' ? '锁 Logo' : presetTool === 'variation' ? '锁选区内容' : '锁 Logo/文字');
   }
   if (typeof syncParamRowPacking === 'function') syncParamRowPacking();
   const wholeEdit = mode === 'edit' && !isRetouchAny && !presetTool && $('whole') && $('whole').checked;
@@ -250,7 +259,8 @@ function updateRunButton(busyOverride) {
   const needsSelection = needsSelMode && lastCtx && !lastCtx.selectionBounds && !busy;
   const pr = promptRuleFor(mode, !!(refState && refPolicyFor(mode)));
   const missingPrompt = !busy && pr.required && $('prompt') && !$('prompt').value.trim();
-  const blockReason = !busy ? operationBlockReason(lastChannelView, mode, presetTool) : '';
+  const layerDepth = mode === 'extractText' && $('extract-depth') ? $('extract-depth').value : '';
+  const blockReason = !busy ? operationBlockReason(lastChannelView, mode, presetTool, layerDepth) : '';
   if ($('tool-note') && mode === 'edit' && TOOL_NOTES[presetTool]) {
     if (blockReason) {
       $('tool-note').innerHTML = '<span class="note-title">需切换模型</span><b>请切到「香蕉 3 / 香蕉 2」</b> · 当前 GPT 协议下局部遮罩易误切边缘或文字变形';
@@ -349,7 +359,7 @@ function paintUpscaleRows(mode) {
     const direct = pick.querySelector('option[value="direct"]');
     if (direct) {
       direct.disabled = !!caps && !caps.upscale;
-      direct.textContent = caps && !caps.upscale ? '超分（当前模型不支持）' : '超分（保真）';
+      direct.textContent = caps && !caps.upscale ? '超分·模型不支持' : '超分·保真';
     }
     if (caps && !caps.upscale && pick.value === 'direct') pick.value = 'redraw';
   }
@@ -364,14 +374,68 @@ function paintUpscaleRows(mode) {
 }
 // 参数行自动并排打包：当质量档隐藏导致第一排只剩 1 项、且第二排（背景处理/选区保护）
 // 也只有 1 项时，自动将第二排唯一项上提到第一排并排显示并收起第二排，避免 280px 面板平白多出一排。
-const ROW2_IDS = ['retouch-white-bg-row', 'relight-strength-row', 'translate-layout-row', 'retouch-protect-label'];
+const ROW2_IDS = ['retouch-white-bg-row', 'relight-strength-row', 'translate-layout-row', 'variation-text-row', 'retouch-protect-label'];
+const VARIATION_KEEP_LABELS = { layout: '构图', subject: '商品', portrait: '人像', style: '色调' };
+function readVariationKeeps() {
+  const box = $('variation-keep');
+  if (!box) return ['layout', 'subject'];
+  const out = [];
+  const btns = box.querySelectorAll('.seg[data-keep]');
+  for (let i = 0; i < btns.length; i++) {
+    if (btns[i].classList.contains('active')) out.push(btns[i].getAttribute('data-keep'));
+  }
+  return out;
+}
+function paintVariationKeepHint() {
+  const hint = $('variation-keep-hint');
+  if (!hint) return;
+  const keeps = readVariationKeeps();
+  hint.textContent = keeps.length
+    ? '已锁：' + keeps.map((k) => VARIATION_KEEP_LABELS[k] || k).join('·')
+    : '全不选·自由重绘';
+}
+function applyVariationKeeps(val) {
+  const box = $('variation-keep');
+  if (!box) return;
+  const set = {};
+  if (Array.isArray(val)) {
+    for (const k of val) set[k] = true;
+  } else if (typeof val === 'string' && val) {
+    if (val === 'portrait') { set.layout = true; set.subject = true; set.portrait = true; }
+    else if (val === 'swap_model') { set.layout = true; set.subject = true; }
+    else if (val !== 'free') {
+      val.split(',').forEach((k) => { if (k.trim()) set[k.trim()] = true; });
+    }
+  } else {
+    set.layout = true;
+    set.subject = true;
+  }
+  const btns = box.querySelectorAll('.seg[data-keep]');
+  for (let j = 0; j < btns.length; j++) {
+    const on = !!set[btns[j].getAttribute('data-keep')];
+    btns[j].classList.toggle('active', on);
+    btns[j].setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  paintVariationKeepHint();
+}
+if ($('variation-keep')) {
+  $('variation-keep').addEventListener('click', (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('.seg[data-keep]') : null;
+    if (!btn || !$('variation-keep').contains(btn)) return;
+    const next = !btn.classList.contains('active');
+    btn.classList.toggle('active', next);
+    btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+    paintVariationKeepHint();
+  });
+}
 function syncParamRowPacking() {
   const r1 = $('param-row');
   const r2 = $('retouch-protect-row');
+  const r3 = $('variation-extra-row');
   if (!r1 || !r2) return;
-  ROW2_IDS.forEach((id) => {
+  ROW2_IDS.forEach((id, ri) => {
     const node = $(id);
-    if (node && node.parentNode !== r2) r2.appendChild(node);
+    if (node && (node.parentNode !== r2 || r2.children[ri] !== node)) r2.appendChild(node);
   });
   let v1 = 0;
   for (let i = 0; i < r1.children.length; i++) {
@@ -379,23 +443,38 @@ function syncParamRowPacking() {
     if (ch.tagName === 'LABEL' && !ch.classList.contains('hidden')) v1++;
   }
   const v2List = ROW2_IDS.map((id) => $(id)).filter((el) => el && !el.classList.contains('hidden'));
-  if (v1 === 1 && v2List.length === 1) {
-    r1.appendChild(v2List[0]);
-    r2.classList.add('hidden');
-  } else {
-    r2.classList.toggle('hidden', v2List.length === 0);
+  if (v1 === 1 && v2List.length >= 1) {
+    r1.appendChild(v2List.shift());
   }
+  if (r3) {
+    while (v2List.length > 2) {
+      r3.appendChild(v2List.pop());
+    }
+    let v3Count = 0;
+    for (let k = 0; k < r3.children.length; k++) {
+      const ch3 = r3.children[k];
+      if (ch3.tagName === 'LABEL' && !ch3.classList.contains('hidden')) v3Count++;
+    }
+    r3.classList.toggle('hidden', v3Count === 0);
+  }
+  r2.classList.toggle('hidden', v2List.length === 0);
 }
 // 质量档仅对「原生 v1beta + 香蕉 3（caps.thinking=true）」真实生效：
 // 切到香蕉 2 / Pro 或 OpenAI 通用渠道（含 GPT）时自动隐藏，不留假旋钮；重打光自身不消费质量档。
 function paintQualityRow(mode) {
-  const modeUsesQuality = (mode === 'edit' && presetTool !== 'relight') || mode === 'blend' || mode === 'cutout' || mode === 'decompose';
+  const modeUsesQuality = (mode === 'edit' && presetTool !== 'relight') || mode === 'blend' || mode === 'cutout' || mode === 'decompose' || mode === 'extractText';
   const supported = supportsQuality(lastChannelView);
   if ($('quality-row')) $('quality-row').classList.toggle('hidden', !modeUsesQuality || !supported);
   syncParamRowPacking();
   hideEmptyParamRow();
 }
-function modeChanged(mode) {
+function modeChanged(mode, opts) {
+  if (opts) {
+    presetTool = mode === 'edit' ? (opts.presetTool || '') : '';
+    if (mode === 'edit' && !presetTool) {
+      editSubmode = opts.portrait ? 'portrait' : (opts.retouch ? 'retouch' : 'edit');
+    }
+  }
   controller.setMode(mode);
   // 换模式后上次的推导结果不再作数，否则切回来会看到上一张画布的读数。
   setScalesDerived(false);
@@ -408,7 +487,7 @@ function modeChanged(mode) {
   const retouch = mode === 'edit' && !presetTool && editSubmode === 'retouch';
   const portrait = mode === 'edit' && !presetTool && editSubmode === 'portrait';
   const isRetouchAny = retouch || portrait;
-  const supportsProtect = isRetouchAny || (mode === 'edit' && ['scene', 'grade', 'relight', 'translate'].indexOf(presetTool) >= 0);
+  const supportsProtect = isRetouchAny || (mode === 'edit' && ['scene', 'grade', 'relight', 'translate', 'variation'].indexOf(presetTool) >= 0);
   const hasSel = !!(lastCtx && lastCtx.selectionBounds);
   $('expand-directions').classList.toggle('hidden', mode !== 'expand');
   $('whole-row').classList.toggle('hidden', mode !== 'edit' || isRetouchAny || !!presetTool);
@@ -423,9 +502,13 @@ function modeChanged(mode) {
   if ($('text-style-row')) $('text-style-row').classList.toggle('hidden', !(mode === 'edit' && presetTool === 'text'));
   if ($('translate-lang-row')) $('translate-lang-row').classList.toggle('hidden', !(mode === 'edit' && presetTool === 'translate'));
   if ($('translate-layout-row')) $('translate-layout-row').classList.toggle('hidden', !(mode === 'edit' && presetTool === 'translate'));
+  if ($('variation-strength-row')) $('variation-strength-row').classList.toggle('hidden', !(mode === 'edit' && presetTool === 'variation'));
+  if ($('variation-keep-row')) $('variation-keep-row').classList.toggle('hidden', !(mode === 'edit' && presetTool === 'variation'));
+  if (mode === 'edit' && presetTool === 'variation') paintVariationKeepHint();
+  if ($('variation-text-row')) $('variation-text-row').classList.toggle('hidden', !(mode === 'edit' && presetTool === 'variation'));
   if ($('retouch-white-bg-row')) $('retouch-white-bg-row').classList.toggle('hidden', !retouch);
   if ($('retouch-protect-label')) $('retouch-protect-label').classList.toggle('hidden', !(supportsProtect && hasSel));
-  if ($('retouch-protect-text')) $('retouch-protect-text').textContent = portrait ? '锁五官/细节' : (presetTool === 'scene' ? '锁主体/Logo' : presetTool === 'translate' ? '锁 Logo' : '锁 Logo/文字');
+  if ($('retouch-protect-text')) $('retouch-protect-text').textContent = portrait ? '锁五官/细节' : (presetTool === 'scene' ? '锁主体/Logo' : presetTool === 'translate' ? '锁 Logo' : presetTool === 'variation' ? '锁选区内容' : '锁 Logo/文字');
   if ($('tool-note')) {
     const tn = mode === 'edit' && TOOL_NOTES[presetTool] ? TOOL_NOTES[presetTool] : '';
     $('tool-note').classList.toggle('hidden', !tn);
@@ -441,9 +524,11 @@ function modeChanged(mode) {
   // 抠图模式下三个参数项全藏起来，参数行由 hideEmptyParamRow() 整块收起。
   // 都判一下节点存在：HTML 与 JS 分批更新时，null.classList 会中断整个 modeChanged。
   if ($('layers-row')) $('layers-row').classList.toggle('hidden', mode !== 'decompose');
+  if ($('extract-depth-row')) $('extract-depth-row').classList.toggle('hidden', mode !== 'extractText');
   // 两条说明条各自只在对应模式出现：它们说的是「结果落在哪、原图层怎么办」。
   if ($('cutout-note')) $('cutout-note').classList.toggle('hidden', mode !== 'cutout');
   if ($('decompose-note')) $('decompose-note').classList.toggle('hidden', mode !== 'decompose');
+  if ($('extract-text-note')) $('extract-text-note').classList.toggle('hidden', mode !== 'extractText');
   // 提示词模板行（溶图 / 选区编辑共用）：标签按模式换，内容按模式换。
   // 它是这两个模式唯一的「可选参数」，所以常显在描述框下方、不进「更多选项」。
   const kind = presetKind(mode);
@@ -459,9 +544,11 @@ function modeChanged(mode) {
   syncParamRowPacking();
   hideEmptyParamRow();
   hideEmptyAdvanced();
-  // 整张重绘必须是「必填」；产品精修、人像精修与溶图均内置服务端保真底线，允许留空。
-  $('prompt-hint').textContent = (mode === 'edit' && !isRetouchAny && $('whole').checked) ? '必填' : '可留空';
-  $('prompt').placeholder = mode === 'expand'
+  // 整张重绘与动态必填分支标为「必填」；其余内置保真底线允许留空。
+  const pr = promptRuleFor(mode, !!(refState && refPolicyFor(mode)));
+  if ($('prompt-label')) $('prompt-label').textContent = (mode === 'edit' && presetTool === 'text') ? '目标文字' : '画面描述';
+  $('prompt-hint').textContent = pr.hint;
+  $('prompt').placeholder = pr.placeholder || (mode === 'expand'
     ? '扩图：只写延伸区域的材质与光线（如：海边日落余晖、深色木地板延伸），避免列新物体'
     : mode === 'blend'
       // 溶图后端已自动附带主体保真底线：留空自动对齐环境光，手写可加强指定光位与阴影。
@@ -473,22 +560,38 @@ function modeChanged(mode) {
         : mode === 'decompose'
           // 分层同理：留空按画面自动分层，写一句只是补「谁在前谁在后」。
           ? '分层：留空自动分层；可补一句谁在前谁在后（如：前景是左边的人，背景是城市夜景）'
-          : mode === 'upscale'
-            // 重绘放大的描述是**追加句**：留空就按强度模板跑，写了只是补「这张图要注意什么」。
-            // 不写成像正文的句子——灰字被当成已填过一次（溶图那次事故）。
-            ? '重绘放大：可留空（默认按强度模板）；要补就写这张图要注意的（如：清掉 JPEG 压缩块，让布料纹理更清楚）'
-            : portrait
-              ? '人像精修（可留空自动精修）：无选区自动修整张；有选区可局部修或勾选下方保护选区锁五官/细节'
-              : retouch
-                ? '产品精修（可留空自动精修）：无选区自动修整张；有选区可局部修或勾选下方保护选区锁 Logo/文字'
-                : $('whole') && $('whole').checked
-                  ? '整张重绘（无需选区）：描述要如何调整整张画面（如：把背景换成日落海边，保持主体不变）'
-                  : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）';
+          : mode === 'extractText'
+            ? '提字分层：留空自动识别全部文字并无痕修复背景；可补充说明（如：仅提取主标题，或说明背景材质）'
+            : mode === 'upscale'
+              // 重绘放大的描述是**追加句**：留空就按强度模板跑，写了只是补「这张图要注意什么」。
+              // 不写成像正文的句子——灰字被当成已填过一次（溶图那次事故）。
+              ? '重绘放大：可留空（默认按强度模板）；要补就写这张图要注意的（如：清掉 JPEG 压缩块，让布料纹理更清楚）'
+              : presetTool === 'remove'
+                ? '留空自动消除选区杂物并补全背景；可补充背景材质（如：延续木纹桌面）'
+                : presetTool === 'grade'
+                  ? '留空按所选风格自动调色；可补充微调要求（如：高光略暖、暗部干净通透）'
+                  : presetTool === 'relight'
+                    ? '留空按所选光位自动重打光；可补充氛围细节（如：右侧加微弱冷色轮廓光）'
+                    : presetTool === 'restore'
+                      ? '留空按所选重点自动修复；可补充细节要求（如：保留老照片自然颗粒感）'
+                      : presetTool === 'translate'
+                        ? '留空直接译成目标语言；可补充行业术语、口吻或需保留的品牌名'
+                        : presetTool === 'variation'
+                          ? '留空按洗图强度与固定维度自动洗图；可补充要求（如：桌面换成浅色水磨石、加清晨窗影、整体偏暖调）'
+                          : portrait
+                            ? '人像精修（可留空自动精修）：无选区自动修整张；有选区可局部修或勾选下方保护选区锁五官/细节'
+                            : retouch
+                              ? '产品精修（可留空自动精修）：无选区自动修整张；有选区可局部修或勾选下方保护选区锁 Logo/文字'
+                              : '选区编辑：留空自然补全，写描述局部重绘（如：把选区里的杯子换成白色花瓶）');
   // 切换模式后按选区状态重新评估按钮——用户很可能在没有选区时切到「选区编辑」。
   updateRunButton();
   if (busyState && busyState.status === 'idle') $('status').textContent = statusText(busyState);
   // 渠道按操作分配：切到扩图，顶部要显示 FLUX 的状态，不能还留着 Gemini。
   repaintProvider();
+  if (typeof StudioMotion !== 'undefined') {
+    StudioMotion.syncSelect($('upscale-mode'));
+    StudioMotion.syncSelect($('blend-preset'));
+  }
 }
 function values() {
   let prompt = $('prompt').value;
@@ -500,7 +603,7 @@ function values() {
   const retouch = mode === 'edit' && !presetTool && editSubmode === 'retouch';
   const portrait = mode === 'edit' && !presetTool && editSubmode === 'portrait';
   const isRetouchAny = retouch || portrait;
-  const supportsProtect = isRetouchAny || (mode === 'edit' && ['scene', 'grade', 'relight', 'translate'].indexOf(presetTool) >= 0);
+  const supportsProtect = isRetouchAny || (mode === 'edit' && ['scene', 'grade', 'relight', 'translate', 'variation'].indexOf(presetTool) >= 0);
   const refPol = typeof refPolicyFor === 'function' ? refPolicyFor(mode) : null;
   // 质量档是 thinkingLevel 的真实映射（快速/标准/精细）；当前模型不支持时传 null，不发送无效参数。
   return { mode, prompt, whole: !isRetouchAny && !presetTool && $('whole').checked, retouch, portrait,
@@ -517,6 +620,9 @@ function values() {
     textStyle: presetTool === 'text' && $('text-style') ? $('text-style').value : undefined,
     translateLang: presetTool === 'translate' && $('translate-lang') ? $('translate-lang').value : undefined,
     translateLayout: presetTool === 'translate' && $('translate-layout') ? $('translate-layout').value : undefined,
+    variationStrength: presetTool === 'variation' && $('variation-strength') ? $('variation-strength').value : undefined,
+    variationKeep: presetTool === 'variation' && $('variation-keep') ? readVariationKeeps() : undefined,
+    variationText: presetTool === 'variation' && $('variation-text') ? $('variation-text').value : undefined,
     hasSelection: !!(lastCtx && lastCtx.selectionBounds),
     retouchStrength: retouch && $('retouch-strength') ? $('retouch-strength').value : undefined,
     portraitStrength: portrait && $('portrait-strength') ? $('portrait-strength').value : undefined,
@@ -531,6 +637,7 @@ function values() {
       : undefined,
     // 层数只在分层模式带出去；其他模式面板不出声，controller 那边按 4 兜底。
     layers: $('layers') ? Number($('layers').value) : undefined,
+    layerDepth: mode === 'extractText' && $('extract-depth') ? $('extract-depth').value : undefined,
     scales: { top: Number($('top').value), right: Number($('right').value), bottom: Number($('bottom').value), left: Number($('left').value) } };
 }
 // 提示词模板：内置在 hosts/shared/blend-presets.js（CommonJS 导出），
@@ -539,9 +646,10 @@ function values() {
 function presetKind(mode) {
   if (mode === 'blend') return 'blend';
   if (mode === 'edit') {
+    // 专用工具（除换景自成一类外）统一走通用「编辑模板」，避免先前停在产品/人像精修时切过来残留旧模板分类。
+    if (presetTool) return presetTool === 'scene' ? 'scene' : 'edit';
     if (editSubmode === 'retouch') return 'retouch';
     if (editSubmode === 'portrait') return 'portrait';
-    if (presetTool === 'scene') return 'scene';
     return 'edit';
   }
   return '';
@@ -924,6 +1032,7 @@ $('prompt').addEventListener('input', () => updateRunButton());
 ['grade-style', 'relight-dir', 'translate-lang'].forEach((id) => {
   if ($(id)) $(id).addEventListener('change', () => modeChanged(controller.state().mode));
 });
+if ($('extract-depth')) $('extract-depth').addEventListener('change', () => updateRunButton());
 // 放大方式一改，描述框与强度块要立刻跟着变；不该走整个 modeChanged（那会顺带清掉扩图倍率推导）。
 if ($('upscale-mode')) $('upscale-mode').addEventListener('change', () => paintUpscaleRows(controller.state().mode));
 // 强度只改说明条那一句（块显不显示由「方式」决定），单独绑一次就够了。
@@ -1013,9 +1122,23 @@ function applySnapshot(snap) {
   if ($('text-style') && snap.textStyle) $('text-style').value = snap.textStyle;
   if ($('translate-lang') && snap.translateLang) $('translate-lang').value = snap.translateLang;
   if ($('translate-layout') && snap.translateLayout) $('translate-layout').value = snap.translateLayout;
+  if ($('variation-strength') && snap.variationStrength) $('variation-strength').value = snap.variationStrength;
+  if (snap.variationKeep !== undefined) applyVariationKeeps(snap.variationKeep);
+  if ($('variation-text') && snap.variationText) $('variation-text').value = snap.variationText;
   if ($('upscale-mode') && snap.upscaleMode) $('upscale-mode').value = snap.upscaleMode;
   if ($('upscale-strength') && snap.upscaleStrength) $('upscale-strength').value = snap.upscaleStrength;
   if ($('layers') && snap.layers) $('layers').value = String(snap.layers);
+  if ($('extract-depth') && snap.layerDepth) $('extract-depth').value = snap.layerDepth;
+  if (typeof StudioMotion !== 'undefined') {
+    [
+      'quality', 'remove-scope', 'scene-blend', 'grade-style', 'relight-dir',
+      'relight-strength', 'restore-task', 'text-style', 'translate-lang',
+      'translate-layout', 'variation-strength', 'variation-text',
+      'upscale-mode', 'upscale-strength', 'layers', 'extract-depth'
+    ].forEach((id) => {
+      if ($(id)) StudioMotion.syncSelect($(id));
+    });
+  }
   if (snap.scales) {
     ['top', 'right', 'bottom', 'left'].forEach((side) => {
       if ($(side) && snap.scales[side] !== undefined) $(side).value = String(snap.scales[side]);
@@ -1042,7 +1165,8 @@ const REF_POLICY = {
   relight:   { role: 'lighting', hint: '可选 · 参考布光方向与冷暖（可留空）' },
   restore:   { role: 'color',    hint: '可选 · 黑白上色参考色调' },
   text:      { role: 'text',     hint: '可选 · 参考字体/排版样式' },
-  translate: { role: 'text',     hint: '可选 · 参考目标语言排版样式' }
+  translate: { role: 'text',     hint: '可选 · 参考目标语言排版样式' },
+  variation: { role: 'style',    hint: '可选 · 参考目标场景风格或配色' }
 };
 function currentToolId(mode) {
   const m = mode || controller.state().mode;

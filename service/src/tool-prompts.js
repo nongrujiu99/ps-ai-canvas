@@ -7,8 +7,9 @@ const { RELIGHT_DIRS, RELIGHT_STRENGTHS, buildRelightPrompt } = require('./relig
 const { RESTORE_TASKS, buildRestorePrompt } = require('./restore-prompt');
 const { TEXT_STYLES, buildTextPrompt } = require('./text-prompt');
 const { TRANSLATE_LANGS, TRANSLATE_LAYOUTS, buildTranslatePrompt } = require('./translate-prompt');
+const { VARIATION_STRENGTHS, VARIATION_KEEP_ITEMS, VARIATION_KEEPS, VARIATION_TEXT_MODES, buildVariationPrompt } = require('./variation-prompt');
 
-const PRESET_TOOLS = new Set(['remove', 'scene', 'grade', 'relight', 'restore', 'text', 'translate']);
+const PRESET_TOOLS = new Set(['remove', 'scene', 'grade', 'relight', 'restore', 'text', 'translate', 'variation']);
 
 function buildPresetToolPrompt(job) {
   if (!job || !PRESET_TOOLS.has(job.presetTool)) return null;
@@ -21,6 +22,7 @@ function buildPresetToolPrompt(job) {
     case 'restore': return buildRestorePrompt(job.prompt, job.restoreTask, opts);
     case 'text': return buildTextPrompt(job.prompt, job.textStyle);
     case 'translate': return buildTranslatePrompt(job.prompt, job.translateLang, job.translateLayout);
+    case 'variation': return buildVariationPrompt(job.prompt, job.variationStrength, job.variationKeep, { ...opts, textMode: job.variationText });
     default: return null;
   }
 }
@@ -36,5 +38,9 @@ module.exports = {
   TEXT_STYLES,
   TRANSLATE_LANGS,
   TRANSLATE_LAYOUTS,
+  VARIATION_STRENGTHS,
+  VARIATION_KEEP_ITEMS,
+  VARIATION_KEEPS,
+  VARIATION_TEXT_MODES,
   buildPresetToolPrompt
 };

@@ -172,3 +172,19 @@ test('referenceImage 与 referenceRole 契约校验', () => {
   assert.throws(() => validateJob({ operation: 'editWhole', image, prompt: 'x', referenceRole: 'style' }), { code: 'UNSUPPORTED_OPTION' });
   assert.throws(() => validateJob({ operation: 'editWhole', image, prompt: 'x', referenceImage: image, referenceRole: 'bogus' }), { code: 'INVALID_REFERENCE_ROLE' });
 });
+
+test('extractText 提字分层契约校验：支持可选选区、quality 与 layerDepth', () => {
+  const def = validateJob({ operation: 'extractText', image });
+  assert.equal(def.operation, 'extractText');
+  assert.equal(def.layerDepth, 'bg_text');
+  assert.equal(def.mask, undefined);
+
+  const full = validateJob({ operation: 'extractText', image, mask, layerDepth: 'bg_subject_text', quality: 'high', prompt: '只提主标题' });
+  assert.equal(full.layerDepth, 'bg_subject_text');
+  assert.equal(full.quality, 'high');
+  assert.equal(full.mask, mask);
+  assert.equal(full.prompt, '只提主标题');
+
+  assert.throws(() => validateJob({ operation: 'extractText', image, layerDepth: 'invalid' }), { code: 'INVALID_LAYER_DEPTH' });
+  assert.throws(() => validateJob({ operation: 'editWhole', image, prompt: 'x', layerDepth: 'bg_text' }), { code: 'UNSUPPORTED_OPTION' });
+});

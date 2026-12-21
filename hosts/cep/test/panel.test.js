@@ -789,6 +789,17 @@ test('presetTool 7 个新入口：必填校验、protectMask 透传与参数转�
   assert.equal(jobs[3].presetTool, 'translate');
   assert.equal(jobs[3].translateLang, 'en');
   assert.equal(jobs[3].translateLayout, 'preserve');
+
+  // variation 同类生成允许留空 prompt，透传变动幅度、固定维度、留字设置与可选 protectMask
+  await c.run({ mode: 'edit', presetTool: 'variation', variationStrength: 'subtle', variationKeep: ['layout', 'subject', 'style'], variationText: 'strip', protectSelection: true, prompt: '' });
+  assert.equal(jobs[4].presetTool, 'variation');
+  assert.equal(jobs[4].operation, 'editWhole');
+  assert.equal(jobs[4].variationStrength, 'subtle');
+  assert.deepEqual(jobs[4].variationKeep, ['layout', 'subject', 'style']);
+  assert.equal(jobs[4].variationText, 'strip');
+  assert.deepEqual(jobs[4].protectMask, maskObj);
+  await c.run({ mode: 'edit', presetTool: 'variation', variationStrength: 'creative', variationKeep: [], variationText: 'keep', prompt: '' });
+  assert.deepEqual(jobs[5].variationKeep, [], '全不选时 variationKeep 空数组不得被默认值覆盖');
 });
 
 test('统一输入条：captureSource 透传至 host.capture，referenceImage 与 referenceRole 透传至 job', async () => {
@@ -820,4 +831,50 @@ test('统一输入条：captureSource 透传至 host.capture，referenceImage �
   assert.equal(captureCalls[0].opts.captureSource, 'active');
   assert.deepEqual(jobs[0].referenceImage, refImg);
   assert.equal(jobs[0].referenceRole, 'scene');
+});
+
+test('extractText 提字分层透传可选选区与 layerDepth，并将 textLayers 交给 host.applyTextLayers 建组', async () => {
+  const jobs = [];
+  const applied = [];
+  const textLayers = [
+    { text: '主标题', left: 10, top: 20, right: 200, bottom: 70, fontSize: 42, color: '#FFFFFF', fontStyle: 'sans', fontWeight: 'bold', align: 'center', angle: 0 }
+  ];
+  const host = {
+    capture: async (op) => ({
+      image: { kind: 'encoded', dataUrl: 'data:image/png;base64,AA==' },
+      mask: null,
+      context: { documentId: 1, operation: op }
+    }),
+    applyTextLayers: async (previews, layers, capture) => {
+      applied.push({ previews, layers, capture });
+      return { documentId: 1, imageCount: previews.length, textCount: layers.length, operation: 'extractText' };
+    },
+    dispose: () => {}
+  };
+  const service = {
+    inspect: async () => ({}),
+    start: async (job) => { jobs.push(job); return { jobId: 'job-txt-1' }; },
+    get: async () => ({ status: 'succeeded', resultCount: 2, hasOrigin: true, textLayers }),
+    result: async (_id, i) => 'data:image/png;base64,IMG' + i,
+    origin: async () => 'data:image/png;base64,ORIG'
+  };
+  const c = createController({ host, service, wait: async () => {} });
+  await c.run({ mode: 'extractText', layerDepth: 'bg_subject_text', quality: 'high', prompt: '' });
+  assert.equal(jobs[0].operation, 'extractText');
+  assert.equal(jobs[0].layerDepth, 'bg_subject_text');
+  assert.equal(jobs[0].quality, 'high');
+  assert.equal(c.state().status, 'preview');
+  assert.equal(c.state().textLayers.length, 1);
+
+  await c.accept(0);
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].previews.length, 2);
+  assert.deepEqual(applied[0].layers, textLayers);
+  assert.equal(c.state().status, 'applied');
+  assert.match(c.state().message, /1 个可编辑文字图层/);
+
+  const oldHost = { capture: host.capture, dispose: () => {} };
+  const cOld = createController({ host: oldHost, service, wait: async () => {} });
+  await cOld.run({ mode: 'extractText', layerDepth: 'bg_text', prompt: '' });
+  await assert.rejects(cOld.accept(0), { code: 'HOST_TOO_OLD' });
 });

@@ -451,3 +451,40 @@ test('源码更新检测：磁盘 .js 文件新于服务启动时，/health 与 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('透明底抠图主体在「换景（scene）」和精修模式下允许直接提交，普通 editWhole 仍拦截', async () => {
+  await withServer(async ({ base }) => {
+    // 中间挖一个不规则透明洞，保证 regularTransparency === false
+    const buf = Buffer.alloc(512 * 512 * 4, 0);
+    for (let y = 100; y < 400; y++) {
+      for (let x = 100; x < 400; x++) {
+        const dx = x - 250, dy = y - 250;
+        if (dx * dx + dy * dy < 60 * 60) continue;
+        const i = (y * 512 + x) * 4;
+        buf[i] = 240; buf[i + 1] = 200; buf[i + 2] = 120; buf[i + 3] = 255;
+      }
+    }
+    const cutout = await sharp(buf, { raw: { width: 512, height: 512, channels: 4 } }).png().toBuffer();
+    const image = { kind: 'encoded', dataUrl: 'data:image/png;base64,' + cutout.toString('base64') };
+
+    const plain = await fetch(base + '/v1/jobs', {
+      method: 'POST', headers,
+      body: JSON.stringify({ operation: 'editWhole', prompt: '调整氛围', n: 1, image })
+    });
+    assert.equal(plain.status, 400);
+    const plainBody = await plain.json();
+    assert.equal(plainBody.code || plainBody.error, 'IRREGULAR_TRANSPARENCY');
+
+    const scene = await fetch(base + '/v1/jobs', {
+      method: 'POST', headers,
+      body: JSON.stringify({ operation: 'editWhole', presetTool: 'scene', prompt: '简约浅色桌面', n: 1, image })
+    });
+    assert.equal(scene.status, 202);
+
+    const variation = await fetch(base + '/v1/jobs', {
+      method: 'POST', headers,
+      body: JSON.stringify({ operation: 'editWhole', presetTool: 'variation', variationStrength: 'balanced', variationKeep: 'subject', prompt: '', n: 1, image })
+    });
+    assert.equal(variation.status, 202);
+  });
+});

@@ -55,7 +55,7 @@ function context(doc) {
     const layerExtra = options.captureSource === 'active' && snapshot.activeLayerId ? { layerID: snapshot.activeLayerId } : null;
     const pixels = await readBounds(imaging, 'getPixels', doc, 4, area, layerExtra);
     let selected = null;
-    if (snapshot.selectionBounds && (operation === 'editMasked' || operation === 'expand')) selected = await readFull(imaging, 'getSelection', doc, 1);
+    if (snapshot.selectionBounds && (operation === 'editMasked' || operation === 'expand' || operation === 'extractText')) selected = await readFull(imaging, 'getSelection', doc, 1);
     const current = context(app.activeDocument);
     const before = snapshot.selectionBounds, after = current.selectionBounds;
     const sameSelection = before === after || before && after && ['left', 'top', 'right', 'bottom'].every((key) => before[key] === after[key]);
@@ -117,7 +117,7 @@ function context(doc) {
     return imaging.createImageDataFromBuffer(raw.data, { width: raw.width, height: raw.height, components: 4, colorSpace: 'RGB', colorProfile: profile || 'sRGB IEC61966-2.1' });
   }
   const LABELS = {
-    expand: '扩图', editWhole: '整图重绘', editMasked: '选区编辑', cutout: '抠图', decompose: '分层'
+    expand: '扩图', editWhole: '整图重绘', editMasked: '选区编辑', cutout: '抠图', decompose: '分层', extractText: '提字分层'
   };
   function layerNameOf(operation, index) {
     const base = 'AI 图像工坊 ' + (LABELS[operation] || '生成');
@@ -213,6 +213,210 @@ function context(doc) {
       }
     }, { commandName: '应用 AI 图像工坊 分层' });
   }
+  function hexToRgb(hex) {
+    const clean = String(hex || '#111111').replace(/^#/, '');
+    if (!/^[0-9a-f]{6}$/i.test(clean)) return { r: 17, g: 17, b: 17 };
+    return {
+      r: parseInt(clean.slice(0, 2), 16),
+      g: parseInt(clean.slice(2, 4), 16),
+      b: parseInt(clean.slice(4, 6), 16)
+    };
+  }
+  function uxpFontSpec(text, style, weight) {
+    const hasCJK = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(String(text || ''));
+    const bold = weight === 'bold';
+    if (hasCJK) {
+      if (style === 'serif') return { fontName: 'SimSun', postScriptName: 'SimSun', styleName: 'Regular' };
+      if (style === 'handwriting') return { fontName: 'KaiTi', postScriptName: 'KaiTi', styleName: 'Regular' };
+      return {
+        fontName: 'Microsoft YaHei',
+        postScriptName: bold ? 'MicrosoftYaHei-Bold' : 'MicrosoftYaHei',
+        styleName: bold ? 'Bold' : 'Regular'
+      };
+    }
+    if (style === 'serif') {
+      return {
+        fontName: 'Times New Roman',
+        postScriptName: bold ? 'TimesNewRomanPS-BoldMT' : 'TimesNewRomanPSMT',
+        styleName: bold ? 'Bold' : 'Regular'
+      };
+    }
+    if (style === 'mono') return { fontName: 'Consolas', postScriptName: 'Consolas', styleName: 'Regular' };
+    return {
+      fontName: 'Arial',
+      postScriptName: bold ? 'Arial-BoldMT' : 'ArialMT',
+      styleName: bold ? 'Bold' : 'Regular'
+    };
+  }
+  async function applyTextLayers(inputs, textLayers, capture) {
+    const list = Array.isArray(inputs) ? inputs : [];
+    if (!list.length) throw problem('NO_PREVIEW', '没有可应用的无字底图结果。');
+    const items = Array.isArray(textLayers) ? textLayers : [];
+    guard(capture.context);
+    return core.executeAsModal(async () => {
+      const target = guard(capture.context);
+      const area = capture.context.workArea || { left: 0, top: 0, right: capture.context.width, bottom: capture.context.height };
+      const created = [];
+      let textCount = 0;
+      try {
+        for (let index = 0; index < list.length; index++) {
+          const raw = await resolveRaw(list[index]);
+          if (raw.width !== area.right - area.left || raw.height !== area.bottom - area.top)
+            throw problem('RESULT_SIZE', '第 ' + (index + 1) + ' 层图像尺寸与画布不同，无法应用。');
+          const imgName = index === 0 ? '无字底图' : (index === 1 ? '前景主体' : '图像层 ' + (index + 1));
+          const layer = await target.createPixelLayer({ name: imgName });
+          created.push(layer);
+          const pixels = await imageData(raw, capture.context.colorProfile);
+          try { await imaging.putPixels({ documentID: target.id, layerID: layer.id, imageData: pixels, targetBounds: { left: area.left, top: area.top } }); }
+          finally { pixels.dispose(); }
+        }
+
+        for (let t = items.length - 1; t >= 0; t--) {
+          const item = items[t];
+          const text = String((item && item.text) || '').replace(/\r\n/g, '\n').replace(/\n/g, '\r');
+          if (!text) continue;
+          const shortName = text.replace(/\r/g, ' ');
+          const layerName = '文字 · ' + (shortName.length > 14 ? shortName.slice(0, 14) + '…' : shortName);
+          const fontSize = Math.max(8, Number(item.fontSize) || 24);
+          const rgb = hexToRgb(item.color);
+          const fontSpec = uxpFontSpec(text, item.fontStyle || 'sans', item.fontWeight || 'normal');
+          const alignVal = item.align === 'center' ? 'center' : (item.align === 'right' ? 'right' : 'left');
+          const clickX = ((Number(item.left) || 0) / Math.max(1, target.width)) * 100;
+          const clickY = (((Number(item.top) || 0) + fontSize) / Math.max(1, target.height)) * 100;
+
+          const spans = Array.isArray(item.spans) && item.spans.length > 1 ? item.spans : null;
+          const textStyleRange = [];
+          if (spans) {
+            let pos = 0;
+            for (const sp of spans) {
+              const spText = String((sp && sp.text) || '').replace(/\r\n/g, '\n').replace(/\n/g, '\r');
+              if (!spText) continue;
+              const spRgb = hexToRgb(sp.color || item.color);
+              const spFont = uxpFontSpec(spText, item.fontStyle || 'sans', sp.fontWeight || item.fontWeight || 'normal');
+              textStyleRange.push({
+                _obj: 'textStyleRange',
+                from: pos,
+                to: pos + spText.length,
+                textStyle: {
+                  _obj: 'textStyle',
+                  fontName: spFont.fontName,
+                  fontStyleName: spFont.styleName,
+                  fontPostScriptName: spFont.postScriptName,
+                  size: { _unit: 'pixelsUnit', _value: fontSize },
+                  color: { _obj: 'RGBColor', red: spRgb.r, grain: spRgb.g, blue: spRgb.b }
+                }
+              });
+              pos += spText.length;
+            }
+          }
+          if (!textStyleRange.length) {
+            textStyleRange.push({
+              _obj: 'textStyleRange',
+              from: 0,
+              to: text.length,
+              textStyle: {
+                _obj: 'textStyle',
+                fontName: fontSpec.fontName,
+                fontStyleName: fontSpec.styleName,
+                fontPostScriptName: fontSpec.postScriptName,
+                size: { _unit: 'pixelsUnit', _value: fontSize },
+                color: { _obj: 'RGBColor', red: rgb.r, grain: rgb.g, blue: rgb.b }
+              }
+            });
+          }
+
+          await action.batchPlay([{
+            _obj: 'make',
+            _target: [{ _ref: 'textLayer' }],
+            using: {
+              _obj: 'textLayer',
+              name: layerName,
+              textKey: text,
+              textClickPoint: {
+                _obj: 'paint',
+                horizontal: { _unit: 'percentUnit', _value: clickX },
+                vertical: { _unit: 'percentUnit', _value: clickY }
+              },
+              textStyleRange,
+              paragraphStyleRange: [{
+                _obj: 'paragraphStyleRange',
+                from: 0,
+                to: text.length,
+                paragraphStyle: {
+                  _obj: 'paragraphStyle',
+                  align: { _enum: 'alignmentType', _value: alignVal }
+                }
+              }]
+            }
+          }], {});
+
+          const tl = target.activeLayers && target.activeLayers[0];
+          if (tl) {
+            created.push(tl);
+            if (tl.bounds && typeof tl.translate === 'function') {
+              const curL = tl.bounds.left;
+              const curT = tl.bounds.top;
+              const curR = tl.bounds.right;
+              const curB = tl.bounds.bottom;
+              if (curR > curL && curB > curT) {
+                const tgtL = Number(item.left) || 0;
+                const tgtT = Number(item.top) || 0;
+                const tgtR = Number(item.right) || (tgtL + (curR - curL));
+                const tgtB = Number(item.bottom) || (tgtT + (curB - curT));
+                const dx = ((tgtL + tgtR) / 2) - ((curL + curR) / 2);
+                const dy = ((tgtT + tgtB) / 2) - ((curT + curB) / 2);
+                if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) await tl.translate(dx, dy);
+              }
+            }
+            const angle = Number(item.angle) || 0;
+            if (Math.abs(angle) >= 2 && typeof tl.rotate === 'function') {
+              try { await tl.rotate(angle); } catch { /* 旋转失败不阻断建字 */ }
+            }
+            if (item.hasShadow) {
+              try {
+                await action.batchPlay([{
+                  _obj: 'set',
+                  _target: [{ _ref: 'property', _property: 'layerEffects' }, { _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }],
+                  to: {
+                    _obj: 'layerEffects',
+                    scale: { _unit: 'percentUnit', _value: 100 },
+                    dropShadow: {
+                      _obj: 'dropShadow',
+                      enabled: true,
+                      mode: { _enum: 'blendMode', _value: 'multiply' },
+                      color: { _obj: 'RGBColor', red: 0, grain: 0, blue: 0 },
+                      opacity: { _unit: 'percentUnit', _value: 48 },
+                      useGlobalAngle: true,
+                      localLightingAngle: { _unit: 'angleUnit', _value: 120 },
+                      distance: { _unit: 'pixelsUnit', _value: 2 },
+                      chokeMatte: { _unit: 'pixelsUnit', _value: 0 },
+                      blur: { _unit: 'pixelsUnit', _value: 6 }
+                    }
+                  }
+                }], {});
+              } catch { /* 图层样式失败不阻断 */ }
+            }
+          }
+          textCount++;
+        }
+
+        if (typeof target.createLayerGroup === 'function' && created.length) {
+          try { await target.createLayerGroup({ name: 'AI 图像工坊 提字分层', fromLayers: created }); }
+          catch { /* 不支持分组时保留平铺图层 */ }
+        }
+        return {
+          documentId: target.id,
+          groupName: 'AI 图像工坊 提字分层',
+          imageCount: list.length,
+          textCount,
+          operation: 'extractText'
+        };
+      } catch (error) {
+        for (let i = created.length - 1; i >= 0; i--) { try { created[i].delete(); } catch { /* 已消失就算了 */ } }
+        throw error;
+      }
+    }, { commandName: '应用 AI 图像工坊 提字分层' });
+  }
   async function openSeparate(input) {
     const raw = await resolveRaw(input);
     return core.executeAsModal(async () => {
@@ -223,7 +427,7 @@ function context(doc) {
       } catch (error) { doc.closeWithoutSaving(); throw error; }
     }, { commandName: '打开 AI 图像工坊 结果' });
   }
-  return { inspect, capture, captureLayerRef, apply, applyLayers, openSeparate };
+  return { inspect, capture, captureLayerRef, apply, applyLayers, applyTextLayers, openSeparate };
 }
 
 module.exports = { createHost };

@@ -14,7 +14,7 @@
   //   + .model-pick-track 模型点亮轨 + 自定义模型 ID + 删除渠道。
 
   var CONTROLS = ['base-url', 'openai-key', 'channel-name', 'new-model-id', 'add-model-btn', 'delete-channel-btn', 'bfl-key', 'bfl-base-url', 'bfl-name', 'save-channel'];
-  var PANEL_VERSION = '1.26.0';
+  var PANEL_VERSION = '1.27.0';
   var DEFAULT_CHANNEL_NAME = 'Gemini';
   var DEFAULT_BFL_NAME = 'FLUX';
   var LARGE_EXPAND_PIXELS = 3 * 1048576;
@@ -808,12 +808,16 @@
   // 按当前生效渠道协议与模型能力前置校验操作是否受支持（未连服务时不拦截，未知 ≠ 不支持）。
   // 返回空串表示可执行；非空字符串可直接作为置灰主按钮的明确提示。
   var NATIVE_ONLY_TOOLS = { remove: '消除', text: '换字', translate: '翻译' };
-  function operationBlockReason(view, mode, presetTool) {
+  function operationBlockReason(view, mode, presetTool, layerDepth) {
     if (!view || !view.gemini) return '';
     var caps = view.gemini.caps;
     var proto = String(view.gemini.protocol || '').toLowerCase();
     if (mode === 'cutout' || mode === 'decompose') {
       if (caps && !caps.transparent) return '需切到「香蕉 3」';
+    }
+    if (mode === 'extractText') {
+      if (proto && proto !== 'native' && proto !== 'vertex') return '提字分层需切到「香蕉」';
+      if (layerDepth === 'bg_subject_text' && caps && !caps.transparent) return '含主体分层需切到「香蕉 3」';
     }
     if (mode === 'upscale') {
       if (proto && proto !== 'native' && proto !== 'vertex') return '放大需原生 Gemini 渠道';

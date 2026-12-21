@@ -59,6 +59,8 @@
         <button class="mode" data-tool-id="restore" data-mode="edit" data-preset-tool="restore" type="button" title="老图与瑕疵修复（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.7 6.3 3 3L7 20H4v-3Z"/><path d="M18 2v4M16 4h4M4 4l1.5 1.5"/></svg><span>修复</span></button>
         <button class="mode" data-tool-id="text" data-mode="edit" data-preset-tool="text" type="button" title="局部换字（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></svg><span>换字</span></button>
         <button class="mode" data-tool-id="translate" data-mode="edit" data-preset-tool="translate" type="button" title="图像原位翻译（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg><span>翻译</span></button>
+        <button class="mode" data-tool-id="extractText" data-mode="extractText" type="button" title="图片文字转可编辑文字图层（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V4h16v3"/><path d="M12 4v16"/><path d="M9 20h6"/><path d="M17 14h4M19 12v4"/></svg><span>提字分层</span></button>
+        <button class="mode" data-tool-id="variation" data-mode="edit" data-preset-tool="variation" type="button" title="电商场景洗图：微改过重或同款再造（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="11" height="14" rx="2"/><path d="M17 7h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-1"/></svg><span>洗图</span></button>
       </nav>
 
       <!-- ③ 渠道与模型分段轨：紧跟模式栏下方，100% 同宽对齐，随模式自动切换引擎（扩图≤3MP 显示 FLUX 读数） -->
@@ -133,6 +135,7 @@
            用户以为原图被替换掉，是这类操作最常见的误解。分层还要说清按张数计费。 -->
       <div id="cutout-note" class="note hidden">结果是透明底 PNG，单独成一个图层，原图层不动。</div>
       <div id="decompose-note" class="note hidden">按层数一层一张透明底 PNG，按张数计费；原图层不动，一次撤销即可还原。</div>
+      <div id="extract-text-note" class="note hidden">识别画面文字并无痕擦除背景，生成<b>无字底图 + 可编辑文字图层组</b>；有选区时只处理选区内文字。</div>
       <div id="tool-note" class="note hidden"></div>
 
       <div id="expand-directions" class="directions hidden">
@@ -153,16 +156,18 @@
         <label id="whole-row" class="param-check" for="whole"><span>重绘范围</span><span class="check-box"><input id="whole" type="checkbox"><span>整张重绘</span></span></label>
         <label id="retouch-strength-row" class="wide hidden" for="retouch-strength"><span>精修强度</span><select id="retouch-strength"><option value="clean">去瑕·保原光</option><option value="texture" selected>质感·标准精修</option><option value="studio">棚拍·重塑光影</option></select></label>
         <label id="portrait-strength-row" class="wide hidden" for="portrait-strength"><span>精修强度</span><select id="portrait-strength"><option value="natural">自然·去瑕</option><option value="texture" selected>质感·商业精修</option><option value="studio">影棚·高级光影</option></select></label>
-        <label id="upscale-mode-row" class="wide hidden" for="upscale-mode"><span>放大方式</span><select id="upscale-mode"><option value="direct">超分（保真）</option><option value="redraw">重绘·增强细节</option></select></label>
+        <label id="upscale-mode-row" class="wide hidden" for="upscale-mode"><span>放大方式</span><select id="upscale-mode"><option value="direct">超分·保真</option><option value="redraw">重绘·增强细节</option></select></label>
         <label id="upscale-row" class="wide hidden" for="upscale-tier"><span>输出档位</span><select id="upscale-tier"><option value="4K">4K·约4800</option><option value="2K">2K·约2400</option></select></label>
         <label id="layers-row" class="hidden" for="layers"><span>层数</span><select id="layers"><option value="2">2 层</option><option value="3">3 层</option><option value="4" selected>4 层</option><option value="5">5 层</option><option value="6">6 层</option></select></label>
+        <label id="extract-depth-row" class="wide hidden" for="extract-depth"><span>分层方式</span><select id="extract-depth"><option value="bg_text" selected>底图·文字层</option><option value="bg_subject_text">背景·主体·文字</option></select></label>
         <label id="remove-scope-row" class="wide hidden" for="remove-scope"><span>消除范围</span><select id="remove-scope"><option value="standard" selected>标准·仅杂物</option><option value="with_shadow">强力·含阴影</option></select></label>
-        <label id="scene-blend-row" class="hidden" for="scene-blend"><span>光影融合</span><select id="scene-blend"><option value="natural" selected>自然融入</option><option value="studio">棚拍质感</option><option value="bright">柔光通透</option></select></label>
-        <label id="grade-style-row" class="hidden" for="grade-style"><span>色彩风格</span><select id="grade-style"><option value="custom">按描述自由调</option><option value="clean_ecom" selected>电商通透</option><option value="warm_sun">暖阳逆光</option><option value="fresh">清新日系</option><option value="muted_gray">高级灰</option><option value="cinema">电影胶片</option></select></label>
+        <label id="scene-blend-row" class="wide hidden" for="scene-blend"><span>光影融合</span><select id="scene-blend"><option value="natural" selected>自然融入</option><option value="studio">棚拍质感</option><option value="bright">柔光通透</option></select></label>
+        <label id="grade-style-row" class="wide hidden" for="grade-style"><span>色彩风格</span><select id="grade-style"><option value="custom">按描述自由调</option><option value="clean_ecom" selected>电商通透</option><option value="warm_sun">暖阳逆光</option><option value="fresh">清新日系</option><option value="muted_gray">高级灰</option><option value="cinema">电影胶片</option></select></label>
         <label id="relight-dir-row" class="wide hidden" for="relight-dir"><span>光位预设</span><select id="relight-dir"><option value="custom">按描述自由定</option><option value="left_soft" selected>左侧自然光</option><option value="right_soft">右侧自然光</option><option value="rim">逆光轮廓</option><option value="studio">棚拍柔光</option><option value="window">窗影光斑</option></select></label>
         <label id="restore-task-row" class="wide hidden" for="restore-task"><span>修复重点</span><select id="restore-task"><option value="auto" selected>综合复原</option><option value="scratch">去折痕划痕</option><option value="colorize">黑白上色</option><option value="glare">去玻璃反光</option></select></label>
         <label id="text-style-row" class="wide hidden" for="text-style"><span>字体样式</span><select id="text-style"><option value="keep_font" selected>保持原字体与质感</option><option value="match_prompt">按描述换字体风格</option></select></label>
         <label id="translate-lang-row" class="wide hidden" for="translate-lang"><span>目标语言</span><select id="translate-lang"><option value="en" selected>英文·English</option><option value="zh_cn">简体中文</option><option value="zh_tw">繁体中文</option><option value="ja">日文·日本語</option><option value="ko">韩文·한국어</option><option value="custom">按描述指定</option></select></label>
+        <label id="variation-strength-row" class="wide hidden" for="variation-strength"><span>洗图强度</span><select id="variation-strength"><option value="subtle" selected>微改·过查重</option><option value="balanced">换搭·换景道具</option><option value="creative">重构·同风重拍</option></select></label>
       </div>
       <!-- 增强强度只在「放大 → 重绘」时出现：它不是倍率旋钮，而是「提示词主体 + thinkingLevel」
            的联合档位（轻=MINIMAL / 标准=MEDIUM / 强=HIGH）。超分不吃任何文本，三档对它全是假旋钮，
@@ -171,10 +176,21 @@
         <label id="retouch-white-bg-row" class="param-check hidden" for="retouch-white-bg"><span>背景处理</span><span class="check-box"><input id="retouch-white-bg" type="checkbox"><span>换纯白底</span></span></label>
         <label id="relight-strength-row" class="hidden" for="relight-strength"><span>强度</span><select id="relight-strength"><option value="light">轻</option><option value="medium" selected>标准</option><option value="strong">强</option></select></label>
         <label id="translate-layout-row" class="wide hidden" for="translate-layout"><span>排版适配</span><select id="translate-layout"><option value="fit_box" selected>自动·缩字换行</option><option value="concise">精简·保大字号</option><option value="faithful">忠实·允许换行</option></select></label>
+        <label id="variation-text-row" class="hidden" for="variation-text"><span>海报文字</span><select id="variation-text"><option value="keep" selected>保留文字</option><option value="strip">去除文字</option></select></label>
         <label id="retouch-protect-label" class="param-check hidden" for="retouch-protect"><span>选区保护</span><span class="check-box"><input id="retouch-protect" type="checkbox"><span id="retouch-protect-text">锁 Logo/文字</span></span></label>
       </div>
+      <div id="variation-extra-row" class="param-row hidden"></div>
+      <div id="variation-keep-row" class="variation-keep-wrap hidden">
+        <div class="field-head"><span class="field-title">保留内容（可多选）</span><span id="variation-keep-hint" class="hint-chip">已锁：构图·商品</span></div>
+        <div id="variation-keep" class="segmented" data-count="4" role="group" aria-label="保留内容">
+          <button type="button" class="seg active" data-keep="layout" aria-pressed="true">构图</button>
+          <button type="button" class="seg active" data-keep="subject" aria-pressed="true">商品</button>
+          <button type="button" class="seg" data-keep="portrait" aria-pressed="false">人像</button>
+          <button type="button" class="seg" data-keep="style" aria-pressed="false">色调</button>
+        </div>
+      </div>
       <div id="upscale-strength-row" class="param-row hidden">
-        <label for="upscale-strength"><span>增强强度</span><select id="upscale-strength"><option value="light">轻 · 只补纹理</option><option value="standard" selected>标准 · 补纹理与材质</option><option value="strong">强 · 救糊图</option></select></label>
+        <label for="upscale-strength"><span>增强强度</span><select id="upscale-strength"><option value="light">轻·只补纹理</option><option value="standard" selected>标准·补纹理与材质</option><option value="strong">强·救糊图</option></select></label>
       </div>
 
       <!-- 主操作：一个视图只有一个 .primary；补救动作（停止）降级成右侧窄 .quiet -->

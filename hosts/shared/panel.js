@@ -78,7 +78,7 @@
     var wait = options.wait || function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
     var confirmCost = options.confirmCost || function () { return true; };
     var notify = options.notify || function () {};
-    var state = { mode: 'edit', status: 'idle', message: '', previews: [], origin: null, jobId: null, capture: null, errorCode: '', historyCount: 0, historyIndex: -1 };
+    var state = { mode: 'edit', status: 'idle', message: '', previews: [], origin: null, textLayers: null, jobId: null, capture: null, errorCode: '', historyCount: 0, historyIndex: -1 };
     var historyList = [];
     var historyIndex = -1;
     function change(patch) {
@@ -105,11 +105,13 @@
           return Promise.all(tasks).then(function (previews) {
             var origin = wantsOrigin ? previews.pop() : null;
             if (state.status === 'cancelled') return;
+            var textLayers = Array.isArray(job.textLayers) ? job.textLayers : null;
             // 种子不再回显：Nano Banana 3 传 seed 直接 400，面板也没有「随机种子」这一项了。
             var msg = '选择满意的结果后应用。' + (job.notice ? '注意：' + job.notice : '');
             var entry = {
               previews: previews,
               origin: origin,
+              textLayers: textLayers,
               message: msg,
               capture: state.capture,
               jobId: jobId,
@@ -122,6 +124,7 @@
               status: 'preview',
               previews: previews,
               origin: origin,
+              textLayers: textLayers,
               message: msg,
               historyCount: historyList.length,
               historyIndex: historyIndex
@@ -202,9 +205,13 @@
         textStyle: input.textStyle || 'keep_font',
         translateLang: input.translateLang || 'en',
         translateLayout: input.translateLayout || 'fit_box',
+        variationStrength: input.variationStrength || 'subtle',
+        variationKeep: Array.isArray(input.variationKeep) ? input.variationKeep.slice() : (input.variationKeep !== undefined ? input.variationKeep : ['layout', 'subject']),
+        variationText: input.variationText || 'keep',
         upscaleMode: input.upscaleMode || 'direct',
         upscaleStrength: input.upscaleStrength || 'standard',
         layers: input.layers || 4,
+        layerDepth: input.layerDepth || 'bg_text',
         scales: input.scales ? Object.assign({}, input.scales) : null
       };
     }
@@ -222,12 +229,12 @@
       }
       var mode = input.mode || state.mode;
       var presetTool = mode === 'edit' && input.presetTool ? String(input.presetTool) : '';
-      var presetWhole = ['scene', 'grade', 'relight', 'restore', 'translate'].indexOf(presetTool) >= 0;
+      var presetWhole = ['scene', 'grade', 'relight', 'restore', 'translate', 'variation'].indexOf(presetTool) >= 0;
       var presetMasked = presetTool === 'remove' || presetTool === 'text';
       var portrait = mode === 'edit' && !presetTool && !!input.portrait;
       var retouch = mode === 'edit' && !presetTool && !portrait && !!input.retouch;
       var isRetouchAny = retouch || portrait;
-      var supportsProtect = isRetouchAny || ['scene', 'grade', 'relight', 'translate'].indexOf(presetTool) >= 0;
+      var supportsProtect = isRetouchAny || ['scene', 'grade', 'relight', 'translate', 'variation'].indexOf(presetTool) >= 0;
       var retouchStrength = retouch
         ? (input.retouchStrength === 'clean' || input.retouchStrength === 'studio' ? input.retouchStrength : 'texture')
         : undefined;
@@ -247,7 +254,7 @@
       try {
         // 白名单：文生图（generate）已下线，旧面板副本或旧调用再传过来必须当场拒绝，
         // 不能悄悄按「选区编辑」跑一遍——那会拿用户的钱画一张他没要求的图。
-        if (['edit', 'blend', 'expand', 'upscale', 'cutout', 'decompose'].indexOf(mode) < 0) {
+        if (['edit', 'blend', 'expand', 'upscale', 'cutout', 'decompose', 'extractText'].indexOf(mode) < 0) {
           throw issue('INVALID_MODE', '这个操作模式已经下线，请重新打开面板。');
         }
         if (whole || presetRequired) ensurePrompt(prompt);
@@ -259,7 +266,7 @@
       } catch (error) { return Promise.reject(error); }
       if (state.capture && host.dispose) host.dispose(state.capture);
       lastRunSnapshot = buildSnapshot(input);
-      change({ mode: mode, retouch: retouch, portrait: portrait, status: 'preparing', message: '正在检查 Photoshop 画面…', previews: [], origin: null, capture: null, jobId: null });
+      change({ mode: mode, retouch: retouch, portrait: portrait, status: 'preparing', message: '正在检查 Photoshop 画面…', previews: [], origin: null, textLayers: null, capture: null, jobId: null });
       var activeCapture = null;
       // 溶图不再有自己的 operation（v1.17）：它和选区编辑走**完全相同**的链路，
       // 抓「选区 + 一圈上下文」、提交 editMasked、按选区贴回。区别只有提示词，
@@ -272,7 +279,8 @@
           : mode === 'upscale' ? 'upscale'
             : mode === 'cutout' ? 'cutout'
               : mode === 'decompose' ? 'decompose'
-                : 'editMasked';
+                : mode === 'extractText' ? 'extractText'
+                  : 'editMasked';
       var captureOpts = { scales: input.scales || { top: 1, right: 1, bottom: 1, left: 1 }, captureSource: input.captureSource === 'active' ? 'active' : 'merged' };
       var capturePromise = host.capture(captureOp, captureOpts);
       if (isWholeWithOptionalProtect && captureOp === 'editMasked') {
@@ -300,6 +308,7 @@
         // 落到下面「!capture.mask 就按扩图处理」里会被误判成扩图。
         if (mode === 'cutout') return { capture: capture, operation: 'cutout' };
         if (mode === 'decompose') return { capture: capture, operation: 'decompose', layers: input.layers };
+        if (mode === 'extractText') return { capture: capture, operation: 'extractText', layerDepth: input.layerDepth === 'bg_subject_text' ? 'bg_subject_text' : 'bg_text' };
         if (whole) return { capture: capture, operation: 'editWhole' };
         if (presetWhole) {
           if (protectSelection && capture.mask) {
@@ -346,14 +355,15 @@
         // n 恒为 1：模型一次只回一个候选，面板也没有「候选数量」这一项了。
         var job = { operation: prepared.operation, prompt: prompt, n: 1 };
         if (capture) job.image = capture.image;
-        if (prepared.operation === 'editMasked' || (prepared.operation === 'expand' && prepared.useMask && capture.mask)) job.mask = capture.mask;
+        if (prepared.operation === 'editMasked' || ((prepared.operation === 'expand' || prepared.operation === 'extractText') && capture && capture.mask && (prepared.operation !== 'expand' || prepared.useMask))) job.mask = capture.mask;
+        if (prepared.operation === 'extractText' && prepared.layerDepth) job.layerDepth = prepared.layerDepth;
         // 溶图启用软框选（v1.25）：不走二值硬遮罩锁死选区外，让接触阴影与反光自然溢出到周边材质。
         if (prepared.operation === 'editMasked' && mode === 'blend') job.softMask = true;
         if (prepared.retouchStrength) job.retouchStrength = prepared.retouchStrength;
         if (prepared.portraitStrength) job.portraitStrength = prepared.portraitStrength;
         if (presetTool) {
           job.presetTool = presetTool;
-          ['removeScope', 'sceneBlend', 'gradeStyle', 'relightDir', 'relightStrength', 'restoreTask', 'textStyle', 'translateLang', 'translateLayout'].forEach(function (k) {
+          ['removeScope', 'sceneBlend', 'gradeStyle', 'relightDir', 'relightStrength', 'restoreTask', 'textStyle', 'translateLang', 'translateLayout', 'variationStrength', 'variationKeep', 'variationText'].forEach(function (k) {
             if (input[k] !== undefined) job[k] = input[k];
           });
         }
@@ -365,7 +375,7 @@
         }
         // 质量档用于支持思考等级的编辑、溶图、抠图与拆层（放大走 UPSCALE 不吃思考等级；扩图走 FLUX）。
         // 面板显式传 quality=null 表示当前模型/协议不支持思考档，省略字段不发无效参数。
-        if (input.quality !== null && (prepared.operation === 'editMasked' || prepared.operation === 'editWhole' || prepared.operation === 'cutout' || prepared.operation === 'decompose')) {
+        if (input.quality !== null && (prepared.operation === 'editMasked' || prepared.operation === 'editWhole' || prepared.operation === 'cutout' || prepared.operation === 'decompose' || prepared.operation === 'extractText')) {
           job.quality = input.quality === 'minimal' || input.quality === 'high' ? input.quality : 'medium';
         }
         if (prepared.operation === 'upscale') {
@@ -465,7 +475,21 @@
           var count = result && result.layers ? result.layers.length : state.previews.length;
           historyList = [];
           historyIndex = -1;
-          change({ status: 'applied', capture: null, message: '已拆成 ' + count + ' 个图层（原图层保持不动，一次撤销即可还原）。', historyCount: 0, historyIndex: -1 });
+          change({ status: 'applied', capture: null, textLayers: null, message: '已拆成 ' + count + ' 个图层（原图层保持不动，一次撤销即可还原）。', historyCount: 0, historyIndex: -1 });
+          return result;
+        });
+      }
+      if (state.mode === 'extractText' && capture && !host.applyTextLayers) {
+        return Promise.reject(issue('HOST_TOO_OLD', '当前 Photoshop 端的插件还不支持创建可编辑文字图层，请更新插件后重试。'));
+      }
+      if (state.mode === 'extractText' && capture) {
+        return host.applyTextLayers(state.previews, state.textLayers || [], capture).then(function (result) {
+          if (host.dispose) host.dispose(capture);
+          var imgCount = (result && typeof result.imageCount === 'number') ? result.imageCount : state.previews.length;
+          var txtCount = (result && typeof result.textCount === 'number') ? result.textCount : ((state.textLayers && state.textLayers.length) || 0);
+          historyList = [];
+          historyIndex = -1;
+          change({ status: 'applied', capture: null, textLayers: null, message: '已生成 ' + imgCount + ' 个图像层与 ' + txtCount + ' 个可编辑文字图层（原图层保持不动，一次撤销即可还原）。', historyCount: 0, historyIndex: -1 });
           return result;
         });
       }
@@ -537,6 +561,7 @@
         status: 'preview',
         previews: cur.previews,
         origin: cur.origin,
+        textLayers: cur.textLayers || null,
         message: cur.message,
         capture: cur.capture,
         jobId: cur.jobId,

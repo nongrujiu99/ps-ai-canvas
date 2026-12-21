@@ -278,10 +278,10 @@ test('前后端与两端清单版本号五处完全一致', () => {
   assert.equal(PANEL_VERSION, rootPkg, 'channel-view.js 的 PANEL_VERSION 与根 package.json 版本不一致');
 });
 
-test('顶部功能入口为 4×2 独立图标按键（15 项一级直达 + 自动更多折叠），无二级 #edit-submode 条', () => {
+test('顶部功能入口为 4×2 独立图标按键（17 项一级直达 + 自动更多折叠），无二级 #edit-submode 条', () => {
   const expectedTools = [
     'edit', 'retouch', 'portrait', 'blend', 'expand', 'upscale', 'cutout', 'decompose',
-    'remove', 'scene', 'grade', 'relight', 'restore', 'text', 'translate'
+    'remove', 'scene', 'grade', 'relight', 'restore', 'text', 'translate', 'extractText', 'variation'
   ];
   assert.match(css, /\.modes\{[^}]*grid-template-columns:repeat\(4,1fr\)/, '.modes 应为 4 列独立按钮网格');
   for (const host of ['cep', 'uxp']) {
@@ -289,7 +289,7 @@ test('顶部功能入口为 4×2 独立图标按键（15 项一级直达 + 自�
     const nav = html.match(/<nav class="modes"[^>]*>([\s\S]*?)<\/nav>/);
     assert.ok(nav, host + ' 缺少 .modes 导航区');
     const ids = [...nav[1].matchAll(/data-tool-id="([^"]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(ids, expectedTools, host + ' 的 15 个独立功能入口顺序或 ID 不匹配');
+    assert.deepEqual(ids, expectedTools, host + ' 的 17 个独立功能入口顺序或 ID 不匹配');
     assert.equal(html.includes('id="edit-submode"'), false, host + ' 不应保留已合并升级的二级 #edit-submode');
   }
 });
@@ -417,5 +417,98 @@ test('统一输入条、预览应用、历史回填与模板导出导入控件�
     }
     const viewerSection = html.match(/<section id="viewer"[\s\S]*?<\/section>/);
     assert.ok(viewerSection && viewerSection[0].includes('id="viewer-apply"'), name + ' 的 #viewer-apply 必须在 #viewer 覆盖层内');
+  }
+});
+
+test('参数调整模块视觉与文案统一：相邻行紧凑间距、触发器内边距齐平、选项中点无混用空格', () => {
+  assert.match(css, /\.param-row\+\.param-row\{margin-top:8px\}/, '相邻 .param-row 应使用 8px 紧凑间距，避免像独立区块');
+  const trig = css.match(/\.ui-select-trigger\{([^}]+)\}/);
+  assert.ok(trig && trig[1].includes('padding:0 26px 0 9px'), '.ui-select-trigger 内边距应与原生 select (0 26px 0 9px) 齐平');
+  const chev = css.match(/\.ui-select-chevron\{([^}]+)\}/);
+  assert.ok(chev && chev[1].includes('right:9px'), '.ui-select-chevron 右偏移应与原生 select 箭头 (right:9px) 齐平');
+  const checkBox = css.match(/\.param-row label\.param-check>\.check-box\{([^}]+)\}/);
+  assert.ok(checkBox && checkBox[1].includes('padding:0 9px'), '.check-box 左右内边距应与 select/input (9px) 齐平');
+  const advCheck = css.match(/\.advanced-fields input\[type=checkbox\]\{([^}]+)\}/);
+  assert.ok(advCheck && advCheck[1].includes('width:14px') && advCheck[1].includes('height:14px'), '.advanced-fields 复选框尺寸应与参数行一致 (14×14)');
+
+  for (const [name, rel] of [
+    ['cep', path.join('cep', 'index.html')],
+    ['uxp', path.join('uxp', 'index.html')],
+    ['skeleton', path.join('..', 'docs', 'ui-template', 'skeleton.html')]
+  ]) {
+    const html = fs.readFileSync(path.join(root, rel), 'utf8');
+    const row = html.match(/<div id="param-row" class="param-row">([\s\S]*?)<\/div>/);
+    assert.ok(row, name + ' 缺少 #param-row');
+    assert.ok(/id="scene-blend-row" class="wide\b/.test(row[1]), name + ' 的 #scene-blend-row 应带 wide 类避免在 280px 下被挤压');
+    assert.ok(/id="grade-style-row" class="wide\b/.test(row[1]), name + ' 的 #grade-style-row 应带 wide 类避免在 280px 下被挤压');
+    assert.ok(/id="variation-strength-row" class="wide\b/.test(row[1]), name + ' 的 #variation-strength-row 应带 wide 类避免在 280px 下被挤压');
+    assert.ok(/id="variation-keep-row" class="variation-keep-wrap\b/.test(html), name + ' 的 #variation-keep-row 应使用满宽 .variation-keep-wrap 多选胶囊组');
+    assert.equal(/id="variation-text-row" class="[^"]*\bwide\b/.test(html), false, name + ' 的 #variation-text-row 应与 #quality-row 同为标准列宽，保证两行中缝对齐');
+    for (const m of html.matchAll(/<div[^>]*class="param-row[^"]*"[^>]*>([\s\S]*?)<\/div>/g)) {
+      const options = [...m[1].matchAll(/<option[^>]*>([^<]+)<\/option>/g)].map((o) => o[1]);
+      for (const opt of options) {
+        assert.equal(/\s·\s/.test(opt), false, `${name} 参数选项「${opt}」不应在中点两侧加空格，统一用紧凑「·」`);
+        assert.equal(/超分（/.test(opt), false, `${name} 参数选项「${opt}」不应混用全角括号，统一用「超分·…」`);
+      }
+    }
+  }
+});
+
+test('自定义下拉菜单展开方向同时受视口底部与 .panel 底边约束，防止底部裁切', () => {
+  const motion = fs.readFileSync(path.join(root, 'shared', 'motion.js'), 'utf8');
+  assert.match(motion, /panelEl\s*=\s*box\.closest\s*\?\s*box\.closest\('\.panel'\)/,
+    'motion.js 必须读取 .panel 容器底边位置，防止 CEP 底部空间不足时向下展开被裁切');
+  assert.match(motion, /Math\.min\(spaceBelowVp,\s*spaceBelowPanel\)/,
+    'motion.js 必须取视口底部与 .panel 底部的较小剩余空间来决定 flip-up');
+});
+
+test('预览卡「应用」与 .apply-all 按钮使用琥珀微光强调态（避免 PS 灰底色下灰蒙蒙不明显）', () => {
+  const previewBtn = css.match(/\.preview button\{([^}]+)\}/);
+  const applyAllBtn = css.match(/\.apply-all button\{([^}]+)\}/);
+  for (const [label, match] of [['.preview button', previewBtn], ['.apply-all button', applyAllBtn]]) {
+    assert.ok(match, '缺少 ' + label + ' 样式');
+    assert.ok(match[1].includes('var(--accent-veil)'), label + ' 应使用 var(--accent-veil) 底提高可点识别度');
+    assert.ok(match[1].includes('var(--accent)'), label + ' 应使用 var(--accent) 边线清晰区分画面与操作区');
+    assert.ok(match[1].includes('font-weight:600'), label + ' 应使用 600 字重保证文字清晰醒目');
+  }
+});
+
+test('CEP 与 UXP main.js 对 presetKind、promptRuleFor 与 applySnapshot 下拉同步保持一致', () => {
+  const cepMain = fs.readFileSync(path.join(root, 'cep', 'js', 'main.js'), 'utf8');
+  const uxpMain = fs.readFileSync(path.join(root, 'uxp', 'src', 'main.js'), 'utf8');
+
+  for (const [label, src] of [['CEP', cepMain], ['UXP', uxpMain]]) {
+    const pk = src.match(/function presetKind\(mode\)\s*\{([\s\S]*?)\n\s*\}/);
+    assert.ok(pk, label + ' 缺少 presetKind');
+    const idxPresetTool = pk[1].indexOf('if (presetTool)');
+    const idxRetouch = pk[1].indexOf("editSubmode === 'retouch'");
+    assert.ok(idxPresetTool !== -1 && idxRetouch !== -1 && idxPresetTool < idxRetouch,
+      label + ' 的 presetKind 必须先判断 presetTool 再判断 editSubmode，防止残留精修/人像模板');
+
+    const applyFn = src.match(/function applySnapshot\(snap\)\s*\{([\s\S]*?)\n\s*\}[\s\S]*?history-replay/);
+    assert.ok(applyFn, label + ' 缺少 applySnapshot');
+    for (const id of ['quality', 'remove-scope', 'scene-blend', 'grade-style', 'relight-dir', 'variation-strength', 'upscale-mode', 'extract-depth']) {
+      assert.ok(applyFn[1].includes(`'${id}'`), `${label} 的 applySnapshot 必须通过 StudioMotion.syncSelect 同步 #${id}`);
+    }
+  }
+
+  assert.match(uxpMain, /const pr = promptRuleFor\(mode, !!\(refState && refPolicyFor\(mode\)\)\);/,
+    'UXP modeChanged 必须调用 promptRuleFor 同步提示词规则与参考图免填提示');
+  for (const tool of ['remove', 'grade', 'relight', 'restore', 'translate', 'variation']) {
+    assert.ok(uxpMain.includes(`presetTool === '${tool}'`), `UXP modeChanged 必须包含 ${tool} 专用占位符`);
+  }
+  const htmlFiles = [
+    ['CEP', path.join(root, 'cep', 'index.html')],
+    ['UXP', path.join(root, 'uxp', 'index.html')],
+    ['骨架', path.join(root, '..', 'docs', 'ui-template', 'skeleton.html')],
+    ['live.html', path.join(root, '..', 'preview', 'live.html')]
+  ];
+  for (const [name, fp] of htmlFiles) {
+    const html = fs.readFileSync(fp, 'utf8');
+    assert.match(
+      html,
+      /id="variation-keep"[^>]*class="segmented"[^>]*data-count="4"[^>]*>[\s\S]*data-keep="layout"[\s\S]*data-keep="subject"[\s\S]*data-keep="portrait"[\s\S]*data-keep="style"/,
+      name + ' 的 #variation-keep 必须为 4 项可多选胶囊组（layout / subject / portrait / style）'
+    );
   }
 });

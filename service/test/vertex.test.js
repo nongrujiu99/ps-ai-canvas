@@ -1252,3 +1252,71 @@ test('referenceImage 附加第 2 张 inlineData 并拼入 role 指引，超 1536
   assert.equal(refMeta.width, 1536, '参考图长边应缩放到 1536');
   assert.match(parts[2].text, /目标场景\/背景参考/);
 });
+
+test('editWhole variation 遇 NB3 HTTP 451 时自动借用香蕉 2 完成洗图并准确计费与写明说明', async () => {
+  const base = await sharp({ create: { width: 512, height: 512, channels: 3, background: '#112233' } }).png().toBuffer();
+  const reply = await sharp({ create: { width: 512, height: 512, channels: 3, background: '#224466' } }).png().toBuffer();
+  const calls = [];
+  const provider = createVertexProvider({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, body: JSON.parse(init.body) });
+      if (/gemini-nano-banana-3/.test(url)) {
+        return {
+          ok: false,
+          status: 451,
+          text: async () => JSON.stringify({ error: { message: 'The request was rejected by the content safety policy.' } })
+        };
+      }
+      return vertexReply(reply.toString('base64'));
+    },
+    baseUrl: NATIVE,
+    apiKey: KEY,
+    model: 'gemini-nano-banana-3'
+  });
+
+  const out = await provider.submit({
+    operation: 'editWhole',
+    presetTool: 'variation',
+    variationStrength: 'creative',
+    variationKeep: 'portrait',
+    variationText: 'strip',
+    quality: 'high',
+    prompt: '浅蓝色的渐变光影，有层次',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + base.toString('base64') }
+  });
+
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].url, /gemini-nano-banana-3:generateContent/);
+  assert.match(calls[1].url, /gemini-3\.1-flash-image:generateContent/);
+  assert.equal(calls[1].body.generationConfig.thinkingConfig, undefined, '借用香蕉 2 时不能传 thinkingConfig');
+  assert.match(calls[1].body.contents[0].parts[1].text, /浅蓝色的渐变光影，有层次/);
+  assert.equal(out.cost.model, 'gemini-3.1-flash-image');
+  assert.match(out.notice, /自动借用「香蕉 2」/);
+});
+
+test('variation 挂载参考图且点亮色调锁时，不把 referenceRole=style 的第 2 张影调覆写原图色调', async () => {
+  const base = await sharp({ create: { width: 512, height: 512, channels: 3, background: '#223344' } }).png().toBuffer();
+  const ref = await sharp({ create: { width: 512, height: 512, channels: 3, background: '#aa7744' } }).png().toBuffer();
+  const reply = await sharp({ create: { width: 512, height: 512, channels: 3, background: '#223344' } }).png().toBuffer();
+  const calls = [];
+  const provider = createVertexProvider({
+    fetchImpl: async (url, init) => { calls.push(JSON.parse(init.body)); return vertexReply(reply.toString('base64')); },
+    baseUrl: NATIVE, apiKey: KEY, model: 'gemini-nano-banana-3'
+  });
+
+  await provider.submit({
+    operation: 'editWhole',
+    presetTool: 'variation',
+    variationStrength: 'balanced',
+    variationKeep: ['layout', 'style'],
+    variationText: 'strip',
+    referenceRole: 'style',
+    prompt: '',
+    image: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + base.toString('base64') },
+    referenceImage: { kind: 'encoded', dataUrl: 'data:image/png;base64,' + ref.toString('base64') }
+  });
+
+  const sentText = calls[0].contents[0].parts[2].text;
+  assert.match(sentText, /目标场景\/背景参考/, '锁色调时 referenceRole=style 应降级为仅参考第 2 张场景背景');
+  assert.match(sentText, /冷暖色温仍锚定第 1 张底图/);
+});

@@ -97,8 +97,23 @@ function yuan(usd) {
 // 返回一行可直接拼进结果提示文字的中文，例如：
 //   "本次消耗 5 credits（约 ¥0.34）"         ← BFL 官方单价，精确
 //   "本次约消耗 ¥0.26（Gemini 估算）"         ← 其余估算，明确带「约」
+const COMFLY_CNY_PER_UNIT = 1.2;
+
+function formatRelaySpend(prefix, units) {
+  const unitText = units < 0.01 ? units.toFixed(4) : units.toFixed(2);
+  const cny = units * COMFLY_CNY_PER_UNIT;
+  const cnyText = cny < 0.01 ? cny.toFixed(3) : cny.toFixed(2);
+  return prefix + ' ' + unitText + ' 算力（¥' + cnyText + '）';
+}
+
 function describe(cost) {
   if (!cost || typeof cost !== 'object') return '';
+  if (typeof cost.actualUsd === 'number' && Number.isFinite(cost.actualUsd) && cost.actualUsd > 0) {
+    return formatRelaySpend('本次实扣', cost.actualUsd);
+  }
+  if (typeof cost.relayUsd === 'number' && Number.isFinite(cost.relayUsd) && cost.relayUsd > 0) {
+    return formatRelaySpend('本次消耗', cost.relayUsd);
+  }
   const channel = String(cost.channel || '');
   const imageCount = Math.max(1, Number(cost.imageCount) || 1);
 
@@ -108,12 +123,22 @@ function describe(cost) {
     return '本次消耗 ' + String(credits) + ' credits（约 ¥' + yuan(usd) + '）';
   }
 
-  const each = perImageUsd(channel, cost.model, cost.tier);
-  if (!(each > 0)) return '';
-  const usd = each * imageCount;
+  const models = Array.isArray(cost.models) && cost.models.length ? cost.models : null;
+  let usd = 0;
+  if (models) {
+    for (const m of models) {
+      const unit = perImageUsd(channel, m, cost.tier);
+      if (!(unit > 0)) return '';
+      usd += unit;
+    }
+  } else {
+    const each = perImageUsd(channel, cost.model, cost.tier);
+    if (!(each > 0)) return '';
+    usd = each * imageCount;
+  }
   // 中转站价格由对方自定，公开价只能是个数量级参考，文案要说清。
   const label = cost.label || '公开价';
   return '本次约消耗 ¥' + yuan(usd) + '（' + label + '估算，实际以账单为准）';
 }
 
-module.exports = { describe, perImageUsd, bflCredits, USD_CNY };
+module.exports = { describe, perImageUsd, bflCredits, USD_CNY, COMFLY_CNY_PER_UNIT };

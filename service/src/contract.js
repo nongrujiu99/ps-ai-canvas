@@ -7,7 +7,8 @@
 // Wave 2（2026-12-11）加两个「整张画面」操作：
 //   cutout    把主体抠出来，背景变透明（PNG + alpha），贴回后原图层保留、结果单独成层
 //   decompose 把画面拆成 3~6 层，每层一张带透明底的图，一次计 N 张
-const OPERATIONS = new Set(['editMasked', 'editWhole', 'expand', 'upscale', 'cutout', 'decompose']);
+const OPERATIONS = new Set(['editMasked', 'editWhole', 'expand', 'upscale', 'cutout', 'decompose', 'extractText']);
+const EXTRACT_LAYER_DEPTHS = new Set(['bg_text', 'bg_subject_text']);
 const DEFAULT_FILL_PROMPT = '自然补全选中区域，延续周围的背景、光线与纹理。';
 // 默认扩图提示词：明确「保持原图场景与材质类型」。
 // 之前只写「延续背景、光线与材质」，模型容易把桌面、墙面这类平整表面
@@ -57,7 +58,11 @@ const {
   RESTORE_TASKS,
   TEXT_STYLES,
   TRANSLATE_LANGS,
-  TRANSLATE_LAYOUTS
+  TRANSLATE_LAYOUTS,
+  VARIATION_STRENGTHS,
+  VARIATION_KEEP_ITEMS,
+  VARIATION_KEEPS,
+  VARIATION_TEXT_MODES
 } = require('./tool-prompts');
 const REFERENCE_ROLES = new Set(['style', 'scene', 'lighting', 'object', 'color', 'text', 'general']);
 
@@ -264,6 +269,44 @@ function validateJob(input) {
         toolExtras.translateLayout = v;
       }
     }
+    if (presetTool === 'variation') {
+      if (input.variationStrength !== undefined) {
+        const v = String(input.variationStrength).trim().toLowerCase();
+        if (!VARIATION_STRENGTHS.has(v)) throw problem('INVALID_TOOL_OPTION', '变动幅度无效。');
+        toolExtras.variationStrength = v;
+      }
+      if (input.variationKeep !== undefined) {
+        if (Array.isArray(input.variationKeep)) {
+          const picked = new Set();
+          for (const item of input.variationKeep) {
+            const k = String(item || '').trim().toLowerCase();
+            if (!VARIATION_KEEP_ITEMS.includes(k)) throw problem('INVALID_TOOL_OPTION', '固定维度无效。');
+            picked.add(k);
+          }
+          toolExtras.variationKeep = VARIATION_KEEP_ITEMS.filter((k) => picked.has(k));
+        } else {
+          const raw = String(input.variationKeep).trim().toLowerCase();
+          if (raw.indexOf(',') >= 0) {
+            const picked = new Set();
+            for (const part of raw.split(',')) {
+              const k = part.trim();
+              if (!k) continue;
+              if (!VARIATION_KEEP_ITEMS.includes(k)) throw problem('INVALID_TOOL_OPTION', '固定维度无效。');
+              picked.add(k);
+            }
+            toolExtras.variationKeep = VARIATION_KEEP_ITEMS.filter((k) => picked.has(k));
+          } else {
+            if (!VARIATION_KEEPS.has(raw)) throw problem('INVALID_TOOL_OPTION', '固定维度无效。');
+            toolExtras.variationKeep = raw;
+          }
+        }
+      }
+      if (input.variationText !== undefined) {
+        const v = String(input.variationText).trim().toLowerCase();
+        if (!VARIATION_TEXT_MODES.has(v)) throw problem('INVALID_TOOL_OPTION', '海报文字选项无效。');
+        toolExtras.variationText = v;
+      }
+    }
   }
 
   let protectMask;
@@ -274,16 +317,27 @@ function validateJob(input) {
     protectMask = input.protectMask;
   }
 
-  // 质量档用于支持思考等级的操作：编辑 / 溶图 / 抠图 / 拆层。
+  // 质量档用于支持思考等级的操作：编辑 / 溶图 / 抠图 / 拆层 / 提字分层。
   // 放大走 UPSCALE（不吃思考等级）、扩图走 FLUX（无此概念），继续明确拒绝。
   let quality;
   if (input.quality !== undefined) {
-    if (operation !== 'editMasked' && operation !== 'editWhole' && operation !== 'cutout' && operation !== 'decompose') {
-      throw problem('UNSUPPORTED_OPTION', '只有编辑、溶图、抠图与拆层有质量档。');
+    if (operation !== 'editMasked' && operation !== 'editWhole' && operation !== 'cutout' && operation !== 'decompose' && operation !== 'extractText') {
+      throw problem('UNSUPPORTED_OPTION', '只有编辑、溶图、抠图、拆层与提字分层有质量档。');
     }
     quality = String(input.quality).trim().toLowerCase();
     if (!QUALITY_LEVELS.has(quality)) {
       throw problem('INVALID_QUALITY', '质量档只能是 minimal / medium / high。');
+    }
+  }
+
+  let layerDepth;
+  if (input.layerDepth !== undefined) {
+    if (operation !== 'extractText') {
+      throw problem('UNSUPPORTED_OPTION', '只有提字分层有分层方式。');
+    }
+    layerDepth = String(input.layerDepth).trim().toLowerCase();
+    if (!EXTRACT_LAYER_DEPTHS.has(layerDepth)) {
+      throw problem('INVALID_LAYER_DEPTH', '分层方式只能是 bg_text 或 bg_subject_text。');
     }
   }
 
@@ -401,6 +455,7 @@ function validateJob(input) {
     } : {}),
     ...(operation === 'cutout' ? { image: input.image } : {}),
     ...(operation === 'decompose' ? { image: input.image, layers: layers === undefined ? DEFAULT_LAYERS : layers } : {}),
+    ...(operation === 'extractText' ? { image: input.image, ...(input.mask ? { mask: input.mask } : {}), layerDepth: layerDepth || 'bg_text' } : {}),
     ...(input.seed === undefined ? {} : { seed: input.seed }),
     ...(quality === undefined ? {} : { quality }),
     ...(referenceImage ? { referenceImage, referenceRole } : {}),
@@ -423,5 +478,6 @@ module.exports = {
   UPSCALE_STRENGTHS,
   UPSCALE_STRENGTH_PROMPTS,
   DEFAULT_CUTOUT_PROMPT,
-  LAYER_NAMES
+  LAYER_NAMES,
+  EXTRACT_LAYER_DEPTHS
 };

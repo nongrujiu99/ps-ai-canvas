@@ -33,6 +33,16 @@ const { buildBlendPrompt } = require('../blend-prompt');
 const { buildRetouchPrompt } = require('../retouch-prompt');
 const { buildPortraitPrompt } = require('../portrait-prompt');
 const { buildPresetToolPrompt } = require('../tool-prompts');
+const { normalizeVariationKeeps, buildVariationFallbackPrompt } = require('../variation-prompt');
+const {
+  buildTextExtractPrompt,
+  buildTextErasePrompt,
+  buildTextEraseFallbackPrompt,
+  parseExtractedText,
+  fillCompactBadgesLocally,
+  buildTextMask,
+  refineTextBoxesFromDiff
+} = require('../text-extract');
 const { aspectForCanvas, ratioValue } = require('./openai-compat');
 
 // 连通性探针专用模型。Express Mode 不给列模型，只能拿一个确定存在的小模型试。
@@ -50,6 +60,10 @@ const PROBE_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_NATIVE_MODELS = ['gemini-nano-banana-3', 'gemini-3.1-flash-image', 'gemini-3-pro-image'];
 const VERTEX_MODELS = ['gemini-3.1-flash-image', 'gemini-3-pro-image'];
 const IMAGE_MODELS = GEMINI_NATIVE_MODELS;
+const TEXT_EXTRACT_MODELS = ['gemini-2.5-flash', 'gemini-3-flash', PROBE_MODEL, 'gemini-3.5-flash'];
+const RELAY_TEXT_EXTRACT_MODELS = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', PROBE_MODEL, 'gemini-2.5-flash', 'gemini-3-flash'];
+const VLM_PROBE_TIMEOUT_MS = 25000;
+const extractModelCache = new Map();
 
 // 模型能力表：**唯一真值**，provider 与（后续的）面板都读它。
 //
@@ -343,6 +357,7 @@ function createVertexProvider({
   model,
   protocol,
   imageSize,
+  visionModel,
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS
 } = {}) {
   const explicitNative = String(protocol || '').trim().toLowerCase() === 'native';
@@ -453,7 +468,9 @@ function createVertexProvider({
       throw problem('VERTEX_RATE_LIMITED', `接口限流或配额用尽（HTTP 429）${detail ? '：' + detail : '。'}稍等一会儿再试，或换一个模型。`);
     }
     if (!response.ok || (payload && payload.error)) {
-      throw problem('VERTEX_REQUEST_FAILED', `${hostName} 返回 HTTP ${response.status}${detail ? '：' + detail : '。'}`);
+      const err = problem('VERTEX_REQUEST_FAILED', `${hostName} 返回 HTTP ${response.status}${detail ? '：' + detail : '。'}`);
+      err.httpStatus = response.status;
+      throw err;
     }
     if (!payload) throw problem('VERTEX_RESPONSE', '接口返回了无法识别的响应。');
 
@@ -580,13 +597,15 @@ function createVertexProvider({
   // 送的是「选区 + 上下文」那一块，但用遮罩明确告诉模型「只改白区、黑区保留」，
   // 回来再按遮罩羽化混合。与旧的「整块重画再矩形贴回」相比，差别就在那圈上下文：
   // 旧做法它会被轻微重画（实测 4 灰度级），照片上能看到一圈方框印子。
-  async function submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, quality, options) {
+  async function renderMaskedRegion(pngBytes, maskBytes, info, canvas, selectionBounds, prompt, quality, options) {
     if (!maskBytes) throw problem('MASK_REQUIRED', '选区编辑需要选区遮罩，这次没有收到。');
     // 先二值化（顺带校验尺寸）：白=改、黑=留，全黑在这里就被拒，不花冤枉钱。
     const binary = await binaryMaskPng(maskBytes, canvas.width, canvas.height);
-    // 全白遮罩不花这次钱：它在语义上已经不是「改选区」，是「重画整张」。
-    rejectWholeCanvas(binary.whitePixels / (canvas.width * canvas.height));
-    const frame = planMaskFrame(canvas, info.selectionBounds || info.opaqueBounds);
+    if (!options || !options.allowWholeMask) {
+      // 全白遮罩不花这次钱：它在语义上已经不是「改选区」，是「重画整张」。
+      rejectWholeCanvas(binary.whitePixels / (canvas.width * canvas.height));
+    }
+    const frame = planMaskFrame(canvas, selectionBounds || info.selectionBounds || info.opaqueBounds);
     const region = frame.region;
     const width = region.right - region.left;
     const height = region.bottom - region.top;
@@ -595,7 +614,7 @@ function createVertexProvider({
     let baseRegion = await sharp(pngBytes).extract(crop).png().toBuffer();
     // 官方要求底图完全不透明。画布里有透明区（扩图之后很常见）时用边缘外推补满：
     // 只影响「模型看到什么」，结果按遮罩贴回，补出来的像素不会落到成品上。
-    if (info.transparentBounds) {
+    if (info.transparentBounds && info.opaqueBounds) {
       const photo = {
         left: Math.max(0, info.opaqueBounds.left - region.left),
         top: Math.max(0, info.opaqueBounds.top - region.top),
@@ -620,7 +639,13 @@ function createVertexProvider({
     const payload = await call(model, buildMaskBody(baseRegion, maskRegion, prompt, quality, options));
     const edited = await sharp(extractImage(payload)).resize(width, height, { fit: 'fill' }).png().toBuffer();
     const patched = await blendMaskRegion(pngBytes, edited, binary.png, region);
+    return { patched, region, width, height, frame };
+  }
 
+  async function submitMaskedEdit(pngBytes, maskBytes, info, canvas, prompt, quality, options) {
+    const { patched, width, height, frame } = await renderMaskedRegion(
+      pngBytes, maskBytes, info, canvas, info.selectionBounds || info.opaqueBounds, prompt, quality, options
+    );
     const taskId = 'vertex-' + randomUUID();
     pending.set(taskId, { source: patched, composite: null });
     process.stderr.write('[vertex] 遮罩编辑 画布 ' + canvas.width + 'x' + canvas.height
@@ -635,12 +660,15 @@ function createVertexProvider({
     };
   }
 
+  const isSafetyBlock = (err) => Boolean(err && (err.httpStatus === 451
+    || /451|content safety|safety policy|safety system|finishReason=SAFETY|PROHIBITED/i.test(String(err.message || ''))));
+
   // 送一块「取景」进去，拿回来同尺寸的一块。
   //
   // region 是画布坐标下要改的那块；photo 是原照片在 region 里的位置（扩图时照片只占
   // region 的一部分，剩下的就是新增区）。整个 region 会先补到标准比例再送模型，
   // 回来重采样 + 裁边，得到的就是 region 大小的成品，几何一次都没有被拉伸。
-  async function renderRegion(pngBytes, region, photo, prompt, quality, options, timeoutMs) {
+  async function renderRegion(pngBytes, region, photo, prompt, quality, options, timeoutMs, modelOverride) {
     const regionW = region.right - region.left;
     const regionH = region.bottom - region.top;
     const padded = planPaddedCanvas({ width: regionW, height: regionH });
@@ -669,7 +697,9 @@ function createVertexProvider({
 
     // timeoutMs 走位置参数而不是塞进 options：options 是直接喂给 buildBody 的，
     // 混进去一个 buildBody 不认识的键，将来它若改成展开式传参就会悄悄进请求体。
-    const payload = await call(model, buildBody(inputBytes, prompt, padded, undefined, quality, options), timeoutMs);
+    const useModel = modelOverride || model;
+    const useQuality = modelOverride && !capsFor(useModel).thinking ? undefined : quality;
+    const payload = await call(useModel, buildBody(inputBytes, prompt, padded, undefined, useQuality, options), timeoutMs);
     const raw = extractImage(payload);
     let out = await sharp(raw).resize(padded.width, padded.height, { fit: 'fill' }).png().toBuffer();
     if (padded.width !== regionW || padded.height !== regionH) {
@@ -955,6 +985,249 @@ function createVertexProvider({
     };
   }
 
+  function extractResponseText(payload) {
+    const candidate = Array.isArray(payload && payload.candidates) ? payload.candidates[0] : null;
+    const parts = (candidate && candidate.content && candidate.content.parts) || [];
+    return parts
+      .filter((part) => part && part.thought !== true && typeof part.text === 'string')
+      .map((part) => part.text)
+      .join('\n')
+      .trim();
+  }
+
+  async function detectTextItems(vlmBytes, region, canvas, userPrompt) {
+    const envModel = String(visionModel || process.env.STUDIO_TEXT_EXTRACT_MODEL || '').trim();
+    const cacheKey = root + '|' + model;
+    const cached = extractModelCache.get(cacheKey);
+    const modelOrder = isGoogleHost ? TEXT_EXTRACT_MODELS : RELAY_TEXT_EXTRACT_MODELS;
+    const candidates = [];
+    for (const m of [envModel, cached, ...modelOrder, model]) {
+      const id = String(m || '').trim();
+      if (id && candidates.indexOf(id) < 0) candidates.push(id);
+    }
+    const prompt = buildTextExtractPrompt(userPrompt);
+    const probeTimeoutMs = Math.min(requestTimeoutMs, VLM_PROBE_TIMEOUT_MS);
+    let lastError = null;
+    let lastEmpty = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const cand = candidates[i];
+      const hasMore = i < candidates.length - 1;
+      const isImageModel = /nano-banana|\bnb3\b|-image\b/i.test(cand);
+      const body = {
+        contents: [{
+          role: 'user',
+          parts: [
+            { inlineData: { mimeType: 'image/jpeg', data: vlmBytes.toString('base64') } },
+            { text: prompt }
+          ]
+        }],
+        generationConfig: {
+          temperature: 0.1,
+          ...(isImageModel ? {} : { responseMimeType: 'application/json' })
+        }
+      };
+      try {
+        const payload = await call(cand, body, probeTimeoutMs);
+        const rawText = extractResponseText(payload);
+        if (!rawText) {
+          lastError = problem('TEXT_EXTRACT_INVALID', `模型「${cand}」未返回文字识别文本。`);
+          continue;
+        }
+        const items = parseExtractedText(rawText, region, canvas);
+        if (!items.length && cand === PROBE_MODEL && hasMore) {
+          // 轻量兜底模型偶发空列表误判时，继续向后续更强模型（如当前主模型）复核，不直接断定无文字
+          lastEmpty = items;
+          process.stderr.write('[vertex] 提字模型 ' + cand + ' 未识别到文字，尝试下一候选复核\n');
+          continue;
+        }
+        if (cand !== PROBE_MODEL) extractModelCache.set(cacheKey, cand);
+        return items;
+      } catch (error) {
+        const code = error && error.code;
+        if (code === 'VERTEX_MODEL_MISSING'
+          || code === 'VERTEX_REQUEST_FAILED'
+          || code === 'VERTEX_TIMEOUT'
+          || code === 'VERTEX_RESPONSE'
+          || code === 'TEXT_EXTRACT_INVALID') {
+          const msg = String(error.message || '');
+          const isMissingOrNoChannel = code === 'VERTEX_MODEL_MISSING'
+            || (error.httpStatus === 503 && /无可用渠道|no available|invalid_request|model/i.test(msg));
+          const isImageSafetyNoise = isImageModel && (error.httpStatus === 451
+            || /451|content safety|safety policy/i.test(msg));
+          if (!((isImageSafetyNoise || isMissingOrNoChannel) && lastError)) lastError = error;
+          process.stderr.write('[vertex] 提字模型 ' + cand + ' 不可用（' + code + '），尝试下一候选\n');
+          continue;
+        }
+        throw error;
+      }
+    }
+    if (lastEmpty) return lastEmpty;
+    throw lastError || problem('TEXT_EXTRACT_FAILED', '未能从画面中提取文字结构，请稍后重试。');
+  }
+
+  async function submitExtractText(job) {
+    const layerDepth = job.layerDepth === 'bg_subject_text' ? 'bg_subject_text' : 'bg_text';
+    if (layerDepth === 'bg_subject_text' && !caps.transparent) {
+      throw problem('UNSUPPORTED_OPERATION',
+        '含主体分层需要支持透明底的模型（Nano Banana 3）。当前模型不支持透明背景，切回「底图·文字层」或换「香蕉 3」后重试。');
+    }
+    const { pngBytes, maskBytes } = await decodeCapture(job.image, job.mask);
+    const info = await inspectImage(pngBytes, maskBytes);
+    const canvas = { width: info.width, height: info.height };
+
+    let binarySel = null;
+    let extractRegion = { left: 0, top: 0, right: canvas.width, bottom: canvas.height };
+    if (maskBytes) {
+      binarySel = await binaryMaskPng(maskBytes, canvas.width, canvas.height);
+      if (info.selectionBounds) {
+        extractRegion = {
+          left: Math.max(0, Math.min(canvas.width - 1, info.selectionBounds.left)),
+          top: Math.max(0, Math.min(canvas.height - 1, info.selectionBounds.top)),
+          right: Math.max(1, Math.min(canvas.width, info.selectionBounds.right)),
+          bottom: Math.max(1, Math.min(canvas.height, info.selectionBounds.bottom))
+        };
+      }
+    }
+
+    const regW = Math.max(1, extractRegion.right - extractRegion.left);
+    const regH = Math.max(1, extractRegion.bottom - extractRegion.top);
+    let vlmPipeline = sharp(pngBytes);
+    if (regW !== canvas.width || regH !== canvas.height) {
+      vlmPipeline = vlmPipeline.extract({ left: extractRegion.left, top: extractRegion.top, width: regW, height: regH });
+    }
+    if (Math.max(regW, regH) > 1280) {
+      vlmPipeline = vlmPipeline.resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true });
+    }
+    // 提字 OCR 送 JPEG（体积缩小 ~10 倍、显著减少中转超时），消字与像素差校准仍保留无损 pngBytes
+    const vlmBytes = await vlmPipeline.flatten({ background: '#ffffff' }).jpeg({ quality: 90 }).toBuffer();
+
+    const items = await detectTextItems(vlmBytes, extractRegion, canvas, job.prompt);
+    if (!items.length) {
+      throw problem('NO_TEXT_FOUND', '未在当前画面中识别到可转换的文字。请确认画面包含清晰文字，或框选文字区域后重试。');
+    }
+
+    const localBadge = await fillCompactBadgesLocally(pngBytes, items, canvas, binarySel ? binarySel.png : null);
+    const basePng = localBadge.pngBytes;
+    const remainingItems = items.filter((_, i) => !localBadge.handledIndices.has(i));
+    const textMask = remainingItems.length
+      ? await buildTextMask(remainingItems, canvas, binarySel ? binarySel.png : null, basePng)
+      : { maskPng: null, unionBounds: null, whitePixels: 0 };
+    if (!localBadge.handledIndices.size && (!textMask.unionBounds || textMask.whitePixels === 0)) {
+      throw problem('NO_TEXT_FOUND', '选区内未识别到可转换的文字，请重新框选文字区域后重试。');
+    }
+
+    const erasePrompt = buildTextErasePrompt(job.prompt);
+    const coverage = textMask.whitePixels / (canvas.width * canvas.height);
+    let eraseModel = model;
+    let eraseFallbackNote = '';
+
+    async function renderRegionWithSafetyFallback(frameRegion, promptText, passQuality) {
+      try {
+        const rendered = await renderRegion(basePng, frameRegion, frameRegion, promptText, passQuality);
+        return await blendMaskRegion(basePng, rendered.bytes, textMask.maskPng, frameRegion);
+      } catch (retryErr) {
+        const canBorrowFlash2 = isSafetyBlock(retryErr) && /nano-banana-3|\bnb3\b/i.test(model) && native;
+        if (!canBorrowFlash2) {
+          if (isSafetyBlock(retryErr)) {
+            throw problem('VERTEX_REQUEST_FAILED', retryErr.message + '（提示：画面或文字触发了渠道安全审核，可尝试框选局部文字或切换到「香蕉 2」重试）');
+          }
+          throw retryErr;
+        }
+        process.stderr.write('[vertex] NB3 局部重绘仍触发安全策略（451），自动借用 gemini-3.1-flash-image（香蕉 2）补全无字底图\n');
+        try {
+          const rendered2 = await renderRegion(
+            basePng,
+            frameRegion,
+            frameRegion,
+            buildTextEraseFallbackPrompt(job.prompt),
+            undefined,
+            undefined,
+            undefined,
+            'gemini-3.1-flash-image'
+          );
+          eraseModel = 'gemini-3.1-flash-image';
+          eraseFallbackNote = '因「香蕉 3」触发渠道内容安全拦截（451），已自动借用「香蕉 2」补全无字底图并逐字节锁死非文字区。';
+          return await blendMaskRegion(basePng, rendered2.bytes, textMask.maskPng, frameRegion);
+        } catch (flash2Err) {
+          if (isSafetyBlock(flash2Err)) {
+            throw problem('VERTEX_REQUEST_FAILED', flash2Err.message + '（提示：画面触发渠道安全审核，请尝试在 PS 中先用选区单独框住文字区域后再运行）');
+          }
+          throw flash2Err;
+        }
+      }
+    }
+
+    let cleanBgBytes;
+    if (!textMask.unionBounds || textMask.whitePixels === 0) {
+      cleanBgBytes = basePng;
+    } else if (caps.mask && coverage < 0.9) {
+      try {
+        const res = await renderMaskedRegion(
+          basePng,
+          textMask.maskPng,
+          info,
+          canvas,
+          textMask.unionBounds,
+          erasePrompt,
+          job.quality,
+          { allowWholeMask: true }
+        );
+        cleanBgBytes = res.patched;
+      } catch (err) {
+        if (!isSafetyBlock(err)) throw err;
+        process.stderr.write('[vertex] 提字遮罩擦除触发安全策略（451），改用局部重绘形态重试\n');
+        const frame = planMaskFrame(canvas, textMask.unionBounds);
+        cleanBgBytes = await renderRegionWithSafetyFallback(frame.region, buildTextEraseFallbackPrompt(job.prompt), job.quality);
+      }
+    } else {
+      const frame = planMaskFrame(canvas, textMask.unionBounds);
+      try {
+        const rendered = await renderRegion(basePng, frame.region, frame.region, erasePrompt, job.quality);
+        cleanBgBytes = await blendMaskRegion(basePng, rendered.bytes, textMask.maskPng, frame.region);
+      } catch (err) {
+        if (!isSafetyBlock(err)) throw err;
+        process.stderr.write('[vertex] 提字局部重绘触发安全策略（451），换用中性修复提示重试\n');
+        cleanBgBytes = await renderRegionWithSafetyFallback(frame.region, buildTextEraseFallbackPrompt(job.prompt), job.quality);
+      }
+    }
+
+    const refinedItems = await refineTextBoxesFromDiff(pngBytes, cleanBgBytes, items, canvas);
+
+    const sources = [cleanBgBytes];
+    if (layerDepth === 'bg_subject_text') {
+      const fullView = { left: 0, top: 0, right: canvas.width, bottom: canvas.height };
+      const subjectRendered = await renderRegion(
+        cleanBgBytes,
+        fullView,
+        fullView,
+        DEFAULT_CUTOUT_PROMPT,
+        job.quality,
+        { background: 'TRANSPARENT' }
+      );
+      sources.push(subjectRendered.bytes);
+    }
+
+    const taskId = 'vertex-' + randomUUID();
+    pending.set(taskId, sources.length > 1 ? { sources, textLayers: refinedItems } : { source: sources[0], textLayers: refinedItems });
+    process.stderr.write('[vertex] 提字分层 画布 ' + canvas.width + 'x' + canvas.height
+      + ' model=' + model + ' 识别 ' + refinedItems.length + ' 组文字，交付 ' + sources.length + ' 个图像层\n');
+    return {
+      taskId,
+      size: canvas.width + '*' + canvas.height,
+      textLayers: refinedItems,
+      notice: (eraseFallbackNote ? eraseFallbackNote + ' ' : '')
+        + '已识别 ' + refinedItems.length + ' 组可编辑文字并无痕擦除文字区域（原图层保持不动）。',
+      cost: {
+        channel: 'openai',
+        label: 'gemini',
+        model: eraseModel,
+        ...(layerDepth === 'bg_subject_text' && eraseModel !== model ? { models: [eraseModel, model] } : {}),
+        imageCount: sources.length,
+        tier: imageSize || sizeTierFor(canvas.width, canvas.height)
+      }
+    };
+  }
+
   async function submitImageTask(job) {
     const { pngBytes, maskBytes } = await decodeCapture(job.image, job.mask);
     const info = await inspectImage(pngBytes, maskBytes);
@@ -1031,7 +1304,12 @@ function createVertexProvider({
       return String(raw || '').trim() || DEFAULT_EDIT_PROMPT;
     };
     const referenceBytes = job.referenceImage ? await prepareReferenceImage(job.referenceImage) : null;
-    const refOpts = referenceBytes ? { referenceBytes, referenceRole: job.referenceRole || 'general' } : undefined;
+    const varLocksStyle = job.presetTool === 'variation'
+      && (normalizeVariationKeeps(job.variationKeep).locks.includes('style') || job.variationKeep === 'style');
+    const effectiveRefRole = (job.referenceRole || 'general') === 'style' && varLocksStyle
+      ? 'scene'
+      : (job.referenceRole || 'general');
+    const refOpts = referenceBytes ? { referenceBytes, referenceRole: effectiveRefRole } : undefined;
     const useHardMask = caps.mask && !job.softMask;
     if (job.operation === 'editMasked' && !wholeRetouchSelection && useHardMask && maskBytes && info.selectionKind !== 'transparentBorder') {
       const maskPrompt = resolveEditPrompt(job.prompt);
@@ -1065,7 +1343,41 @@ function createVertexProvider({
 
     // ── 整张重绘（editWhole，或选区识别不出来的兜底）───────────────────────
     const prompt = resolveEditPrompt(job.prompt);
-    const rendered = await renderRegion(pngBytes, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, { left: 0, top: 0, right: canvas.width, bottom: canvas.height }, prompt, job.quality, refOpts);
+    const fullRect = { left: 0, top: 0, right: canvas.width, bottom: canvas.height };
+    let rendered;
+    let usedModel = model;
+    let safetyNotice = '';
+    try {
+      rendered = await renderRegion(pngBytes, fullRect, fullRect, prompt, job.quality, refOpts);
+    } catch (err) {
+      if (!isSafetyBlock(err)) throw err;
+      const canBorrowFlash2 = /nano-banana-3|\bnb3\b/i.test(model) && native;
+      if (!canBorrowFlash2) {
+        throw problem(err.code || 'VERTEX_REQUEST_FAILED',
+          err.message + '（提示：当前画面或描述触发渠道安全审核 451，可尝试微调描述文案，或切换到「香蕉 2」/「GPT」重试）');
+      }
+      const fallbackPrompt = job.presetTool === 'variation'
+        ? buildVariationFallbackPrompt(job.prompt, job.variationStrength, job.variationKeep, {
+            hasReference: Boolean(refOpts),
+            textMode: job.variationText
+          })
+        : prompt;
+      process.stderr.write('[vertex] NB3 整图编辑触发安全策略（451），自动借用 gemini-3.1-flash-image（香蕉 2）重试\n');
+      try {
+        rendered = await renderRegion(
+          pngBytes, fullRect, fullRect, fallbackPrompt,
+          undefined, refOpts, undefined, 'gemini-3.1-flash-image'
+        );
+        usedModel = 'gemini-3.1-flash-image';
+        safetyNotice = '因「香蕉 3」触发渠道内容安全拦截（451），已自动借用「香蕉 2」完成本次生成。';
+      } catch (flash2Err) {
+        if (isSafetyBlock(flash2Err)) {
+          throw problem(flash2Err.code || 'VERTEX_REQUEST_FAILED',
+            flash2Err.message + '（提示：当前底图或描述在「香蕉 3 / 香蕉 2」均触发渠道安全审核 451，可尝试切换「GPT」渠道或调整描述后重试）');
+        }
+        throw flash2Err;
+      }
+    }
     let finalBytes = rendered.bytes;
     if (job.operation === 'editWhole' && job.protectMask) {
       const { pngBytes: protectBytes } = await decodeCapture(job.protectMask, undefined);
@@ -1074,9 +1386,9 @@ function createVertexProvider({
     const taskId = 'vertex-' + randomUUID();
     pending.set(taskId, { source: finalBytes, composite: null });
     process.stderr.write('[vertex] 整图编辑 画布 ' + canvas.width + 'x' + canvas.height
-      + ' 补到 ' + rendered.padded.width + 'x' + rendered.padded.height + '\n');
-    return { taskId, size: canvas.width + '*' + canvas.height, notice: '',
-      cost: { channel: 'openai', label: 'gemini', model, imageCount: 1, tier: imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height) } };
+      + ' model=' + usedModel + ' 补到 ' + rendered.padded.width + 'x' + rendered.padded.height + '\n');
+    return { taskId, size: canvas.width + '*' + canvas.height, notice: safetyNotice,
+      cost: { channel: 'openai', label: 'gemini', model: usedModel, imageCount: 1, tier: imageSize || sizeTierFor(rendered.padded.width, rendered.padded.height) } };
   }
 
   async function submit(job) {
@@ -1088,6 +1400,7 @@ function createVertexProvider({
     if (job.operation === 'upscale') return submitUpscale(job);
     if (job.operation === 'cutout') return submitCutout(job);
     if (job.operation === 'decompose') return submitDecompose(job);
+    if (job.operation === 'extractText') return submitExtractText(job);
     if (job.operation !== 'editMasked' && job.operation !== 'editWhole' && job.operation !== 'expand') {
       throw problem('INVALID_OPERATION', '这个渠道不认识该操作。');
     }

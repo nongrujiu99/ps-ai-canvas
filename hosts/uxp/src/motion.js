@@ -90,8 +90,18 @@
         if (!willOpen) return;
         var rect = trig.getBoundingClientRect();
         var winH = (typeof window !== 'undefined' && window.innerHeight) || 700;
-        var spaceBelow = winH - rect.bottom;
-        box.classList.toggle('flip-up', spaceBelow < 180 && rect.top > 180);
+        var panelEl = box.closest ? box.closest('.panel') : null;
+        var panelRect = panelEl ? panelEl.getBoundingClientRect() : null;
+        var spaceBelowVp = winH - rect.bottom;
+        var spaceBelowPanel = panelRect ? (panelRect.bottom - rect.bottom) : spaceBelowVp;
+        var spaceBelow = Math.min(spaceBelowVp, spaceBelowPanel);
+        var needH = Math.min(216, Math.max(80, sel.options.length * 30 + 10));
+        var spaceAbove = panelRect ? Math.min(rect.top, rect.top - panelRect.top) : rect.top;
+        var shouldFlipUp = spaceBelow < needH && (spaceAbove >= needH || spaceAbove > spaceBelow);
+        box.classList.toggle('flip-up', shouldFlipUp);
+        menu.style.maxHeight = shouldFlipUp
+          ? ''
+          : (spaceBelowVp < 224 ? Math.max(120, Math.floor(spaceBelowVp - 12)) + 'px' : '');
         box.classList.add('is-open');
         trig.setAttribute('aria-expanded', 'true');
         openSelectBox = box;

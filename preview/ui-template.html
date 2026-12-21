@@ -172,14 +172,14 @@
          放大那一行是「放大方式 + 输出档位」两项——档位两条路共用，方式决定走哪条。 -->
     <div class="param-row">
       <label><span>质量</span><select><option>快速</option><option selected>标准</option><option>精细</option></select></label>
-      <label class="wide"><span>放大方式</span><select><option selected>超分（保真）</option><option>重绘（增强细节）</option></select></label>
-      <label class="wide"><span>输出档位</span><select><option>4K · 约4800</option><option>2K · 约2400</option></select></label>
+      <label class="wide"><span>放大方式</span><select><option selected>超分·保真</option><option>重绘·增强细节</option></select></label>
+      <label class="wide"><span>输出档位</span><select><option>4K·约4800</option><option>2K·约2400</option></select></label>
       <label><span>层数</span><select><option>3 层</option><option selected>4 层</option><option>5 层</option><option>6 层</option></select></label>
     </div>
     <!-- 增强强度是独立一行，只在「放大 → 重绘」出现：它不是倍率旋钮，而是提示词主体 + thinkingLevel
          的联合档位。超分时整块收起——那条路不吃任何文本，三档对它全是假旋钮。 -->
     <div class="param-row">
-      <label><span>增强强度</span><select><option>轻 · 只补纹理</option><option selected>标准 · 补纹理与材质</option><option>强 · 救糊图</option></select></label>
+      <label><span>增强强度</span><select><option>轻·只补纹理</option><option selected>标准·补纹理与材质</option><option>强·救糊图</option></select></label>
     </div>
     <div class="note">真实面板里第一行最多两项：编辑 / 溶图 → 质量，放大 → 放大方式 + 输出档位，分层 → 层数；
       抠图与扩图所有项都不可见，整块由 JS 收起（不留空壳）。第二行只有「放大 → 重绘」可见。</div>
