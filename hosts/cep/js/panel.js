@@ -73,12 +73,152 @@
     return '生成任务未完成。' + (job.errorCode ? '（' + job.errorCode + '）' : '');
   }
 
+  function stripCopySuffix(name) {
+    var s = String(name || '');
+    var cur = s;
+    while (true) {
+      var next = cur.replace(/\s+(?:拷贝|copy)(?:\s+\d+)?$/i, '');
+      if (next === cur) break;
+      cur = next;
+    }
+    var trimmed = cur.replace(/\s+$/, '');
+    return trimmed ? trimmed : s;
+  }
+
+  function stripGroupPrefix(name) {
+    var s = String(name || '');
+    var cur = s;
+    while (true) {
+      var next = cur.replace(/^\s*\[\d{1,4}\]\s*(?:[_\-.:：]\s*)?/, '');
+      if (next === cur) next = cur.replace(/^\s*\d{1,4}\s*[_\-.:：]\s*/, '');
+      next = next.replace(/^\s+/, '');
+      if (!next || next === cur) break;
+      cur = next;
+    }
+    return cur ? cur : s;
+  }
+
+  function padGroupNum(num, width) {
+    var s = String(num);
+    while (s.length < width) s = '0' + s;
+    return s;
+  }
+
+  function formatGroupPrefix(num, width, format) {
+    var token = padGroupNum(num, width);
+    if (format === 'dash') return token + '-';
+    if (format === 'dot') return token + '. ';
+    if (format === 'bracket') return '[' + token + '] ';
+    return token + '_';
+  }
+
+  function formatCustomGroupName(baseName, num, width, format, seqPosition) {
+    if (seqPosition === 'none') return baseName;
+    if (seqPosition === 'before') return formatGroupPrefix(num, width, format) + baseName;
+    var token = padGroupNum(num, width);
+    if (format === 'dash') return baseName + '-' + token;
+    if (format === 'dot') return baseName + '.' + token;
+    if (format === 'bracket') return baseName + ' [' + token + ']';
+    return baseName + '_' + token;
+  }
+
+  function replaceAllText(text, findText, replaceText) {
+    var src = String(text || '');
+    if (!findText) return src;
+    return src.split(findText).join(String(replaceText === undefined ? '' : replaceText));
+  }
+
+  function planGroupRenames(tree, options) {
+    var opts = options || {};
+    var recursive = opts.scope === 'nested' || opts.scope === 'all_layers';
+    var reverse = opts.direction === 'bottom_up';
+    var format = opts.format || 'underscore';
+    var action = opts.action || (format === 'none' ? 'clean' : 'prefix');
+    var renameKind = opts.renameKind === 'replace' ? 'replace' : 'custom';
+    var customName = String(opts.customName === undefined ? '' : opts.customName).trim();
+    var seqPosition = ['before', 'none'].indexOf(opts.seqPosition) >= 0 ? opts.seqPosition : 'after';
+    var findText = String(opts.findText === undefined ? '' : opts.findText);
+    var replaceText = String(opts.replaceText === undefined ? '' : opts.replaceText);
+    var stripExisting = opts.stripExisting !== false;
+    var stripCopy = opts.stripCopy !== false;
+    var startRaw = Number(opts.startIndex);
+    var startIndex = Number.isFinite ? (Number.isFinite(startRaw) ? Math.max(0, Math.min(9999, Math.floor(startRaw))) : 1) : (isNaN(startRaw) ? 1 : Math.max(0, Math.min(9999, Math.floor(startRaw))));
+    var digitsOpt = String(opts.digits || 'auto');
+    var items = [];
+    var renamed = 0;
+    var skippedLocked = 0;
+    var unchanged = 0;
+
+    function walk(nodes, depth, parentLocked) {
+      if (!nodes || !nodes.length) return;
+      var ordered = [];
+      var i;
+      if (reverse) {
+        for (i = nodes.length - 1; i >= 0; i--) ordered.push(nodes[i]);
+      } else {
+        for (i = 0; i < nodes.length; i++) ordered.push(nodes[i]);
+      }
+      var activeCount = 0;
+      for (i = 0; i < ordered.length; i++) {
+        if (!parentLocked && !ordered[i].locked) activeCount++;
+      }
+      var maxNum = startIndex + Math.max(0, activeCount - 1);
+      var width = digitsOpt === '1' ? 1
+        : digitsOpt === '2' ? 2
+          : digitsOpt === '3' ? 3
+            : Math.max(2, String(maxNum).length);
+      var seq = startIndex;
+      for (i = 0; i < ordered.length; i++) {
+        var node = ordered[i];
+        var oldName = String(node.name || '');
+        var isLocked = !!(parentLocked || node.locked);
+        if (isLocked) {
+          skippedLocked++;
+          items.push({ id: node.id, oldName: oldName, newName: oldName, depth: depth, changed: false, skipped: true, reason: 'locked' });
+        } else {
+          var newName = oldName;
+          if (action === 'rename') {
+            if (renameKind === 'replace') {
+              var replaced = findText ? replaceAllText(oldName, findText, replaceText) : oldName;
+              newName = replaced ? replaced : oldName;
+            } else if (customName) {
+              newName = formatCustomGroupName(customName, seq, width, format, seqPosition);
+              if (seqPosition !== 'none') seq++;
+            }
+          } else {
+            var base = oldName;
+            if (stripCopy) base = stripCopySuffix(base);
+            if (stripExisting) base = stripGroupPrefix(base);
+            newName = (action === 'clean' || format === 'none') ? base : (formatGroupPrefix(seq, width, format) + base);
+            if (action !== 'clean' && format !== 'none') seq++;
+          }
+          var changed = newName !== oldName;
+          if (changed) renamed++;
+          else unchanged++;
+          items.push({ id: node.id, oldName: oldName, newName: newName, depth: depth, changed: changed, skipped: false, reason: '' });
+        }
+        if (recursive && node.children && node.children.length) {
+          walk(node.children, depth + 1, isLocked);
+        }
+      }
+    }
+
+    walk(Array.isArray(tree) ? tree : [], 0, false);
+    return {
+      items: items,
+      total: items.length,
+      renamed: renamed,
+      skippedLocked: skippedLocked,
+      unchanged: unchanged
+    };
+  }
+
   function createController(options) {
     var host = options.host, service = options.service;
     var wait = options.wait || function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
     var confirmCost = options.confirmCost || function () { return true; };
     var notify = options.notify || function () {};
-    var state = { mode: 'edit', status: 'idle', message: '', previews: [], origin: null, textLayers: null, jobId: null, capture: null, errorCode: '', historyCount: 0, historyIndex: -1 };
+    var state = { mode: 'edit', status: 'idle', message: '', previews: [], origin: null, textLayers: null, groupRenameItems: [], groupRenameDryRun: false, jobId: null, capture: null, errorCode: '', historyCount: 0, historyIndex: -1 };
     var historyList = [];
     var historyIndex = -1;
     function change(patch) {
@@ -254,19 +394,108 @@
       try {
         // 白名单：文生图（generate）已下线，旧面板副本或旧调用再传过来必须当场拒绝，
         // 不能悄悄按「选区编辑」跑一遍——那会拿用户的钱画一张他没要求的图。
-        if (['edit', 'blend', 'expand', 'upscale', 'cutout', 'decompose', 'extractText'].indexOf(mode) < 0) {
+        if (['edit', 'blend', 'expand', 'upscale', 'cutout', 'decompose', 'extractText', 'groupRename'].indexOf(mode) < 0) {
           throw issue('INVALID_MODE', '这个操作模式已经下线，请重新打开面板。');
         }
-        if (whole || presetRequired) ensurePrompt(prompt);
+        if (mode === 'groupRename') {
+          if (!host || typeof host.renameLayerGroups !== 'function') {
+            throw issue('HOST_TOO_OLD', '当前 Photoshop 端的插件还不支持批量重命名图层组，请更新插件后重试。');
+          }
+          var gAction = ['prefix', 'rename', 'clean'].indexOf(input.groupAction) >= 0
+            ? input.groupAction
+            : (input.groupFormat === 'none' ? 'clean' : 'prefix');
+          var gRenameKind = input.groupRenameKind === 'replace' ? 'replace' : 'custom';
+          var gNewName = String(input.groupNewName === undefined ? '' : input.groupNewName).trim();
+          var gFindText = String(input.groupFind === undefined ? '' : input.groupFind);
+          if (gAction === 'rename' && gRenameKind === 'custom' && !gNewName) {
+            throw issue('EMPTY_NEW_NAME', '请输入要统一改成的名称，例如「主图」。');
+          }
+          if (gAction === 'rename' && gRenameKind === 'replace' && !gFindText) {
+            throw issue('EMPTY_FIND_TEXT', '请输入要查找的文字（替换为留空可删除指定文字）。');
+          }
+          var gStart = Number(input.groupStart === undefined ? 1 : input.groupStart);
+          if (!isFinite(gStart) || gStart < 0 || gStart > 9999 || Math.floor(gStart) !== gStart) {
+            throw issue('INVALID_GROUP_START', '起始编号需为 0 到 9999 之间的整数。');
+          }
+        }
+        if (mode !== 'groupRename' && (whole || presetRequired)) ensurePrompt(prompt);
         // 溶图支持留空（2026-12-15）：服务端已内置中性溶图保真底线（softMask=true），
         // 留空时模型会自动匹配周围环境光与接触阴影；手写则在此基础上定向加强。
         // 每个操作都只出 1 张（模型一次也只回一个候选），「再来一批」是重新提交，
         // 不是多候选——所以这里只剩「已经有结果、还要再跑一次」这一种收费确认。
-        if (state.status === 'preview' && !confirmCost()) throw issue('COST_DECLINED', '已取消额外生成请求。');
+        if (mode !== 'groupRename' && state.status === 'preview' && !confirmCost()) throw issue('COST_DECLINED', '已取消额外生成请求。');
       } catch (error) { return Promise.reject(error); }
+      if (mode === 'groupRename') {
+        var dryRun = !!input.dryRun;
+        var gFmt = ['underscore', 'dash', 'dot', 'bracket', 'none'].indexOf(input.groupFormat) >= 0 ? input.groupFormat : 'underscore';
+        var gAct = ['prefix', 'rename', 'clean'].indexOf(input.groupAction) >= 0
+          ? input.groupAction
+          : (gFmt === 'none' ? 'clean' : 'prefix');
+        var renameOpts = {
+          action: gAct,
+          renameKind: input.groupRenameKind === 'replace' ? 'replace' : 'custom',
+          customName: String(input.groupNewName === undefined ? '' : input.groupNewName).trim(),
+          seqPosition: ['before', 'none'].indexOf(input.groupSeqPos) >= 0 ? input.groupSeqPos : 'after',
+          findText: String(input.groupFind === undefined ? '' : input.groupFind),
+          replaceText: String(input.groupReplace === undefined ? '' : input.groupReplace),
+          scope: ['nested', 'active', 'all_layers'].indexOf(input.groupScope) >= 0 ? input.groupScope : 'top',
+          direction: input.groupDir === 'bottom_up' ? 'bottom_up' : 'top_down',
+          format: gFmt,
+          digits: ['auto', '1', '2', '3'].indexOf(String(input.groupDigits || 'auto')) >= 0 ? String(input.groupDigits || 'auto') : 'auto',
+          startIndex: input.groupStart === undefined ? 1 : Number(input.groupStart),
+          stripExisting: input.groupStrip !== false,
+          stripCopy: input.groupStripCopy !== false,
+          dryRun: dryRun
+        };
+        change({
+          mode: 'groupRename',
+          status: 'preparing',
+          message: dryRun ? '正在扫描 Photoshop 图层…' : '正在批量处理图层名称…',
+          previews: [],
+          origin: null,
+          textLayers: null,
+          groupRenameItems: [],
+          groupRenameDryRun: dryRun,
+          errorCode: ''
+        });
+        return host.renameLayerGroups(renameOpts).then(function (res) {
+          var out = res || { items: [], total: 0, renamed: 0, skippedLocked: 0, unchanged: 0 };
+          var items = Array.isArray(out.items) ? out.items : [];
+          var total = typeof out.total === 'number' ? out.total : items.length;
+          var renamed = typeof out.renamed === 'number' ? out.renamed : 0;
+          var skippedLocked = typeof out.skippedLocked === 'number' ? out.skippedLocked : 0;
+          var lockNote = skippedLocked ? ('（跳过 ' + skippedLocked + ' 项已锁定）') : '';
+          var isCleanOnly = renameOpts.action === 'clean' || renameOpts.format === 'none';
+          var isCustomRename = renameOpts.action === 'rename';
+          var noun = renameOpts.scope === 'all_layers' ? '图层与组' : '图层组';
+          var applyVerb = isCleanOnly ? '一键批量移除' : (isCustomRename ? '一键批量改名' : '批量添加前缀');
+          var msg = total === 0
+            ? ('当前范围内没有找到可处理的' + noun + '。')
+            : dryRun
+              ? ('已预览 ' + total + ' 项，预计更新 ' + renamed + ' 项' + lockNote + '；确认后点击「' + applyVerb + '」。')
+              : renamed === 0
+                ? ('所有' + noun + (isCustomRename && renameOpts.renameKind === 'replace' ? '均未命中或名称未变化' : '名称均已符合规则') + '，无需改动' + lockNote + '。')
+                : isCleanOnly
+                  ? ('已清理 ' + renamed + ' 项' + noun + '名称' + lockNote + '（按 Ctrl+Z 可一步撤销）。')
+                  : isCustomRename
+                    ? ('已重命名 ' + renamed + ' 项' + noun + lockNote + '（按 Ctrl+Z 可一步撤销）。')
+                    : ('已为 ' + renamed + ' 项' + noun + '添加序列前缀' + lockNote + '（按 Ctrl+Z 可一步撤销）。');
+          change({
+            status: dryRun || total === 0 ? 'idle' : 'applied',
+            message: msg,
+            groupRenameItems: items,
+            groupRenameDryRun: dryRun,
+            errorCode: ''
+          });
+          return out;
+        }).catch(function (error) {
+          change({ status: 'error', message: error.message || '图层组重命名失败。', errorCode: (error && error.code) || '' });
+          throw error;
+        });
+      }
       if (state.capture && host.dispose) host.dispose(state.capture);
       lastRunSnapshot = buildSnapshot(input);
-      change({ mode: mode, retouch: retouch, portrait: portrait, status: 'preparing', message: '正在检查 Photoshop 画面…', previews: [], origin: null, textLayers: null, capture: null, jobId: null });
+      change({ mode: mode, retouch: retouch, portrait: portrait, status: 'preparing', message: '正在检查 Photoshop 画面…', previews: [], origin: null, textLayers: null, groupRenameItems: [], groupRenameDryRun: false, capture: null, jobId: null });
       var activeCapture = null;
       // 溶图不再有自己的 operation（v1.17）：它和选区编辑走**完全相同**的链路，
       // 抓「选区 + 一圈上下文」、提交 editMasked、按选区贴回。区别只有提示词，
@@ -574,8 +803,14 @@
       return cur && cur.snapshot ? Object.assign({}, cur.snapshot) : null;
     }
     function dispose() { if (state.capture && host.dispose) host.dispose(state.capture); change({ capture: null }); }
-    return { state: function () { return Object.assign({}, state); }, setMode: function (mode) { change({ mode: mode, scalesDerived: false }); }, run: run, accept: accept, cancel: cancel, dispose: dispose, navHistory: navHistory, historySnapshot: historySnapshot };
+    return { state: function () { return Object.assign({}, state); }, setMode: function (mode) { change({ mode: mode, scalesDerived: false, groupRenameItems: [], groupRenameDryRun: false }); }, run: run, accept: accept, cancel: cancel, dispose: dispose, navHistory: navHistory, historySnapshot: historySnapshot };
   }
 
-  return { createController: createController };
+  return {
+    createController: createController,
+    stripCopySuffix: stripCopySuffix,
+    stripGroupPrefix: stripGroupPrefix,
+    formatGroupPrefix: formatGroupPrefix,
+    planGroupRenames: planGroupRenames
+  };
 }));

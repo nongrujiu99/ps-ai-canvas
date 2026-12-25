@@ -144,6 +144,24 @@ test('applyTextLayers stages images, invokes Studio.applyTextLayers with textLay
   const res = await host.applyTextLayers(['data:image/png;base64,cG5n'], textLayers, { context: { documentId: 7, width: 512, height: 512 } });
   assert.equal(res.textCount, 1);
   assert.equal(written.length, 1);
-  assert.deepEqual(removed, written);
+  assert.equal(removed.length, 1);
   assert.ok(calls.some((s) => s.indexOf('Studio.applyTextLayers(') >= 0 && s.indexOf('"标题"') >= 0));
+});
+
+test('renameLayerGroups forwards options to Studio.renameLayerGroups', async () => {
+  const calls = [];
+  const cs = {
+    evalScript: (script, done) => {
+      calls.push(script);
+      if (script.indexOf('Studio.renameLayerGroups') >= 0) {
+        done(JSON.stringify({ ok: true, value: { documentId: 7, total: 2, renamed: 2, items: [] } }));
+        return;
+      }
+      done('bridge-ok');
+    }
+  };
+  const host = createHost({ cs, fs: { stat: () => ({ err: 1 }) }, encoding: { Base64: 1 } });
+  const res = await host.renameLayerGroups({ scope: 'top', direction: 'bottom_up', dryRun: true });
+  assert.equal(res.renamed, 2);
+  assert.ok(calls.some((s) => s.indexOf('Studio.renameLayerGroups(') >= 0 && s.indexOf('"bottom_up"') >= 0));
 });

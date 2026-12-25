@@ -3,6 +3,7 @@
 const { toBase64, readFull, readBounds } = require('./imaging-adapter');
 const { workArea } = require('./work-area');
 const { expansionLayout, borderMask } = require('./expansion-layout');
+const { planGroupRenames } = require('./panel');
 
 function problem(code, message) { const error = new Error(message); error.code = code; return error; }
 
@@ -427,7 +428,85 @@ function context(doc) {
       } catch (error) { doc.closeWithoutSaving(); throw error; }
     }, { commandName: '打开 AI 图像工坊 结果' });
   }
-  return { inspect, capture, captureLayerRef, apply, applyLayers, applyTextLayers, openSeparate };
+  function isGroupLayer(layer) {
+    if (!layer) return false;
+    if (constants && constants.LayerKind && layer.kind === constants.LayerKind.GROUP) return true;
+    if (layer.isGroupLayer === true) return true;
+    return !!(layer.layers && typeof layer.layers.length === 'number');
+  }
+  function collectGroupTree(layers, scope, refMap) {
+    const nodes = [];
+    if (!layers) return nodes;
+    const includeAll = scope === 'all_layers';
+    const recursive = scope === 'nested' || includeAll;
+    for (let i = 0; i < layers.length; i++) {
+      const layer = layers[i];
+      if (!layer) continue;
+      const isGrp = isGroupLayer(layer);
+      if (!includeAll && !isGrp) continue;
+      if (includeAll && !isGrp) {
+        let isBg = false;
+        try { isBg = !!layer.isBackgroundLayer; } catch (_) { isBg = false; }
+        if (isBg) continue;
+      }
+      let locked = false;
+      try { locked = !!(layer.allLocked || layer.locked); } catch (_) { locked = false; }
+      const id = layer.id !== undefined ? layer.id : ('g-' + refMap.size);
+      refMap.set(id, layer);
+      nodes.push({
+        id,
+        name: String(layer.name || ''),
+        locked,
+        children: recursive && isGrp ? collectGroupTree(layer.layers, scope, refMap) : []
+      });
+    }
+    return nodes;
+  }
+  async function renameLayerGroups(options = {}) {
+    const doc = app.activeDocument;
+    if (!doc) throw problem('NO_DOCUMENT', '请先打开 Photoshop 文档。');
+    const scope = ['nested', 'active', 'all_layers'].includes(options.scope) ? options.scope : 'top';
+    let rootLayers = doc.layers;
+    if (scope === 'active') {
+      const active = doc.activeLayers && doc.activeLayers[0];
+      if (!active) throw problem('NO_ACTIVE_GROUP', '请先选中一个图层组，或选中某个图层组内的图层。');
+      let targetGroup = isGroupLayer(active) ? active : null;
+      if (!targetGroup) {
+        let cur = active.parent;
+        while (cur && cur !== doc) {
+          if (isGroupLayer(cur)) { targetGroup = cur; break; }
+          cur = cur.parent;
+        }
+      }
+      if (!targetGroup) throw problem('NO_ACTIVE_GROUP', '请先选中一个图层组，或选中某个图层组内的图层。');
+      rootLayers = targetGroup.layers;
+    }
+    const refMap = new Map();
+    const tree = collectGroupTree(rootLayers, scope, refMap);
+    const plan = planGroupRenames(tree, options);
+    if (!options.dryRun && plan.renamed > 0) {
+      const modalTitle = (options.action === 'clean' || options.format === 'none')
+        ? '批量清理图层名称'
+        : (options.action === 'rename' ? '批量重命名图层' : '批量重命名图层组');
+      await core.executeAsModal(async () => {
+        for (const item of plan.items) {
+          if (!item.changed || item.skipped) continue;
+          const layer = refMap.get(item.id);
+          if (layer) layer.name = item.newName;
+        }
+      }, { commandName: modalTitle });
+    }
+    return {
+      documentId: doc.id,
+      items: plan.items,
+      total: plan.total,
+      renamed: plan.renamed,
+      skippedLocked: plan.skippedLocked,
+      unchanged: plan.unchanged,
+      dryRun: !!options.dryRun
+    };
+  }
+  return { inspect, capture, captureLayerRef, apply, applyLayers, applyTextLayers, openSeparate, renameLayerGroups };
 }
 
 module.exports = { createHost };

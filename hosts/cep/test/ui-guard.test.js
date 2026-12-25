@@ -278,10 +278,10 @@ test('前后端与两端清单版本号五处完全一致', () => {
   assert.equal(PANEL_VERSION, rootPkg, 'channel-view.js 的 PANEL_VERSION 与根 package.json 版本不一致');
 });
 
-test('顶部功能入口为 4×2 独立图标按键（17 项一级直达 + 自动更多折叠），无二级 #edit-submode 条', () => {
+test('顶部功能入口为 4×2 独立图标按键（18 项一级直达 + 自动更多折叠），无二级 #edit-submode 条', () => {
   const expectedTools = [
     'edit', 'retouch', 'portrait', 'blend', 'expand', 'upscale', 'cutout', 'decompose',
-    'remove', 'scene', 'grade', 'relight', 'restore', 'text', 'translate', 'extractText', 'variation'
+    'remove', 'scene', 'grade', 'relight', 'restore', 'text', 'translate', 'extractText', 'variation', 'groupRename'
   ];
   assert.match(css, /\.modes\{[^}]*grid-template-columns:repeat\(4,1fr\)/, '.modes 应为 4 列独立按钮网格');
   for (const host of ['cep', 'uxp']) {
@@ -289,7 +289,7 @@ test('顶部功能入口为 4×2 独立图标按键（17 项一级直达 + 自�
     const nav = html.match(/<nav class="modes"[^>]*>([\s\S]*?)<\/nav>/);
     assert.ok(nav, host + ' 缺少 .modes 导航区');
     const ids = [...nav[1].matchAll(/data-tool-id="([^"]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(ids, expectedTools, host + ' 的 17 个独立功能入口顺序或 ID 不匹配');
+    assert.deepEqual(ids, expectedTools, host + ' 的 18 个独立功能入口顺序或 ID 不匹配');
     assert.equal(html.includes('id="edit-submode"'), false, host + ' 不应保留已合并升级的二级 #edit-submode');
   }
 });
@@ -510,5 +510,41 @@ test('CEP 与 UXP main.js 对 presetKind、promptRuleFor 与 applySnapshot 下�
       /id="variation-keep"[^>]*class="segmented"[^>]*data-count="4"[^>]*>[\s\S]*data-keep="layout"[\s\S]*data-keep="subject"[\s\S]*data-keep="portrait"[\s\S]*data-keep="style"/,
       name + ' 的 #variation-keep 必须为 4 项可多选胶囊组（layout / subject / portrait / style）'
     );
+  }
+});
+
+test('图层组批处理模式 groupRename 控件与预览区在两端及模板中完整一致', () => {
+  assert.match(css, /\.group-rename-preview\{/, 'panel.css 缺少 .group-rename-preview 样式');
+  const groupIds = [
+    'group-rename-note', 'group-action-seg', 'group-scope', 'group-dir', 'group-rename-kind-row', 'group-rename-kind',
+    'group-rename-row', 'group-new-name-row', 'group-new-name', 'group-seq-pos-row', 'group-seq-pos',
+    'group-find-row', 'group-find', 'group-replace-row', 'group-replace',
+    'group-format', 'group-format-label', 'group-digits',
+    'group-extra-row', 'group-start', 'group-strip', 'group-strip-text', 'group-rename-dir-row', 'group-rename-dir',
+    'group-clean-row', 'group-strip-copy', 'group-preview-btn', 'group-rename-preview'
+  ];
+  for (const [name, fp] of [
+    ['CEP', path.join(root, 'cep', 'index.html')],
+    ['UXP', path.join(root, 'uxp', 'index.html')],
+    ['骨架', path.join(root, '..', 'docs', 'ui-template', 'skeleton.html')],
+    ['live.html', path.join(root, '..', 'preview', 'live.html')]
+  ]) {
+    const html = fs.readFileSync(fp, 'utf8');
+    for (const id of groupIds) {
+      assert.ok(html.includes('id="' + id + '"'), name + ' 缺少 #' + id);
+    }
+    assert.match(html, /id="group-action-seg"[^>]*data-count="3"/, name + ' 的 #group-action-seg 必须为 3 段操作');
+    for (const wideId of ['group-start-row', 'group-new-name-row', 'group-find-row']) {
+      assert.match(html, new RegExp('id="' + wideId + '"[^>]*class="wide\\b'),
+        name + ' 的 #' + wideId + ' 必须带 .wide 与左列中缝对齐');
+    }
+  }
+  const cepMain = fs.readFileSync(path.join(root, 'cep', 'js', 'main.js'), 'utf8');
+  const uxpMain = fs.readFileSync(path.join(root, 'uxp', 'src', 'main.js'), 'utf8');
+  for (const [label, src] of [['CEP', cepMain], ['UXP', uxpMain]]) {
+    assert.match(src, /\$\('group-clean-row'\)\.classList\.toggle\('hidden',\s*!onGroup\s*\|\|\s*!cleanOnly\)/,
+      label + ' 的 syncGroupRenameControls 必须在「批量加序号」下隐藏 #group-clean-row，仅在「批量去前后缀」显示');
+    assert.match(src, /groupStripCopy:\s*groupAction === 'clean'/,
+      label + ' 的 values() 仅在「批量去前后缀」开启 groupStripCopy，不在「批量加序号」重复清理拷贝后缀');
   }
 });

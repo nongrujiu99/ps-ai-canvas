@@ -159,6 +159,13 @@
 - **根因**：[hosts/shared/motion.js](hosts/shared/motion.js) 此前判断向上翻（`flip-up`）只看了 `window.innerHeight - rect.bottom < 180`；但 `html,body` 使用 `overflow-y:auto; overflow-x:hidden` 且下方没有结果卡时，`.panel` 容器底边就在「生成预览」下方 22px 处（仅剩 ~85px），菜单超出 `.panel` 底边后被裁切且未触发 `flip-up`。
 - **修复**：在 [hosts/shared/motion.js](hosts/shared/motion.js) 中同时计算视口底部剩余空间 `spaceBelowVp` 与 `.panel` 底边剩余空间 `spaceBelowPanel`，取两者较小值与按真实选项数估算的菜单高度 `needH`（上限 `216px`）对比，空间不足且上方更宽裕时自动添加 `.flip-up` 向上完整展开；向下展开时按 `spaceBelowVp` 兜底动态 `maxHeight`。
 
+### 坑 #35：PS 2020 CEP 批量改名图层组时 DOM `LayerSet.name` 报「程序错误」且直连 `setd(putIdentifier)` 静默只改首层
+- **现象**：在 Photoshop 2020 (`21.0`) 真机测试「组序号」时先后暴露两处底层陷阱：① 连续通过 DOM `LayerSet.name` 改名折叠图层组时弹出原生「不能完成命令，因为程序错误。」；② 改用 `setd(putIdentifier(Lyr, id), Nm)` 免选区直连后不再报错，但面板显示 `已为 27 项图层组添加序列前缀`，而图层面板里只有顶部第 1 个组被反复改名 27 次（叠成 `36_001_AI 图像工坊 提字分层`），第 2~27 个组完全未改名。
+- **根因**：① 在 PS 2020 中，DOM `LayerSet.name` setter 在折叠组/无高亮选区态下易与 `doc.suspendHistory()` 对象代理冲突抛出 C++ Program Error；② PS 2020 对 `executeAction('setd', ...)` 传入 `putIdentifier(Lyr, id)` 修改 `Nm  ` 时**不会抛错**，而是静默忽略 `putIdentifier`、把每次改名全都作用在当前激活图层（active target）上，导致循环 N 次全部覆盖到同一层。
+- **修复**：[hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 的 `Studio._renameLayerItem` 在存在 ActionManager 环境时**统一且仅走** `slct(putIdentifier(Lyr, lid), MkVs=false)` + `setd(Ordn/Trgt, Nm, DialogModes.NO)` 两步法，并在 `doc.suspendHistory` 外层临时置 `app.displayDialogs = DialogModes.NO`（执行后恢复），同时将 `host.js` 超时保持 `180000ms`；`stripGroupPrefix` / `stripCopySuffix` 改为无回溯 `while` 循环以清理叠加前缀（如 `36_001_`）和连续拷贝后缀；仅在无 `executeAction` 的单测沙箱回退 DOM 赋值。
+- **同类排查**：CEP ExtendScript 在 PS 2020 上用 ActionManager 批量修改指定图层属性（名称等）时，切勿因为「免 `slct` 更快」就对 `setd` 直接传 `putIdentifier`——PS 2020 可能不抛异常却静默只改当前选中层；必须 `slct(putIdentifier, MkVs=false)` 后再 `setd(Ordn/Trgt)` 并配合真机图层面板核对首尾多组结果。
+- **守护测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js) → `renameLayerGroups 在存在 ActionManager 环境时对每项执行 slct(putIdentifier, MkVs=false) + setd(Ordn/Trgt, Nm)，避免 PS 2020 静默只改首层且不触发原生弹窗（坑 #35）`。
+
 ### 坑 #17：Comfly 下「提字分层」使用 `香蕉 3` 遮罩擦除触发 HTTP 451 内容安全拦截且冷启动多探 2 次 404
 - **现象**：真机实测 `ai.comfly.org` 选 `香蕉 2` 47 秒成功，切到 `香蕉 3` 后提字识别虽已成功，但第二步 `BASE_IMAGE + MASK` 消字请求在 156 秒后被中转站返回 `HTTP 451: The request was rejected by the content safety policy`；且冷启动先试 `gemini-2.5-flash` / `gemini-3-flash` 两次 404 才落到 `gemini-3.5-flash-lite`。
 - **根因**：
@@ -632,6 +639,17 @@
 - **踩过的坑与修复**：解决单选下拉把构图、主体、人像与色调混在一起无法组合（且点击悬浮时视觉易混淆成两个高亮框）的问题，并修复空数组在面板参数拷贝时被 `|| 'layout'` 覆盖的边界。
 - **防回归测试**：[service/test/tool-prompts.test.js](service/test/tool-prompts.test.js)、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)、[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)。
 - **验证**：已执行 `npm run sync` 与 `npm run verify:all`。
+
+### 2026-12-26 · 新增「组序号」（`groupRename`）纯本地批量图层组序列前缀与「拷贝」后缀清理功能（方案 A）
+- **改了什么**：
+  - [hosts/shared/panel.js](hosts/shared/panel.js)：新增纯函数 `stripCopySuffix` / `stripGroupPrefix` / `formatGroupPrefix` / `formatCustomGroupName` / `replaceAllText` / `planGroupRenames`（支持 `prefix` 批量加序号、`rename` 批量重命名［含「统一改名」后缀/前置/无序号 与 「查找替换/删除」］、`clean` 批量去前后缀，覆盖 `top`/`nested`/`active`/`all_layers` 作用域、`top_down`/`bottom_up` 双向顺序、`01_`/`01-`/`01. `/ `[01] ` 格式、自动/固定补零、0~9999 起始号、幂等替换旧序号与清除尾部连续「拷贝 N / copy N」且不误伤 `2026新品`/`图层 2`、跳过 `allLocked` 锁定项与背景层、拒绝空名称/空查找词），并在 `createController` 新增纯本地 `groupRename` 分支（跳过 `service`、`confirmCost` 与 `capture`，支持 `dryRun` 预览）。
+  - [hosts/shared/channel-view.js](hosts/shared/channel-view.js) 与 [hosts/shared/panel.css](hosts/shared/panel.css)：`groupRename` 下 `#route-switcher` 即使本地服务未启动也显示「本地脚本 · 图层组批处理 | 免服务 · 零扣费」，`operationBlockReason` 不做云端渠道拦截；新增 `.group-rename-preview` 暗房映射预览区、`.route-readout.is-static` 与 `.ui-select-trigger:disabled` 样式。
+  - [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx)、[hosts/cep/js/host.js](hosts/cep/js/host.js) 与 [hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js)：CEP 新增 `Studio.renameLayerGroups`（支持 `doc.suspendHistory` 一步撤销、ActionManager `slct(putIdentifier, MkVs=false)` + `setd(Trgt, Nm)`、`prefix`/`rename`/`clean` 全模式、`scope='active'` 向上溯源父 `LayerSet`、`scope='all_layers'` 递归组与普通图层并跳过 `isBackgroundLayer` 与 `allLocked`、不限 RGB 8 位文档）并加入 `scriptCall` 白名单；UXP 新增 `renameLayerGroups`（复用 `planGroupRenames`，在 `core.executeAsModal` 单事务内批量改名）。
+  - [hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[preview/live.html](preview/live.html)、[hosts/cep/js/main.js](hosts/cep/js/main.js)、[hosts/uxp/src/main.js](hosts/uxp/src/main.js)、[docs/ui-style-guide.md](docs/ui-style-guide.md) 与 [docs/capabilities.md](docs/capabilities.md)：`.modes` 新增第 18 格「组序号」并入「更多」抽屉，切换时隐藏 `#input-strip` 与描述框；`.work` 顶部提供 `#group-action-seg`（`批量加序号` | `批量重命名` | `批量去前后缀`）三段一键切换，「批量加序号」只保留加前缀/替换旧序号参数；「批量重命名」提供「统一改名（`#group-new-name` + `#group-seq-pos` 后置/前置/无序号 + 分隔格式/位数/起始编号/排序方向）」与「查找替换（`#group-find` + `#group-replace`）」，主按钮切为「一键批量改名」；「批量去前后缀」收起编号排并显示「移除数字前缀」与「清除尾部『拷贝 / copy』」，主按钮切为「一键批量移除」；所有左列输入项统一 `.wide` 与上排中缝对齐；CEP 侧点击执行/预览直接跳过 `ensureService()`。
+- **能实现 / 不能实现**：在任意已打开的 Photoshop 文档（含非 RGB/非 8 位文档）中无需本地 Node 服务即可批量为图层组/图层加序号、统一重命名、查找替换/删除指定片段、一键移除数字前缀与尾部 `拷贝 N / copy N`、预览映射清单并在 PS 历史记录中单步撤销；`active` 作用域要求当前选中图层组或组内子图层（顶层普通图层会给出明确提示）。实际 PS 真机 CEP/UXP 宿主交互仍需在真实 Photoshop 面板中做一次抽检。
+- **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)、[hosts/uxp/test/panel.test.js](hosts/uxp/test/panel.test.js)、[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js)、[hosts/cep/test/host.test.js](hosts/cep/test/host.test.js)、[hosts/uxp/test/photoshop-host.test.js](hosts/uxp/test/photoshop-host.test.js) 与 [hosts/cep/test/channel-view.test.js](hosts/cep/test/channel-view.test.js)。
+- **踩过的坑与修复**：真机测试先后发现 PS 2020 在 `doc.suspendHistory` 内通过 DOM `LayerSet.name` 改名会弹出「程序错误」，以及直连 `setd(putIdentifier)` 会被 PS 2020 静默忽略并全部改到同一激活层（详见坑 #35），最终改用 `slct(putIdentifier, MkVs=false)` + `setd(Ordn/Trgt, Nm, DialogModes.NO)` 并配 `180000ms` 超时与循环去前缀修复。
+- **验证**：已执行 `npm run sync` 与 `npm run verify:all` 全量校验。
 
 ---
 

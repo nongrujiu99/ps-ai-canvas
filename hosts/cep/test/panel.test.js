@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createController } = require('../js/panel');
+const { createController, planGroupRenames, stripCopySuffix, stripGroupPrefix } = require('../js/panel');
 
 function fake() {
   const calls = [];
@@ -877,4 +877,137 @@ test('extractText 提字分层透传可选选区与 layerDepth，并将 textLaye
   const cOld = createController({ host: oldHost, service, wait: async () => {} });
   await cOld.run({ mode: 'extractText', layerDepth: 'bg_text', prompt: '' });
   await assert.rejects(cOld.accept(0), { code: 'HOST_TOO_OLD' });
+});
+
+test('planGroupRenames 支持排序方向、格式、动态补零、嵌套独立编号、幂等去重与锁定组跳过', () => {
+  const tree = [
+    { id: 1, name: '首屏海报', locked: false, children: [{ id: 11, name: '标题', locked: false, children: [] }, { id: 12, name: '背景', locked: false, children: [] }] },
+    { id: 2, name: '01_卖点对比', locked: false, children: [] },
+    { id: 3, name: '2026新品', locked: false, children: [] },
+    { id: 4, name: '水印层', locked: true, children: [] },
+    { id: 5, name: '[09] 售后保障', locked: false, children: [] }
+  ];
+  const topPlan = planGroupRenames(tree, { scope: 'top', direction: 'top_down', format: 'underscore', digits: 'auto', startIndex: 1, stripExisting: true });
+  assert.equal(topPlan.total, 5);
+  assert.equal(topPlan.renamed, 4);
+  assert.equal(topPlan.skippedLocked, 1);
+  assert.deepEqual(topPlan.items.map((x) => x.newName), ['01_首屏海报', '02_卖点对比', '03_2026新品', '水印层', '04_售后保障']);
+
+  const nestedPlan = planGroupRenames(tree, { scope: 'nested', direction: 'bottom_up', format: 'bracket', digits: '2', startIndex: 1, stripExisting: true });
+  assert.equal(nestedPlan.total, 7);
+  const childItems = nestedPlan.items.filter((x) => x.depth === 1);
+  assert.deepEqual(childItems.map((x) => x.newName), ['[01] 背景', '[02] 标题']);
+});
+
+test('groupRename 模式纯本地调用 host.renameLayerGroups，不触发 service 与 capture', async () => {
+  const calls = [];
+  const host = {
+    capture: async () => { calls.push('capture'); return {}; },
+    renameLayerGroups: async (opts) => {
+      calls.push(['rename', opts]);
+      return {
+        total: 2,
+        renamed: 2,
+        skippedLocked: 0,
+        unchanged: 0,
+        dryRun: opts.dryRun,
+        items: [
+          { id: 1, oldName: '首屏', newName: '01_首屏', depth: 0, changed: true, skipped: false },
+          { id: 2, oldName: '卖点', newName: '02_卖点', depth: 0, changed: true, skipped: false }
+        ]
+      };
+    }
+  };
+  const service = {
+    start: async () => { calls.push('service.start'); return {}; },
+    inspect: async () => { calls.push('service.inspect'); return {}; }
+  };
+  const c = createController({ host, service, wait: async () => {} });
+  c.setMode('groupRename');
+  await c.run({ mode: 'groupRename', groupScope: 'top', groupDir: 'top_down', groupFormat: 'underscore', groupDigits: 'auto', groupStart: 1, groupStrip: true, dryRun: true });
+  assert.equal(c.state().status, 'idle');
+  assert.equal(c.state().groupRenameDryRun, true);
+  assert.equal(c.state().groupRenameItems.length, 2);
+
+  await c.run({ mode: 'groupRename', groupScope: 'top', groupDir: 'top_down', groupFormat: 'underscore', groupDigits: 'auto', groupStart: 1, groupStrip: true });
+  assert.equal(c.state().status, 'applied');
+  assert.equal(c.state().groupRenameDryRun, false);
+  assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
+  assert.equal(calls.filter((x) => x === 'capture' || String(x).startsWith('service.')).length, 0);
+});
+
+test('stripCopySuffix 与 format=none 支持一键清除尾部「拷贝 / copy」后缀且不误伤正文数字', () => {
+  assert.equal(stripCopySuffix('提字分层 拷贝 24'), '提字分层');
+  assert.equal(stripCopySuffix('提字分层 拷贝 2 拷贝 3'), '提字分层');
+  assert.equal(stripCopySuffix('图层 2 拷贝 3'), '图层 2');
+  assert.equal(stripCopySuffix('Layer 1 copy 12'), 'Layer 1');
+  assert.equal(stripCopySuffix('Layer copy'), 'Layer');
+  assert.equal(stripCopySuffix('拷贝'), '拷贝', '纯「拷贝」二字无前导空格时不清空');
+  assert.equal(stripGroupPrefix('36_001_AI 图像工坊 提字分层'), 'AI 图像工坊 提字分层', '应连续移除叠加大/旧数字前缀');
+  assert.equal(stripGroupPrefix('[01] [02] 主视觉'), '主视觉');
+  assert.equal(stripGroupPrefix('2026新品'), '2026新品', '无分隔符的正文数字不误删');
+
+  const tree = [
+    { id: 1, name: '提字分层 拷贝 24', locked: false, children: [{ id: 11, name: '图层 2 拷贝 3', locked: false, children: [] }] },
+    { id: 2, name: '01_主视觉 拷贝', locked: false, children: [] }
+  ];
+  const cleanOnly = planGroupRenames(tree, { scope: 'all_layers', format: 'none', stripExisting: false, stripCopy: true });
+  assert.deepEqual(cleanOnly.items.map((x) => x.newName), ['提字分层', '图层 2', '01_主视觉']);
+
+  const cleanBoth = planGroupRenames(tree, { scope: 'all_layers', format: 'none', stripExisting: true, stripCopy: true });
+  assert.deepEqual(cleanBoth.items.map((x) => x.newName), ['提字分层', '图层 2', '主视觉']);
+
+  const addPrefixAfterClean = planGroupRenames(tree, { scope: 'top', format: 'underscore', digits: '2', startIndex: 1, stripExisting: true, stripCopy: true });
+  assert.deepEqual(addPrefixAfterClean.items.map((x) => x.newName), ['01_提字分层', '02_主视觉']);
+});
+
+test('groupRename 批量重命名支持「统一改名（后置/前置/无序号）」与「查找替换/删除」并拦截空输入', async () => {
+  const tree = [
+    { id: 1, name: 'AI 图像工坊 提字分层 拷贝 2', locked: false, children: [] },
+    { id: 2, name: 'AI 图像工坊 提字分层', locked: false, children: [] }
+  ];
+
+  const customAfter = planGroupRenames(tree, {
+    action: 'rename', renameKind: 'custom', customName: '主图', seqPosition: 'after',
+    format: 'underscore', digits: '2', startIndex: 1, direction: 'top_down'
+  });
+  assert.deepEqual(customAfter.items.map((x) => x.newName), ['主图_01', '主图_02']);
+
+  const customBefore = planGroupRenames(tree, {
+    action: 'rename', renameKind: 'custom', customName: '主图', seqPosition: 'before',
+    format: 'bracket', digits: '2', startIndex: 5, direction: 'bottom_up'
+  });
+  assert.deepEqual(customBefore.items.map((x) => x.newName), ['[05] 主图', '[06] 主图']);
+
+  const customNoSeq = planGroupRenames(tree, {
+    action: 'rename', renameKind: 'custom', customName: '统一标题', seqPosition: 'none'
+  });
+  assert.deepEqual(customNoSeq.items.map((x) => x.newName), ['统一标题', '统一标题']);
+
+  const replaced = planGroupRenames(tree, {
+    action: 'rename', renameKind: 'replace', findText: '提字分层', replaceText: '详情页'
+  });
+  assert.deepEqual(replaced.items.map((x) => x.newName), ['AI 图像工坊 详情页 拷贝 2', 'AI 图像工坊 详情页']);
+
+  const deleted = planGroupRenames(tree, {
+    action: 'rename', renameKind: 'replace', findText: ' 提字分层', replaceText: ''
+  });
+  assert.deepEqual(deleted.items.map((x) => x.newName), ['AI 图像工坊 拷贝 2', 'AI 图像工坊']);
+
+  const keepNonEmpty = planGroupRenames([{ id: 3, name: '详情页', locked: false, children: [] }], {
+    action: 'rename', renameKind: 'replace', findText: '详情页', replaceText: ''
+  });
+  assert.equal(keepNonEmpty.items[0].newName, '详情页', '替换后为空串时应保留原名');
+
+  const received = [];
+  const host = { renameLayerGroups: async (opts) => { received.push(opts); return { items: [], total: 2, renamed: 2, skippedLocked: 0, unchanged: 0 }; } };
+  const c = createController({ host, service: {}, wait: async () => {} });
+  c.setMode('groupRename');
+  await assert.rejects(() => c.run({ mode: 'groupRename', groupAction: 'rename', groupRenameKind: 'custom', groupNewName: '   ' }), /EMPTY_NEW_NAME|名称/);
+  await assert.rejects(() => c.run({ mode: 'groupRename', groupAction: 'rename', groupRenameKind: 'replace', groupFind: '' }), /EMPTY_FIND_TEXT|查找/);
+  await c.run({ mode: 'groupRename', groupAction: 'rename', groupRenameKind: 'custom', groupNewName: '主图', groupSeqPos: 'after', groupFormat: 'dash', groupDigits: '2', groupStart: 1 });
+  assert.equal(received.length, 1);
+  assert.equal(received[0].action, 'rename');
+  assert.equal(received[0].customName, '主图');
+  assert.match(c.state().message, /已重命名 2 项/);
 });

@@ -61,6 +61,7 @@
         <button class="mode" data-tool-id="translate" data-mode="edit" data-preset-tool="translate" type="button" title="图像原位翻译（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg><span>翻译</span></button>
         <button class="mode" data-tool-id="extractText" data-mode="extractText" type="button" title="图片文字转可编辑文字图层（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V4h16v3"/><path d="M12 4v16"/><path d="M9 20h6"/><path d="M17 14h4M19 12v4"/></svg><span>提字分层</span></button>
         <button class="mode" data-tool-id="variation" data-mode="edit" data-preset-tool="variation" type="button" title="电商场景洗图：微改过重或同款再造（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="11" height="14" rx="2"/><path d="M17 7h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-1"/></svg><span>洗图</span></button>
+        <button class="mode" data-tool-id="groupRename" data-mode="groupRename" type="button" title="按图层组顺序批量添加数字序列前缀（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h3M4 12h3M4 18h3"/><path d="M10 6h10M10 12h10M10 18h10"/></svg><span>组序号</span></button>
       </nav>
 
       <!-- ③ 渠道与模型分段轨：紧跟模式栏下方，100% 同宽对齐，随模式自动切换引擎（扩图≤3MP 显示 FLUX 读数） -->
@@ -136,6 +137,12 @@
       <div id="cutout-note" class="note hidden">结果是透明底 PNG，单独成一个图层，原图层不动。</div>
       <div id="decompose-note" class="note hidden">按层数一层一张透明底 PNG，按张数计费；原图层不动，一次撤销即可还原。</div>
       <div id="extract-text-note" class="note hidden">识别画面文字并无痕擦除背景，生成<b>无字底图 + 可编辑文字图层组</b>；有选区时只处理选区内文字。</div>
+      <div id="group-rename-note" class="note hidden">按顺序批量为图层组/图层加序号、重命名或移除前后缀；<b>纯本地执行</b>，支持 Ctrl+Z 一步撤销。</div>
+      <div id="group-action-seg" class="segmented group-action-seg hidden" data-count="3" role="group" aria-label="批处理操作">
+        <button type="button" class="seg active" data-group-action="prefix">批量加序号</button>
+        <button type="button" class="seg" data-group-action="rename">批量重命名</button>
+        <button type="button" class="seg" data-group-action="clean">批量去前后缀</button>
+      </div>
       <div id="tool-note" class="note hidden"></div>
 
       <div id="expand-directions" class="directions hidden">
@@ -168,6 +175,15 @@
         <label id="text-style-row" class="wide hidden" for="text-style"><span>字体样式</span><select id="text-style"><option value="keep_font" selected>保持原字体与质感</option><option value="match_prompt">按描述换字体风格</option></select></label>
         <label id="translate-lang-row" class="wide hidden" for="translate-lang"><span>目标语言</span><select id="translate-lang"><option value="en" selected>英文·English</option><option value="zh_cn">简体中文</option><option value="zh_tw">繁体中文</option><option value="ja">日文·日本語</option><option value="ko">韩文·한국어</option><option value="custom">按描述指定</option></select></label>
         <label id="variation-strength-row" class="wide hidden" for="variation-strength"><span>洗图强度</span><select id="variation-strength"><option value="subtle" selected>微改·过查重</option><option value="balanced">换搭·换景道具</option><option value="creative">重构·同风重拍</option></select></label>
+        <label id="group-scope-row" class="wide hidden" for="group-scope"><span>作用范围</span><select id="group-scope"><option value="top" selected>顶层图层组</option><option value="nested">含嵌套子组</option><option value="active">当前选中组内</option><option value="all_layers">全部组与图层</option></select></label>
+        <label id="group-dir-row" class="hidden" for="group-dir"><span>排序方向</span><select id="group-dir"><option value="top_down" selected>从上到下</option><option value="bottom_up">从下到上</option></select></label>
+        <label id="group-rename-kind-row" class="hidden" for="group-rename-kind"><span>改名方式</span><select id="group-rename-kind"><option value="custom" selected>统一改名</option><option value="replace">查找替换</option></select></label>
+      </div>
+      <div id="group-rename-row" class="param-row hidden">
+        <label id="group-new-name-row" class="wide hidden" for="group-new-name"><span>新名称</span><input id="group-new-name" type="text" placeholder="如：主图"></label>
+        <label id="group-seq-pos-row" class="hidden" for="group-seq-pos"><span>序号搭配</span><select id="group-seq-pos"><option value="after" selected>后缀·名_01</option><option value="before">前缀·01_名</option><option value="none">不加序号</option></select></label>
+        <label id="group-find-row" class="wide hidden" for="group-find"><span>查找内容</span><input id="group-find" type="text" placeholder="要替换或删除的字"></label>
+        <label id="group-replace-row" class="hidden" for="group-replace"><span>替换为</span><input id="group-replace" type="text" placeholder="留空即删除"></label>
       </div>
       <!-- 增强强度只在「放大 → 重绘」时出现：它不是倍率旋钮，而是「提示词主体 + thinkingLevel」
            的联合档位（轻=MINIMAL / 标准=MEDIUM / 强=HIGH）。超分不吃任何文本，三档对它全是假旋钮，
@@ -178,6 +194,16 @@
         <label id="translate-layout-row" class="wide hidden" for="translate-layout"><span>排版适配</span><select id="translate-layout"><option value="fit_box" selected>自动·缩字换行</option><option value="concise">精简·保大字号</option><option value="faithful">忠实·允许换行</option></select></label>
         <label id="variation-text-row" class="hidden" for="variation-text"><span>海报文字</span><select id="variation-text"><option value="keep" selected>保留文字</option><option value="strip">去除文字</option></select></label>
         <label id="retouch-protect-label" class="param-check hidden" for="retouch-protect"><span>选区保护</span><span class="check-box"><input id="retouch-protect" type="checkbox"><span id="retouch-protect-text">锁 Logo/文字</span></span></label>
+        <label id="group-format-row" class="wide hidden" for="group-format"><span id="group-format-label">前缀格式</span><select id="group-format"><option value="underscore" selected>01_组名</option><option value="dash">01-组名</option><option value="dot">01. 组名</option><option value="bracket">[01] 组名</option></select></label>
+        <label id="group-digits-row" class="hidden" for="group-digits"><span>序号位数</span><select id="group-digits"><option value="auto" selected>自动补零</option><option value="2">2位·01</option><option value="3">3位·001</option><option value="1">不补零</option></select></label>
+      </div>
+      <div id="group-extra-row" class="param-row hidden">
+        <label id="group-start-row" class="wide" for="group-start"><span>起始编号</span><input id="group-start" type="number" min="0" max="9999" step="1" value="1"></label>
+        <label id="group-strip-row" class="param-check" for="group-strip"><span>已有前缀</span><span class="check-box"><input id="group-strip" type="checkbox" checked><span id="group-strip-text">替换旧序号</span></span></label>
+        <label id="group-rename-dir-row" class="hidden" for="group-rename-dir"><span>排序方向</span><select id="group-rename-dir"><option value="top_down" selected>从上到下</option><option value="bottom_up">从下到上</option></select></label>
+      </div>
+      <div id="group-clean-row" class="param-row hidden">
+        <label id="group-strip-copy-row" class="param-check" for="group-strip-copy"><span>拷贝后缀</span><span class="check-box"><input id="group-strip-copy" type="checkbox" checked><span>清除尾部「拷贝 / copy」</span></span></label>
       </div>
       <div id="variation-extra-row" class="param-row hidden"></div>
       <div id="variation-keep-row" class="variation-keep-wrap hidden">
@@ -196,9 +222,11 @@
       <!-- 主操作：一个视图只有一个 .primary；补救动作（停止）降级成右侧窄 .quiet -->
       <div class="actions">
         <button id="run" class="primary">生成预览</button>
+        <button id="group-preview-btn" class="quiet hidden" type="button">预览</button>
         <button id="cancel" class="quiet hidden">停止</button>
       </div>
       <p id="status" role="status" class="status"></p>
+      <section id="group-rename-preview" class="group-rename-preview hidden" aria-label="图层组重命名预览"></section>
     </section>
 
     <div id="history-bar" class="history-bar hidden">

@@ -181,3 +181,21 @@ test('UXP 分层按 N 张取结果，应用时一次铺成 N 层', async () => {
   assert.equal(calls.filter((c) => c[0] === 'apply').length, 0, '不能只贴第一层');
   assert.match(controller.state().message, /3 个图层/);
 });
+
+test('UXP groupRename 模式纯本地重命名图层组，不调用 service', async () => {
+  const calls = [];
+  const host = {
+    capture: async () => { calls.push('capture'); return {}; },
+    renameLayerGroups: async (opts) => {
+      calls.push(['rename', opts]);
+      return { total: 1, renamed: 1, skippedLocked: 0, unchanged: 0, dryRun: opts.dryRun, items: [{ id: 1, oldName: '首屏', newName: '01_首屏', depth: 0, changed: true, skipped: false }] };
+    }
+  };
+  const service = { start: async () => { calls.push('start'); return {}; } };
+  const controller = createController({ host, service, wait: async () => {} });
+  controller.setMode('groupRename');
+  await controller.run({ mode: 'groupRename', groupScope: 'top', dryRun: false });
+  assert.equal(controller.state().status, 'applied');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'rename');
+});

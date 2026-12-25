@@ -264,3 +264,52 @@ test('applyTextLayers 在一个 modal 里创建无字底图与原生 textLayer �
   assert.ok(s.calls.some((c) => Array.isArray(c) && c[0] === 'batchPlay' && c[1] === 'set'));
   assert.ok(s.calls.some((c) => Array.isArray(c) && c[0] === 'group' && c[1] === 'AI 图像工坊 提字分层' && c[2] === 2));
 });
+
+test('UXP renameLayerGroups handles top/nested/active, skips locked groups, works on CMYK docs, and wraps apply in single modal', async () => {
+  const s = scene({ mode: 'CMYK', depth: 'SIXTEEN' });
+  let modals = 0;
+  s.core.executeAsModal = async (fn) => { modals++; return fn(); };
+  const sub1 = { id: 11, name: '文字', kind: 'GROUP', parent: null, layers: [] };
+  const sub2 = { id: 12, name: '背景', kind: 'GROUP', parent: null, layers: [] };
+  const g1 = { id: 1, name: '主视觉', kind: 'GROUP', allLocked: false, layers: [sub1, sub2] };
+  sub1.parent = g1; sub2.parent = g1;
+  const g2 = { id: 2, name: '01_卖点', kind: 'GROUP', allLocked: false, layers: [] };
+  const g3 = { id: 3, name: '锁定组', kind: 'GROUP', allLocked: true, layers: [] };
+  const normal = { id: 4, name: '普通层', kind: 'NORMAL', parent: g1 };
+  s.doc.layers = [g1, g2, g3];
+  s.doc.activeLayers = [normal];
+  s.constants.LayerKind = { GROUP: 'GROUP' };
+
+  const host = createHost(s);
+  const dry = await host.renameLayerGroups({ scope: 'top', direction: 'top_down', format: 'underscore', digits: 'auto', startIndex: 1, stripExisting: true, dryRun: true });
+  assert.equal(dry.renamed, 2);
+  assert.equal(dry.skippedLocked, 1);
+  assert.equal(modals, 0);
+  assert.equal(g1.name, '主视觉');
+
+  const applied = await host.renameLayerGroups({ scope: 'top', direction: 'top_down', format: 'underscore', digits: 'auto', startIndex: 1, stripExisting: true, dryRun: false });
+  assert.equal(applied.renamed, 2);
+  assert.equal(modals, 1);
+  assert.equal(g1.name, '01_主视觉');
+  assert.equal(g2.name, '02_卖点');
+  assert.equal(g3.name, '锁定组');
+
+  const activeRes = await host.renameLayerGroups({ scope: 'active', direction: 'bottom_up', format: 'dash', digits: '2', startIndex: 1, stripExisting: true, dryRun: false });
+  assert.equal(activeRes.renamed, 2);
+  assert.equal(sub2.name, '01-背景');
+  assert.equal(sub1.name, '02-文字');
+
+  s.doc.activeLayers = [{ id: 99, name: '顶层普通层', kind: 'NORMAL', parent: s.doc }];
+  await assert.rejects(host.renameLayerGroups({ scope: 'active' }), { code: 'NO_ACTIVE_GROUP' });
+
+  const artChild = { id: 201, name: '图层 2 拷贝 3', kind: 'NORMAL' };
+  const grpLayer = { id: 200, name: '提字分层 拷贝 24', kind: 'GROUP', layers: [artChild] };
+  const bgLayer = { id: 202, name: '背景', kind: 'NORMAL', isBackgroundLayer: true };
+  s.doc.layers = [grpLayer, bgLayer];
+  const cleanRes = await host.renameLayerGroups({ scope: 'all_layers', format: 'none', stripExisting: false, stripCopy: true, dryRun: false });
+  assert.equal(cleanRes.total, 2);
+  assert.equal(cleanRes.renamed, 2);
+  assert.equal(grpLayer.name, '提字分层');
+  assert.equal(artChild.name, '图层 2');
+  assert.equal(bgLayer.name, '背景');
+});

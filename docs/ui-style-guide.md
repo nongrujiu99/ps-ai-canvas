@@ -269,6 +269,7 @@ font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",syst
 | `cutout` 抠图 | 整张画布（不需要选区） | 主体保留、背景变透明（真 alpha PNG） | 新图层（透明底），原图层不动 |
 | `decompose` 分层 | 整张画布（不需要选区） | 按层数拆成 3~6 张透明底图 | **一次成 N 层**，一撤销回原样；结果区只给一个「应用全部 N 层」 |
 | `extractText` 提字分层 | 整张画布或选区 | 识别文字属性并无痕擦除文字区，可选抠出主体 | **一次建组**（无字底图 + 可选主体层 + N 个原生可编辑文字图层），一撤销回原样 |
+| `groupRename` 组序号 | 图层组列表（纯本地） | 按顺序为顶层/嵌套/选中组内图层组添加数字前缀（支持去重旧前缀、方向、补零与预览） | 直接写回图层组 `name`，**一次撤销回原样**（不经过云端或本地服务） |
 
 **「生成」已随 v1.23 整体下线**：服务端 `OPERATIONS` 里没有 `generate`，旧面板发过来直接
 `INVALID_OPERATION`。面板不再有第五个模式，`#count`（候选数量）/`#seed`（随机种子）/
@@ -585,6 +586,7 @@ node --test hosts/cep/test/*.test.js hosts/uxp/test/*.test.js
 | v1.26.2 | 2026-12-21 | **增强预览卡片底部「应用」按钮可视性**：在不引入第二个 `.primary` 实心按钮的前提下，将 `.preview button` 与 `.apply-all button` 从低对比灰底（`--surface-3` + 11.5px 细字）调整为全局统一的轻量琥珀强调态（`--accent-veil` 底 + 1px `var(--accent)` 边界 + `--text-bright` 12px/600 + `10px 8px` 内边距），悬停转实心琥珀。零新增字号、圆角、间距或字面色值。 |
 | v1.26.3 | 2026-12-22 | **新增「洗图」电商场景洗图入口（`variation`）**：① `.modes` 新增第 17 格 `variation`（按钮文案「洗图」，收入「更多」抽屉并支持拖拽排序）；② 参数行新增 `#variation-strength-row`（`洗图强度`：`微改·过查重` 默认 / `换搭·换景道具` / `重构·同风重拍`，`wide`）、`#variation-text-row`（`海报文字`：`保留文字` 默认 / `去除文字`，标准列宽与 `#quality-row` 中缝对齐），「固定内容」升级为独立满宽 4 格可多选胶囊组 `#variation-keep-row` / `#variation-keep`（`.segmented[data-count="4"]`：`构图`［默认亮］ / `商品`［默认亮］ / `人像` / `色调` + 右侧 `#variation-keep-hint` 实时已锁摘要，全不选=自由重绘），并保留 `#variation-extra-row` 及有选区时联动的「锁选区内容」（`protectMask` 像素零改动回贴）。零新增 CSS token、字号或圆角。 |
 | v1.27.0 | 2026-12-22 | **v1.27.0 封版**：聚合「提字分层（`extractText`）」、「电商洗图（`variation` 4 项多选保留维度 + NB3 451 安全回退）」、卡片应用按钮轻琥珀强调态与中转站真实扣费/余额核对。 |
+| v1.27.1 | 2026-12-26 | **新增纯本地「组序号」入口（`groupRename`）**：① `.modes` 新增第 18 格 `groupRename`（按钮文案「组序号」，收入「更多」抽屉并支持拖拽排序）；② 切入时 `#route-switcher` 显示静态本地脚本状态条「免服务 · 零扣费」，隐藏 `#input-strip` 与描述框；③ `.work` 顶部新增 `.segmented[data-count="3"].group-action-seg`（`#group-action-seg`：`批量加序号` \| `批量重命名` \| `批量去前后缀`）：「批量加序号」展示作用范围（`.wide`）、排序方向、前缀格式（`.wide`）、序号位数、起始编号（`.wide`，三排中缝对齐）与「已有前缀：替换旧序号」；「批量重命名」支持「统一改名（`#group-new-name` `.wide` + `#group-seq-pos` 后缀/前置/不加序号 + 分隔格式/位数/起始编号/排序方向）」与「查找替换（`#group-find` `.wide` + `#group-replace`）」，主按钮切为「一键批量改名」；「批量去前后缀」收起编号参数排并展示作用范围、「移除数字前缀」与 `#group-clean-row`「清除尾部『拷贝 / copy』」，主按钮切为「一键批量移除」；④ `.actions` 右侧提供 `.quiet` 形态 `#group-preview-btn` 干跑预览与 `#group-rename-preview` 映射清单（复用已有暗房 token 与 1px 细线，未新增字号/圆角/间距/色值）。 |
 
 ---
 

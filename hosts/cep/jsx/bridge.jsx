@@ -1126,3 +1126,256 @@ Studio.openSeparate = function (resultPath) {
         return { documentId: doc.id };
     });
 };
+
+Studio.stripCopySuffix = function (name) {
+    var s = String(name || '');
+    var cur = s;
+    while (true) {
+        var next = cur.replace(/\s+(?:拷贝|copy)(?:\s+\d+)?$/i, '');
+        if (next === cur) break;
+        cur = next;
+    }
+    var trimmed = cur.replace(/\s+$/, '');
+    return trimmed ? trimmed : s;
+};
+
+Studio.stripGroupPrefix = function (name) {
+    var s = String(name || '');
+    var cur = s;
+    while (true) {
+        var next = cur.replace(/^\s*\[\d{1,4}\]\s*(?:[_\-.:：]\s*)?/, '');
+        if (next === cur) {
+            next = cur.replace(/^\s*\d{1,4}\s*[_\-.:：]\s*/, '');
+        }
+        next = next.replace(/^\s+/, '');
+        if (!next || next === cur) break;
+        cur = next;
+    }
+    return cur ? cur : s;
+};
+
+Studio.formatGroupPrefix = function (num, width, format) {
+    var token = String(num);
+    while (token.length < width) token = '0' + token;
+    if (format === 'dash') return token + '-';
+    if (format === 'dot') return token + '. ';
+    if (format === 'bracket') return '[' + token + '] ';
+    return token + '_';
+};
+
+Studio.formatCustomGroupName = function (baseName, num, width, format, seqPosition) {
+    if (seqPosition === 'none') return baseName;
+    if (seqPosition === 'before') return Studio.formatGroupPrefix(num, width, format) + baseName;
+    var token = String(num);
+    while (token.length < width) token = '0' + token;
+    if (format === 'dash') return baseName + '-' + token;
+    if (format === 'dot') return baseName + '.' + token;
+    if (format === 'bracket') return baseName + ' [' + token + ']';
+    return baseName + '_' + token;
+};
+
+Studio.replaceAllText = function (text, findText, replaceText) {
+    var src = String(text || '');
+    if (!findText) return src;
+    return src.split(findText).join(String(replaceText === undefined ? '' : replaceText));
+};
+
+Studio._renameLayerItem = function (item) {
+    if (typeof executeAction === 'function' && typeof ActionDescriptor === 'function' && typeof ActionReference === 'function' && item.id !== undefined && item.id !== null) {
+        var lid = Number(item.id);
+        var newName = String(item.name);
+        try {
+            var selDesc = new ActionDescriptor();
+            var selRef = new ActionReference();
+            selRef.putIdentifier(charIDToTypeID('Lyr '), lid);
+            selDesc.putReference(charIDToTypeID('null'), selRef);
+            selDesc.putBoolean(charIDToTypeID('MkVs'), false);
+            executeAction(charIDToTypeID('slct'), selDesc, DialogModes.NO);
+
+            var setDesc = new ActionDescriptor();
+            var setRef = new ActionReference();
+            setRef.putEnumerated(charIDToTypeID('Lyr '), charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
+            setDesc.putReference(charIDToTypeID('null'), setRef);
+            var nameDesc = new ActionDescriptor();
+            nameDesc.putString(charIDToTypeID('Nm  '), newName);
+            setDesc.putObject(charIDToTypeID('T   '), charIDToTypeID('Lyr '), nameDesc);
+            executeAction(charIDToTypeID('setd'), setDesc, DialogModes.NO);
+        } catch (_) {}
+        return;
+    }
+    if (item.ref) {
+        try { item.ref.name = item.name; } catch (_) {}
+    }
+};
+
+Studio._applyPendingGroupRenames = function () {
+    var list = Studio._pendingGroupRenames || [];
+    for (var i = 0; i < list.length; i++) {
+        Studio._renameLayerItem(list[i]);
+    }
+};
+
+Studio.renameLayerGroups = function (options) {
+    return Studio.safe(function () {
+        if (!app.documents.length) Studio.fail('NO_DOCUMENT', '请先打开 Photoshop 文档。');
+        var doc = app.activeDocument;
+        var opts = options || {};
+        var scope = opts.scope === 'nested' || opts.scope === 'active' || opts.scope === 'all_layers' ? opts.scope : 'top';
+        var reverse = opts.direction === 'bottom_up';
+        var format = opts.format || 'underscore';
+        var action = opts.action || (format === 'none' ? 'clean' : 'prefix');
+        var renameKind = opts.renameKind === 'replace' ? 'replace' : 'custom';
+        var customName = String(opts.customName === undefined ? '' : opts.customName).replace(/^\s+|\s+$/g, '');
+        var seqPosition = opts.seqPosition === 'before' || opts.seqPosition === 'none' ? opts.seqPosition : 'after';
+        var findText = String(opts.findText === undefined ? '' : opts.findText);
+        var replaceText = String(opts.replaceText === undefined ? '' : opts.replaceText);
+        var digitsOpt = String(opts.digits || 'auto');
+        var stripExisting = opts.stripExisting !== false;
+        var stripCopy = opts.stripCopy !== false;
+        var dryRun = !!opts.dryRun;
+        var startRaw = Number(opts.startIndex === undefined ? 1 : opts.startIndex);
+        var startIndex = isNaN(startRaw) ? 1 : Math.max(0, Math.min(9999, Math.floor(startRaw)));
+
+        if (action === 'rename' && renameKind === 'custom' && !customName) {
+            Studio.fail('EMPTY_NEW_NAME', '请输入要统一改成的名称，例如「主图」。');
+        }
+        if (action === 'rename' && renameKind === 'replace' && !findText) {
+            Studio.fail('EMPTY_FIND_TEXT', '请输入要查找的文字（替换为留空可删除指定文字）。');
+        }
+
+        var rootContainer = doc;
+        if (scope === 'active') {
+            var active = null;
+            try { active = doc.activeLayer; } catch (_) { active = null; }
+            if (!active) Studio.fail('NO_ACTIVE_GROUP', '请先选中一个图层组，或选中某个图层组内的图层。');
+            if (active.typename === 'LayerSet') {
+                rootContainer = active;
+            } else if (active.parent && active.parent.typename === 'LayerSet') {
+                rootContainer = active.parent;
+            } else {
+                Studio.fail('NO_ACTIVE_GROUP', '请先选中一个图层组，或选中某个图层组内的图层。');
+            }
+        }
+
+        var items = [];
+        var changes = [];
+        var renamed = 0;
+        var skippedLocked = 0;
+        var unchanged = 0;
+        var includeAll = scope === 'all_layers';
+
+        function walk(container, depth, parentLocked) {
+            var rawList = includeAll
+                ? (container && container.layers ? container.layers : [])
+                : (container && container.layerSets ? container.layerSets : []);
+            if (!rawList.length) return;
+            var sets = [];
+            var i;
+            for (i = 0; i < rawList.length; i++) {
+                var cand = rawList[i];
+                if (includeAll && cand.typename !== 'LayerSet') {
+                    var isBg = false;
+                    try { isBg = !!cand.isBackgroundLayer; } catch (_) { isBg = false; }
+                    if (isBg) continue;
+                }
+                sets.push(cand);
+            }
+            if (!sets.length) return;
+            var ordered = [];
+            if (reverse) {
+                for (i = sets.length - 1; i >= 0; i--) ordered.push(sets[i]);
+            } else {
+                for (i = 0; i < sets.length; i++) ordered.push(sets[i]);
+            }
+            var activeCount = 0;
+            var lockedFlags = [];
+            for (i = 0; i < ordered.length; i++) {
+                var isLocked = !!parentLocked;
+                if (!isLocked) {
+                    try { isLocked = !!ordered[i].allLocked; } catch (_) { isLocked = false; }
+                }
+                lockedFlags.push(isLocked);
+                if (!isLocked) activeCount++;
+            }
+            var maxNum = startIndex + Math.max(0, activeCount - 1);
+            var width = digitsOpt === '1' ? 1
+                : digitsOpt === '2' ? 2
+                    : digitsOpt === '3' ? 3
+                        : Math.max(2, String(maxNum).length);
+            var seq = startIndex;
+            for (i = 0; i < ordered.length; i++) {
+                var grp = ordered[i];
+                var oldName = String(grp.name || '');
+                var locked = lockedFlags[i];
+                if (locked) {
+                    skippedLocked++;
+                    items.push({ id: grp.id, oldName: oldName, newName: oldName, depth: depth, changed: false, skipped: true, reason: 'locked' });
+                } else {
+                    var newName = oldName;
+                    if (action === 'rename') {
+                        if (renameKind === 'replace') {
+                            var replaced = findText ? Studio.replaceAllText(oldName, findText, replaceText) : oldName;
+                            newName = replaced ? replaced : oldName;
+                        } else if (customName) {
+                            newName = Studio.formatCustomGroupName(customName, seq, width, format, seqPosition);
+                            if (seqPosition !== 'none') seq++;
+                        }
+                    } else {
+                        var base = oldName;
+                        if (stripCopy) base = Studio.stripCopySuffix(base);
+                        if (stripExisting) base = Studio.stripGroupPrefix(base);
+                        newName = (action === 'clean' || format === 'none') ? base : (Studio.formatGroupPrefix(seq, width, format) + base);
+                        if (action !== 'clean' && format !== 'none') seq++;
+                    }
+                    var changed = newName !== oldName;
+                    if (changed) {
+                        renamed++;
+                        changes.push({ id: grp.id, ref: grp, name: newName });
+                    } else {
+                        unchanged++;
+                    }
+                    items.push({ id: grp.id, oldName: oldName, newName: newName, depth: depth, changed: changed, skipped: false, reason: '' });
+                }
+                if (scope === 'nested' && grp.layerSets && grp.layerSets.length) {
+                    walk(grp, depth + 1, locked);
+                } else if (includeAll && grp.typename === 'LayerSet' && grp.layers && grp.layers.length) {
+                    walk(grp, depth + 1, locked);
+                }
+            }
+        }
+
+        walk(rootContainer, 0, false);
+
+        if (!dryRun && changes.length > 0) {
+            Studio._pendingGroupRenames = changes;
+            var prevDialogs = null;
+            var hasDialogs = typeof DialogModes !== 'undefined' && typeof app.displayDialogs !== 'undefined';
+            if (hasDialogs) {
+                try { prevDialogs = app.displayDialogs; app.displayDialogs = DialogModes.NO; } catch (_) { hasDialogs = false; }
+            }
+            try {
+                var histTitle = action === 'clean' ? '批量清理图层名称' : (action === 'rename' ? '批量重命名图层' : '批量重命名图层组');
+                if (typeof doc.suspendHistory === 'function') {
+                    doc.suspendHistory(histTitle, 'Studio._applyPendingGroupRenames()');
+                } else {
+                    Studio._applyPendingGroupRenames();
+                }
+            } finally {
+                Studio._pendingGroupRenames = null;
+                if (hasDialogs) {
+                    try { app.displayDialogs = prevDialogs; } catch (_) {}
+                }
+            }
+        }
+
+        return {
+            documentId: doc.id,
+            items: items,
+            total: items.length,
+            renamed: renamed,
+            skippedLocked: skippedLocked,
+            unchanged: unchanged,
+            dryRun: dryRun
+        };
+    });
+};

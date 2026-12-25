@@ -238,6 +238,22 @@ function updateRunButton(busyOverride) {
   const running = s.status === 'running';
   const submitting = s.status === 'preparing' || s.status === 'submitting';
   const busy = busyOverride !== undefined ? busyOverride : (running || submitting);
+  if ($('group-preview-btn')) $('group-preview-btn').disabled = busy;
+  if (mode === 'groupRename') {
+    if (busy) {
+      runBtn.disabled = true;
+      runBtn.classList.remove('is-stop');
+      if (runBtn.textContent !== '执行中…') runBtn.textContent = '执行中…';
+    } else {
+      runBtn.disabled = false;
+      runBtn.classList.remove('is-stop');
+      const cleanOnly = groupAction === 'clean';
+      const renameOnly = groupAction === 'rename';
+      const gLabel = s.status === 'error' ? '重试' : (cleanOnly ? '一键批量移除' : (renameOnly ? '一键批量改名' : '批量添加前缀'));
+      if (runBtn.textContent !== gLabel) runBtn.textContent = gLabel;
+    }
+    return;
+  }
   // 选区编辑（未勾整张重绘、非精修）和溶图需要选区；产品/人像精修免选区自动整图精修。
   const retouch = mode === 'edit' && !presetTool && editSubmode === 'retouch';
   const portrait = mode === 'edit' && !presetTool && editSubmode === 'portrait';
@@ -314,7 +330,36 @@ function render(state) {
   updateRunButton(busy);
   // 单按钮切换形态：停止动作已合并至 #run（is-stop 红框态），#cancel 始终保持隐藏。
   if ($('cancel')) $('cancel').classList.add('hidden');
+  renderGroupRenamePreview(state);
   renderPreviews(state);
+}
+function escapeGroupHtml(str) {
+  return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function renderGroupRenamePreview(state) {
+  const box = $('group-rename-preview');
+  if (!box) return;
+  const items = state && state.groupRenameItems;
+  if (!state || state.mode !== 'groupRename' || !Array.isArray(items) || !items.length) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  let changedCount = 0;
+  for (let i = 0; i < items.length; i++) if (items[i].changed) changedCount++;
+  const headTitle = state.groupRenameDryRun
+    ? `预览 · 共 ${items.length} 组（待更新 ${changedCount}）`
+    : `已处理 · 共 ${items.length} 组（已更新 ${changedCount}）`;
+  let rows = '';
+  for (let j = 0; j < items.length; j++) {
+    const it = items[j];
+    const cls = 'group-rename-item' + (it.skipped ? ' is-locked' : (!it.changed ? ' is-unchanged' : ''));
+    const indent = it.depth > 0 ? `<span class="group-rename-depth">${'└ '.repeat(it.depth)}</span>` : '';
+    const rightText = it.skipped ? '已锁定（跳过）' : it.newName;
+    rows += `<div class="${cls}">${indent}<span class="group-rename-old" title="${escapeGroupHtml(it.oldName)}">${escapeGroupHtml(it.oldName)}</span><span class="group-rename-arrow" aria-hidden="true">→</span><span class="group-rename-new" title="${escapeGroupHtml(rightText)}">${escapeGroupHtml(rightText)}</span></div>`;
+  }
+  box.innerHTML = `<div class="group-rename-head"><span>${escapeGroupHtml(headTitle)}</span></div><div class="group-rename-list">${rows}</div>`;
+  box.classList.remove('hidden');
 }
 setInterval(() => { if (busySince && busyState) $('status').textContent = statusText(busyState); }, 1000);
 // 「更多选项」没有可见项时整块收起来，不留一个点开是空的 ＋。
@@ -365,8 +410,8 @@ function paintUpscaleRows(mode) {
   }
   const redraw = onUpscale && !!pick && pick.value === 'redraw';
   if ($('upscale-strength-row')) $('upscale-strength-row').classList.toggle('hidden', !redraw);
-  // 描述框只在重绘时放出来：超分收到非空 text part 直接 400。
-  const hidePrompt = onUpscale && !redraw;
+  // 描述框只在重绘时放出来：超分收到非空 text part 直接 400；组序号模式也不需要描述框。
+  const hidePrompt = (onUpscale && !redraw) || mode === 'groupRename';
   if ($('prompt-head')) $('prompt-head').classList.toggle('hidden', hidePrompt);
   if ($('prompt')) $('prompt').classList.toggle('hidden', hidePrompt);
   paintUpscaleNote();
@@ -374,7 +419,7 @@ function paintUpscaleRows(mode) {
 }
 // 参数行自动并排打包：当质量档隐藏导致第一排只剩 1 项、且第二排（背景处理/选区保护）
 // 也只有 1 项时，自动将第二排唯一项上提到第一排并排显示并收起第二排，避免 280px 面板平白多出一排。
-const ROW2_IDS = ['retouch-white-bg-row', 'relight-strength-row', 'translate-layout-row', 'variation-text-row', 'retouch-protect-label'];
+const ROW2_IDS = ['retouch-white-bg-row', 'relight-strength-row', 'translate-layout-row', 'variation-text-row', 'retouch-protect-label', 'group-format-row', 'group-digits-row'];
 const VARIATION_KEEP_LABELS = { layout: '构图', subject: '商品', portrait: '人像', style: '色调' };
 function readVariationKeeps() {
   const box = $('variation-keep');
@@ -529,6 +574,19 @@ function modeChanged(mode, opts) {
   if ($('cutout-note')) $('cutout-note').classList.toggle('hidden', mode !== 'cutout');
   if ($('decompose-note')) $('decompose-note').classList.toggle('hidden', mode !== 'decompose');
   if ($('extract-text-note')) $('extract-text-note').classList.toggle('hidden', mode !== 'extractText');
+  if ($('group-rename-note')) $('group-rename-note').classList.toggle('hidden', mode !== 'groupRename');
+  if ($('group-action-seg')) $('group-action-seg').classList.toggle('hidden', mode !== 'groupRename');
+  if ($('input-strip')) $('input-strip').classList.toggle('hidden', mode === 'groupRename');
+  if ($('group-scope-row')) $('group-scope-row').classList.toggle('hidden', mode !== 'groupRename');
+  if ($('group-dir-row')) $('group-dir-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'prefix');
+  if ($('group-rename-kind-row')) $('group-rename-kind-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'rename');
+  if ($('group-rename-row')) $('group-rename-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'rename');
+  if ($('group-format-row')) $('group-format-row').classList.toggle('hidden', mode !== 'groupRename');
+  if ($('group-digits-row')) $('group-digits-row').classList.toggle('hidden', mode !== 'groupRename');
+  if ($('group-extra-row')) $('group-extra-row').classList.toggle('hidden', mode !== 'groupRename');
+  if ($('group-clean-row')) $('group-clean-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'clean');
+  if ($('group-preview-btn')) $('group-preview-btn').classList.toggle('hidden', mode !== 'groupRename');
+  if (mode === 'groupRename' && typeof syncGroupRenameControls === 'function') syncGroupRenameControls();
   // 提示词模板行（溶图 / 选区编辑共用）：标签按模式换，内容按模式换。
   // 它是这两个模式唯一的「可选参数」，所以常显在描述框下方、不进「更多选项」。
   const kind = presetKind(mode);
@@ -591,15 +649,39 @@ function modeChanged(mode, opts) {
   if (typeof StudioMotion !== 'undefined') {
     StudioMotion.syncSelect($('upscale-mode'));
     StudioMotion.syncSelect($('blend-preset'));
+    StudioMotion.syncSelect($('group-scope'));
+    StudioMotion.syncSelect($('group-dir'));
+    StudioMotion.syncSelect($('group-format'));
+    StudioMotion.syncSelect($('group-digits'));
   }
 }
 function values() {
+  const mode = controller.state().mode;
+  if (mode === 'groupRename') {
+    const gAct = ['prefix', 'rename', 'clean'].includes(groupAction) ? groupAction : 'prefix';
+    const gDirEl = gAct === 'rename' ? $('group-rename-dir') : $('group-dir');
+    return {
+      mode: 'groupRename',
+      groupAction: gAct,
+      groupRenameKind: $('group-rename-kind') ? $('group-rename-kind').value : 'custom',
+      groupNewName: $('group-new-name') ? $('group-new-name').value : '',
+      groupSeqPos: $('group-seq-pos') ? $('group-seq-pos').value : 'after',
+      groupFind: $('group-find') ? $('group-find').value : '',
+      groupReplace: $('group-replace') ? $('group-replace').value : '',
+      groupScope: $('group-scope') ? $('group-scope').value : 'top',
+      groupDir: gDirEl ? gDirEl.value : 'top_down',
+      groupFormat: gAct === 'clean' ? 'none' : ($('group-format') ? $('group-format').value : 'underscore'),
+      groupDigits: $('group-digits') ? $('group-digits').value : 'auto',
+      groupStart: $('group-start') ? Number($('group-start').value) : 1,
+      groupStrip: !($('group-strip') && !$('group-strip').checked),
+      groupStripCopy: groupAction === 'clean' && !($('group-strip-copy') && !$('group-strip-copy').checked)
+    };
+  }
   let prompt = $('prompt').value;
   // 选中了自己存的模板、又把描述框清空时，按那条模板回填——选了模板就是要用它。
   // 「不使用模板」不兜底：那是明确的手写意图。
   // （2026-11-19 起溶图没有内置模板，所以默认状态下这里不产生任何文本。）
   if (controller.state().mode === 'blend' && !presetPick.manual && !prompt.trim()) prompt = presetText();
-  const mode = controller.state().mode;
   const retouch = mode === 'edit' && !presetTool && editSubmode === 'retouch';
   const portrait = mode === 'edit' && !presetTool && editSubmode === 'portrait';
   const isRetouchAny = retouch || portrait;
@@ -812,7 +894,10 @@ function closeSettings() {
   refreshProvider();
 }
 
+let lastProviderError = null;
+
 function paintProvider(label, detail, tone) {
+  lastProviderError = { label, detail: detail || '点此查看', tone: tone || 'error' };
   renderRouteSwitcher($('route-switcher'), null, controller.state().mode, lastCtx, {
     errorLabel: label,
     errorTag: detail || '点此查看',
@@ -870,8 +955,15 @@ async function selectActiveRoute(channelId, model) {
 }
 
 function repaintProvider() {
-  if (!lastChannelView) return;
   const mode = controller.state().mode;
+  if (!lastChannelView) {
+    if (mode === 'groupRename') {
+      renderRouteSwitcher($('route-switcher'), null, 'groupRename', lastCtx, {});
+    } else if (lastProviderError) {
+      paintProvider(lastProviderError.label, lastProviderError.detail, lastProviderError.tone);
+    }
+    return;
+  }
   renderRouteSwitcher($('route-switcher'), lastChannelView, mode, lastCtx, {
     onSelect: selectActiveRoute,
     onOpenSettings: openSettings
@@ -1368,6 +1460,72 @@ $('run').addEventListener('click', () => {
   }
   controller.run(values()).catch(showError);
 });
+let groupAction = 'prefix';
+if ($('group-preview-btn')) $('group-preview-btn').addEventListener('click', () => {
+  controller.run({ ...values(), dryRun: true }).catch(showError);
+});
+function syncGroupRenameControls() {
+  const cleanOnly = groupAction === 'clean';
+  const prefixOnly = groupAction === 'prefix';
+  const renameOnly = groupAction === 'rename';
+  const onGroup = controller.state().mode === 'groupRename';
+  const renameKind = $('group-rename-kind') && $('group-rename-kind').value === 'replace' ? 'replace' : 'custom';
+  const seqPos = $('group-seq-pos') ? $('group-seq-pos').value : 'after';
+  const showCustom = onGroup && renameOnly && renameKind === 'custom';
+  const showReplace = onGroup && renameOnly && renameKind === 'replace';
+  const showSeqOpts = onGroup && (prefixOnly || (showCustom && seqPos !== 'none'));
+  if ($('group-action-seg')) {
+    const actBtns = $('group-action-seg').querySelectorAll('.seg[data-group-action]');
+    for (let ai = 0; ai < actBtns.length; ai++) {
+      actBtns[ai].classList.toggle('active', actBtns[ai].getAttribute('data-group-action') === groupAction);
+    }
+    if (onGroup && typeof StudioMotion !== 'undefined' && StudioMotion.syncThumb) {
+      StudioMotion.syncThumb($('group-action-seg'), true);
+    }
+  }
+  if ($('group-dir-row')) $('group-dir-row').classList.toggle('hidden', !(onGroup && prefixOnly));
+  if ($('group-rename-kind-row')) $('group-rename-kind-row').classList.toggle('hidden', !(onGroup && renameOnly));
+  if ($('group-rename-row')) $('group-rename-row').classList.toggle('hidden', !(onGroup && renameOnly));
+  if ($('group-new-name-row')) $('group-new-name-row').classList.toggle('hidden', !showCustom);
+  if ($('group-seq-pos-row')) $('group-seq-pos-row').classList.toggle('hidden', !showCustom);
+  if ($('group-find-row')) $('group-find-row').classList.toggle('hidden', !showReplace);
+  if ($('group-replace-row')) $('group-replace-row').classList.toggle('hidden', !showReplace);
+  if ($('group-format-row')) $('group-format-row').classList.toggle('hidden', !showSeqOpts);
+  if ($('group-format-label')) $('group-format-label').textContent = renameOnly ? '分隔格式' : '前缀格式';
+  if ($('group-digits-row')) $('group-digits-row').classList.toggle('hidden', !showSeqOpts);
+  if ($('group-extra-row')) $('group-extra-row').classList.toggle('hidden', !(showSeqOpts || (onGroup && cleanOnly)));
+  if ($('group-start-row')) $('group-start-row').classList.toggle('hidden', !showSeqOpts);
+  if ($('group-strip-row')) $('group-strip-row').classList.toggle('hidden', !(onGroup && (prefixOnly || cleanOnly)));
+  if ($('group-rename-dir-row')) $('group-rename-dir-row').classList.toggle('hidden', !(showCustom && seqPos !== 'none'));
+  if ($('group-clean-row')) $('group-clean-row').classList.toggle('hidden', !onGroup || !cleanOnly);
+  if ($('group-strip-text')) $('group-strip-text').textContent = cleanOnly ? '移除数字前缀' : '替换旧序号';
+  syncParamRowPacking();
+  hideEmptyParamRow();
+  updateRunButton();
+}
+if ($('group-action-seg')) {
+  $('group-action-seg').addEventListener('click', (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('.seg[data-group-action]') : null;
+    if (!btn || !$('group-action-seg').contains(btn)) return;
+    const rawAct = btn.getAttribute('data-group-action');
+    const next = ['prefix', 'rename', 'clean'].includes(rawAct) ? rawAct : 'prefix';
+    if (next === groupAction) return;
+    groupAction = next;
+    syncGroupRenameControls();
+  });
+}
+if ($('group-rename-kind')) $('group-rename-kind').addEventListener('change', syncGroupRenameControls);
+if ($('group-seq-pos')) $('group-seq-pos').addEventListener('change', syncGroupRenameControls);
+if ($('group-dir') && $('group-rename-dir')) {
+  $('group-dir').addEventListener('change', () => {
+    if (typeof StudioMotion !== 'undefined' && StudioMotion.syncSelect) StudioMotion.syncSelect('group-rename-dir', $('group-dir').value);
+    else $('group-rename-dir').value = $('group-dir').value;
+  });
+  $('group-rename-dir').addEventListener('change', () => {
+    if (typeof StudioMotion !== 'undefined' && StudioMotion.syncSelect) StudioMotion.syncSelect('group-dir', $('group-rename-dir').value);
+    else $('group-dir').value = $('group-rename-dir').value;
+  });
+}
 $('cancel').addEventListener('click', () => controller.cancel().catch(showError));
 // 分层只有一个「应用」动作：一次把 N 层铺上去、一条历史记录。参数 0 只是占位，
 // accept() 在 decompose 分支里根本不看它（它铺的是 state.previews 全部）。

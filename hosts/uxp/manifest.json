@@ -2,7 +2,7 @@
   "manifestVersion": 5,
   "id": "org.studio.aiimg.uxp",
   "name": "AI 图像工坊",
-  "version": "1.27.0",
+  "version": "1.27.1",
   "main": "index.html",
   "host": { "app": "PS", "minVersion": "25.0.0" },
   "entrypoints": [

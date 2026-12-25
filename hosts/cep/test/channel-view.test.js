@@ -366,4 +366,12 @@ test('operationBlockReason blocks cutout/decompose without transparent cap and u
   assert.equal(operationBlockReason(flashNative, 'extractText', '', 'bg_text'), '', '原生香蕉 2 支持底图·文字层');
   assert.match(operationBlockReason(flashNative, 'extractText', '', 'bg_subject_text'), /香蕉 3/, '含主体分层需要透明底能力');
   assert.equal(operationBlockReason(nb3Native, 'extractText', '', 'bg_subject_text'), '');
+  assert.equal(operationBlockReason(gptOpenAi, 'groupRename'), '', '纯本地组序号模式不受云端渠道协议限制');
+});
+
+test('renderRouteSwitcher renders local script readout for groupRename even when service is offline', () => {
+  const container = { innerHTML: '', querySelector() { return null; }, querySelectorAll() { return []; } };
+  renderRouteSwitcher(container, null, 'groupRename', null, {});
+  assert.match(container.innerHTML, /本地脚本 · 图层组批处理/);
+  assert.match(container.innerHTML, /免服务 · 零扣费/);
 });

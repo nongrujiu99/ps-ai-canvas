@@ -448,3 +448,226 @@ test('applyLayers 拒绝尺寸不一致的那一层，而不是把它拉伸铺�
   assert.equal(made.length, 0);
   assert.equal(target.layers.length, 0);
 });
+
+test('renameLayerGroups 按顺序加前缀、支持撤销合并、跳过锁定组且支持 active/nested 范围', () => {
+  const sandbox = {
+    JSON,
+    app: null,
+    DocumentMode: { RGB: 'RGB', CMYK: 'CMYK' },
+    BitsPerChannelType: { EIGHT: 'EIGHT' }
+  };
+  const context = vm.createContext(sandbox);
+  const source = fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, '');
+  vm.runInContext(source, context);
+
+  const mkGroup = (id, name, extra = {}) => ({
+    id,
+    name,
+    typename: 'LayerSet',
+    allLocked: !!extra.locked,
+    layerSets: extra.children || [],
+    parent: extra.parent || null
+  });
+  const sub1 = mkGroup(11, '标题');
+  const sub2 = mkGroup(12, '背景');
+  const g1 = mkGroup(1, '首屏', { children: [sub1, sub2] });
+  sub1.parent = g1; sub2.parent = g1;
+  const g2 = mkGroup(2, '01_卖点');
+  const g3 = mkGroup(3, '水印（已锁）', { locked: true });
+  const g4 = mkGroup(4, '2026新品');
+  let historyCalls = 0;
+  const doc = {
+    id: 9,
+    mode: 'CMYK',
+    layerSets: [g1, g2, g3, g4],
+    activeLayer: sub1,
+    suspendHistory(_title, code) {
+      historyCalls++;
+      vm.runInContext(code, context);
+    }
+  };
+  sandbox.app = { documents: [doc], activeDocument: doc };
+
+  // 1) dryRun 不写 name，不记历史
+  const preview = JSON.parse(context.Studio.renameLayerGroups({ scope: 'top', direction: 'top_down', format: 'underscore', digits: 'auto', startIndex: 1, stripExisting: true, dryRun: true }));
+  assert.equal(preview.ok, true);
+  assert.equal(preview.value.renamed, 3);
+  assert.equal(preview.value.skippedLocked, 1);
+  assert.equal(historyCalls, 0);
+  assert.equal(g1.name, '首屏');
+
+  // 2) 实际重命名：1 次 suspendHistory，跳过锁定组，不误伤 2026新品，清除旧前缀 01_
+  const applied = JSON.parse(context.Studio.renameLayerGroups({ scope: 'top', direction: 'top_down', format: 'underscore', digits: 'auto', startIndex: 1, stripExisting: true, dryRun: false }));
+  assert.equal(applied.ok, true);
+  assert.equal(historyCalls, 1);
+  assert.equal(g1.name, '01_首屏');
+  assert.equal(g2.name, '02_卖点');
+  assert.equal(g3.name, '水印（已锁）');
+  assert.equal(g4.name, '03_2026新品');
+
+  // 3) 再次无改动重命名不产生冗余历史记录
+  const noop = JSON.parse(context.Studio.renameLayerGroups({ scope: 'top', direction: 'top_down', format: 'underscore', digits: 'auto', startIndex: 1, stripExisting: true, dryRun: false }));
+  assert.equal(noop.value.renamed, 0);
+  assert.equal(historyCalls, 1);
+
+  // 4) active 作用域能从组内子图层找到所属父图层组
+  const childArt = { id: 99, typename: 'ArtLayer', parent: g1 };
+  doc.activeLayer = childArt;
+  const activeRes = JSON.parse(context.Studio.renameLayerGroups({ scope: 'active', direction: 'bottom_up', format: 'dot', digits: '2', startIndex: 1, stripExisting: true, dryRun: false }));
+  assert.equal(activeRes.ok, true);
+  assert.equal(sub2.name, '01. 背景');
+  assert.equal(sub1.name, '02. 标题');
+
+  // 5) 选中顶层普通图层时 scope=active 明确报错
+  doc.activeLayer = { id: 100, typename: 'ArtLayer', parent: doc };
+  const errRes = JSON.parse(context.Studio.renameLayerGroups({ scope: 'active' }));
+  assert.equal(errRes.ok, false);
+  assert.equal(errRes.code, 'NO_ACTIVE_GROUP');
+});
+
+test('renameLayerGroups 在存在 ActionManager 环境时对每项执行 slct(putIdentifier, MkVs=false) + setd(Ordn/Trgt, Nm)，避免 PS 2020 静默只改首层且不触发原生弹窗（坑 #35）', () => {
+  let actions = [];
+  const domSetCalls = [];
+  const sandbox = {
+    JSON,
+    app: null,
+    DialogModes: { NO: 'NO', ALL: 'ALL' },
+    charIDToTypeID: (s) => s,
+    ActionReference: function () {
+      this.ops = [];
+      this.putIdentifier = (cls, id) => this.ops.push(['putIdentifier', cls, id]);
+      this.putEnumerated = (cls, type, val) => this.ops.push(['putEnumerated', cls, type, val]);
+    },
+    ActionDescriptor: function () {
+      this.fields = {};
+      this.putReference = (k, v) => { this.fields[k] = v.ops; };
+      this.putBoolean = (k, v) => { this.fields[k] = v; };
+      this.putString = (k, v) => { this.fields[k] = v; };
+      this.putObject = (k, t, d) => { this.fields[k] = { type: t, fields: d.fields }; };
+    },
+    executeAction: (id, desc, mode) => {
+      actions.push({ id, fields: desc.fields, mode });
+    }
+  };
+  const context = vm.createContext(sandbox);
+  const source = fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, '');
+  vm.runInContext(source, context);
+
+  assert.equal(context.Studio.stripGroupPrefix('36_001_AI 图像工坊 提字分层'), 'AI 图像工坊 提字分层');
+  assert.equal(context.Studio.stripGroupPrefix('2026新品'), '2026新品');
+
+  const mkGroup = (id, rawName) => {
+    let curName = rawName;
+    return {
+      id,
+      typename: 'LayerSet',
+      allLocked: false,
+      layerSets: [],
+      get name() { return curName; },
+      set name(v) { domSetCalls.push({ id, v }); curName = v; }
+    };
+  };
+  const g1 = mkGroup(101, '36_001_AI 图像工坊 提字分层');
+  const g2 = mkGroup(102, '026_AI 图像工坊 提字分层 拷贝 23');
+  const doc = {
+    id: 5,
+    layerSets: [g1, g2],
+    suspendHistory(_title, code) { vm.runInContext(code, context); }
+  };
+  sandbox.app = { documents: [doc], activeDocument: doc, displayDialogs: 'ALL' };
+
+  const res = JSON.parse(context.Studio.renameLayerGroups({ scope: 'top', direction: 'top_down', format: 'bracket', digits: 'auto', startIndex: 1, stripExisting: true, stripCopy: true, dryRun: false }));
+  assert.equal(res.ok, true);
+  assert.equal(res.value.renamed, 2);
+  assert.equal(sandbox.app.displayDialogs, 'ALL', '执行完成后需恢复 app.displayDialogs');
+  assert.equal(domSetCalls.length, 0, '存在 ActionManager 时严禁直接写 DOM LayerSet.name');
+  assert.equal(actions.length, 4, '每组必须先 slct(putIdentifier, MkVs=false) 再 setd(Ordn/Trgt, Nm)');
+  assert.equal(actions[0].id, 'slct');
+  assert.deepEqual(actions[0].fields['null'], [['putIdentifier', 'Lyr ', 101]]);
+  assert.equal(actions[0].fields['MkVs'], false);
+  assert.equal(actions[0].mode, 'NO');
+  assert.equal(actions[1].id, 'setd');
+  assert.deepEqual(actions[1].fields['null'], [['putEnumerated', 'Lyr ', 'Ordn', 'Trgt']]);
+  assert.equal(actions[1].fields['T   '].fields['Nm  '], '[01] AI 图像工坊 提字分层');
+  assert.equal(actions[1].mode, 'NO');
+  assert.equal(actions[2].id, 'slct');
+  assert.deepEqual(actions[2].fields['null'], [['putIdentifier', 'Lyr ', 102]]);
+  assert.equal(actions[3].id, 'setd');
+  assert.equal(actions[3].fields['T   '].fields['Nm  '], '[02] AI 图像工坊 提字分层');
+});
+
+test('renameLayerGroups 在 scope=all_layers 且 format=none 时可一键清除组与普通图层的「拷贝 N」后缀并跳过背景层', () => {
+  const sandbox = { JSON, app: null };
+  const context = vm.createContext(sandbox);
+  const source = fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, '');
+  vm.runInContext(source, context);
+
+  const child = { id: 11, name: '图层 2 拷贝 3', typename: 'ArtLayer', allLocked: false, isBackgroundLayer: false };
+  const grp = { id: 1, name: '提字分层 拷贝 24', typename: 'LayerSet', allLocked: false, isBackgroundLayer: false, layers: [child], layerSets: [] };
+  const lockedChild = { id: 41, name: '锁定组内图层 拷贝', typename: 'ArtLayer', allLocked: false, isBackgroundLayer: false };
+  const lockedGrp = { id: 4, name: '已锁父组 拷贝', typename: 'LayerSet', allLocked: true, layers: [lockedChild], layerSets: [] };
+  const solo = { id: 2, name: 'Banner copy 2', typename: 'ArtLayer', allLocked: false, isBackgroundLayer: false };
+  const bg = { id: 3, name: '背景', typename: 'ArtLayer', allLocked: true, isBackgroundLayer: true };
+  let historyTitle = '';
+  const doc = {
+    id: 8,
+    layers: [grp, solo, bg, lockedGrp],
+    layerSets: [grp, lockedGrp],
+    suspendHistory(title, code) { historyTitle = title; vm.runInContext(code, context); }
+  };
+  sandbox.app = { documents: [doc], activeDocument: doc };
+
+  const res = JSON.parse(context.Studio.renameLayerGroups({ scope: 'all_layers', format: 'none', stripExisting: false, stripCopy: true, dryRun: false }));
+  assert.equal(res.ok, true);
+  assert.equal(res.value.total, 5);
+  assert.equal(res.value.renamed, 3);
+  assert.equal(res.value.skippedLocked, 2, '锁定父组及其子图层都应继承跳过');
+  assert.equal(historyTitle, '批量清理图层名称');
+  assert.equal(grp.name, '提字分层');
+  assert.equal(child.name, '图层 2');
+  assert.equal(solo.name, 'Banner');
+  assert.equal(bg.name, '背景');
+  assert.equal(lockedChild.name, '锁定组内图层 拷贝');
+});
+
+test('renameLayerGroups 在 action=rename 时支持「统一改名（后缀/前置/无序号）」与「查找替换/删除」并阻断空输入', () => {
+  const sandbox = { JSON, app: null };
+  const context = vm.createContext(sandbox);
+  const source = fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, '');
+  vm.runInContext(source, context);
+
+  const g1 = { id: 1, name: 'AI 图像工坊 提字分层', typename: 'LayerSet', allLocked: false, layerSets: [] };
+  const g2 = { id: 2, name: 'AI 图像工坊 提字分层 拷贝', typename: 'LayerSet', allLocked: false, layerSets: [] };
+  let historyTitle = '';
+  const doc = {
+    id: 9,
+    layers: [g1, g2],
+    layerSets: [g1, g2],
+    suspendHistory(title, code) { historyTitle = title; vm.runInContext(code, context); }
+  };
+  sandbox.app = { documents: [doc], activeDocument: doc };
+
+  const badCustom = JSON.parse(context.Studio.renameLayerGroups({ action: 'rename', renameKind: 'custom', customName: '  ' }));
+  assert.equal(badCustom.ok, false);
+  assert.equal(badCustom.code, 'EMPTY_NEW_NAME');
+
+  const badFind = JSON.parse(context.Studio.renameLayerGroups({ action: 'rename', renameKind: 'replace', findText: '' }));
+  assert.equal(badFind.ok, false);
+  assert.equal(badFind.code, 'EMPTY_FIND_TEXT');
+
+  const repRes = JSON.parse(context.Studio.renameLayerGroups({
+    action: 'rename', renameKind: 'replace', findText: '提字分层', replaceText: '详情页', scope: 'top', dryRun: false
+  }));
+  assert.equal(repRes.ok, true);
+  assert.equal(historyTitle, '批量重命名图层');
+  assert.equal(g1.name, 'AI 图像工坊 详情页');
+  assert.equal(g2.name, 'AI 图像工坊 详情页 拷贝');
+
+  const customRes = JSON.parse(context.Studio.renameLayerGroups({
+    action: 'rename', renameKind: 'custom', customName: '主图', seqPosition: 'after',
+    format: 'underscore', digits: '2', startIndex: 1, direction: 'bottom_up', scope: 'top', dryRun: false
+  }));
+  assert.equal(customRes.ok, true);
+  assert.equal(g2.name, '主图_01');
+  assert.equal(g1.name, '主图_02');
+});
