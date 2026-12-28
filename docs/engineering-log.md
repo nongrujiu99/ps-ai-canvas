@@ -364,6 +364,86 @@
 - **同类排查**：若在 Comfly 再次出现 451 安全拦截，检查提示词是否混入移除/擦除/文字/品牌/人物/人体/皮肤类敏感词；若同一张底图在 `NB3` 与 `NB2` 双双触发 451，则需由用户切到 `GPT` 渠道或调整底图。
 - **守护测试**：[service/test/tool-prompts.test.js](service/test/tool-prompts.test.js)（`strip` 与带人固定选项零 451 敏感词校验）、[service/test/vertex.test.js](service/test/vertex.test.js)（`editWhole variation 遇 NB3 HTTP 451 时自动借用香蕉 2 完成洗图并准确计费与写明说明`）、[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)（`#variation-keep` 带人选项全端覆盖）。
 
+### 坑 #36：批量「分组转画板」后所有新画板被 Photoshop 自动展开且内部子图层保留选中态
+- **现象**：在 PS CEP 中批量把多个已收起（`>`）的图层组（如 `F3白`、`F3粉`、`F3绿`、`F3紫`）转为画板后，所有画板都在图层面板中被自动展开（`v`），且各画板内部子图层处于蓝色选中态。
+- **根因**：
+  1. `make artboardSection` 建画板后调用 `moveChildrenIntoContainer` / `child.move(newAb, ...)` 将原组子图层移入新画板时，Photoshop 会在面板中自动展开目标容器（同理 `ungroup` 转回分组与 `fit/inherit` 编辑子图层也会触发容器展开），且删除空原组后活动选区可能落到内部子图层上；
+  2. 转换事务结束前未清理子图层选区，也未对新建画板/分组显式执行折叠（且 PS 2020 等旧版 CEP 不支持直接 `set layerSectionExpanded=false`，需检测状态并降级到 `collapseAllGroupsEvent`）。
+- **修复**：
+  1. [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 新增 `Studio._selectContainerIds`、`Studio._isLayerSectionExpanded` 与 `Studio._collapseLayerContainers`，在 `Studio._applyPendingArtboards` 对 `convert`、`ungroup`、`fit` 与 `inherit` 收集最终容器 ID，事务末尾先将选区切回目标容器自身（避免子图层保持选中导致容器无法收起/被 PS 重新弹开），再逐个发送 `set(property: layerSectionExpanded, to: false)`；若旧版 PS 抛错或读回仍为展开态，自动降级执行 `collapseAllGroupsEvent` 并重新选中目标容器；
+  2. [hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js) 在 `batchArtboards` 的 `executeAsModal` 事务末尾通过 `action.batchPlay` 对所有结果容器发送 `select` + `set layerSectionExpanded: false` + 复选容器，并在捕获异常时降级执行 `collapseAllGroupsEvent`。
+- **同类排查**：后续若批处理命令（移动子层/新建容器/转回分组）导致图层面板批量自动展开，检查是否遗漏在事务末尾先切换选区到容器自身再执行 `_collapseLayerContainers`（含旧版 PS `collapseAllGroupsEvent` 降级兜底）。
+- **守护测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js)（`batchArtboards 转画板后自动折叠画板/分组并把选区留在容器本身（支持 AM set 与 PS 2020 collapseAllGroupsEvent 兜底）`）、[hosts/uxp/test/photoshop-host.test.js](hosts/uxp/test/photoshop-host.test.js)（`UXP batchArtboards collapses converted artboards via layerSectionExpanded and keeps selection on containers`）。
+
+### 坑 #37：已有画板的 PSD 中批量选择画板外分组转画板耗时 7s 且全被误判「空分组 (跳过)」
+- **现象**：同一 PSD 先把顶部的 `F3*` 转为画板后，再选中下方未编入画板的可见非空分组 `F2 26蓝`..`F2 26白` 点击「一键转画板」，面板耗时 >7 秒后提示 `所选分组无需调整或均被跳过（跳过 6 项空组）`。
+- **根因**：
+  1. Photoshop 在画板文档中会对未编入画板的图层/分组用画板区域裁剪 DOM `layer.bounds`，导致 `Studio._boundsRectOf` 读到 `[0, 0, 0, 0]` 返回 `null`，进而将非空可见组误判为 `empty`；
+  2. `Studio.batchArtboards` 此前未先按 `action + scope` 筛选目标，在 `scope='selected'` 时也对全文档 20+ 个未选中复杂分组逐一遍历读取慢速 DOM `bounds` 与 `_findBaseLayerBounds`，叠加未先固定 `app.preferences.rulerUnits = Units.PIXELS` 引发卡顿。
+- **修复**：
+  1. [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 拆分 `Studio._amBoundsRectOf` / `Studio._domBoundsRectOf` / `Studio._unionChildBounds`，在 `Studio._boundsRectOf` 中优先通过 ActionManager `executeActionGet`（`bounds` → `boundsNoEffects`）直接获取画板外图层/分组的真实绝对坐标，失败时依次回退 DOM `bounds` 与子层可见包围盒并集；并在 `Studio.batchArtboards` 中固定与恢复 `Units.PIXELS`；
+  2. [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 与 [hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js) 先构建顶层 ID 索引并按 `inTarget || isFirstAbCandidate` 过滤，未命中目标范围的分组完全跳过 `bounds` 与 `baseBounds` 查询（UXP 侧同步增加子层可见包围盒兜底）。
+- **同类排查**：若在含画板的多组大文档中出现 `空分组 (跳过)` 或读取卡顿，优先排查是否回落了慢速 DOM `layer.bounds`（受画板裁剪）以及是否在 `scope='selected'` 下全量遍历了未选中图层组。
+- **守护测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js) → `batchArtboards 在已有画板文档中读取画板外分组时优先走 AM bounds/子层并集，且未选中分组不触发 bounds 扫描`。
+
+### 坑 #38：批量转画板后图层栈中新建画板被 PS 拆散倒序，且首画板被 DOM `doc.activeLayer = first` 重新弹开
+- **现象**：选中 6 个相邻分组（`F2 26蓝`..`F2 26白`）批量转画板后，`F2 26黄`..`F2 26白` 被 PS 移到图层面板最顶部且倒序排列，`F2 26蓝` 单独留在下方 `F3白` 下面并被重新展开（且内部子图层 `26蓝` 处于选中态）。
+- **根因**：
+  1. `make artboardSection` 未显式调整新画板图层栈位置，Photoshop 在首个画板后把后续新建画板直接插到文档最顶层，导致整批画板在图层面板中分家且顺序颠倒；
+  2. `Studio._selectContainerIds` 在 AM 路径前调用了 `doc.activeLayer = first` 且混合 `stringIDToTypeID('makeVisible')`，PS DOM 对画板容器赋值会触发定位内部子图层并把刚折叠的首个画板重新弹开。
+- **修复**：
+  1. [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 与 [hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js) 在 `convert` 分支记录上一个已生成画板 `prevAb`：首个画板 `newAb.move(layer, PLACEBEFORE)` 贴近原组位，后续画板 `newAb.move(prevAb, PLACEAFTER)` 紧随前一画板连续排列；
+  2. [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 从 `Studio._selectContainerIds` 的 AM 分支移除 `doc.activeLayer = first` DOM 赋值，改用纯 AM `slct(putIdentifier, MkVs=false)` + `addToSelection`，并在选中后二次复核 `layerSectionExpanded`，若仍有展开态则触发折叠确保无一漏网。
+- **同类排查**：后续若发现容器类批处理把结果图层栈拆散或仅首个容器被打开/落焦子层，检查是否在 `make` 后漏用 `move(prevAb, PLACEAFTER)` 串联顺序或在 AM 选中后仍混用 DOM `doc.activeLayer = container`。
+- **守护测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js) → `batchArtboards 转画板后自动折叠画板/分组并把选区留在容器本身（支持 AM set 与 PS 2020 collapseAllGroupsEvent 兜底）`（验证 `activeLayerDomSetCount === 0` 与 `doc2.layerSets` 保持 `[90, 101, 102]` 连续顺序）。
+
+### 坑 #39：跨画板定点复制时，参考层因带不同「拷贝 N」后缀（如 `组 21 拷贝 20` vs `拷贝 23/19`）退回层序索引导致不同画板插入位置错位
+- **现象**：真机 29 个画板批量执行「定点复制」时，首画板 `F3橙支架` 只有 2 层（参考层 `组 21 拷贝 20` 在 `flatIndex = 1`），而下方 `F3明黄`、`F3紫` 等画板有 3 层（`组 21 拷贝 23` / `组 21 拷贝 19` 在 `flatIndex = 2`），且仅 `F3橙` 恰好同名含 `组 21 拷贝 20`。结果 `F3橙` 正确插在 `组 21 拷贝 20` 上方，而 `F3明黄`、`F3紫` 全被插在了第 2 层（`F3明黄` / `F3紫`）上方。
+- **根因**：
+  1. `findRefChild` 只做了严格字符串同名匹配 `ch.name === refLayer.name`，设计师模板画板拷出的参考层往往带有不同编号后缀（`拷贝 20` / `拷贝 23` / `拷贝 19` / 无后缀），导致同名匹配失效；
+  2. 退回层序时仅用了从上往下的 `flatIndex`，当首画板与其他画板顶部层数不同时，错位落到上方兄弟层，且缺少「从下数·倒数同位」显式选项。
+- **修复**：
+  1. [hosts/shared/panel.js](hosts/shared/panel.js) 与 [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 的 `findRefChild` 在严格同名未命中后增加「去尾部 `拷贝 N / copy N` 基础名匹配」（`stripCopySuffix(ch.name) === stripCopySuffix(refLayer.name)`），并支持 `reverseIndex`（最底层 `reverseIndex === 0` 优先对齐底端）；
+  2. 在 `#lc-match`（多目标匹配）新增显式 `reverse_index`（`从下数·倒数同位`）选项，[hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 与 [hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js) 在 `scanLayerCopyTargets` 时一并回传 `reverseIndex` 与 `reverseFlatIndex`。
+- **同类排查**：遇到跨画板/跨组批量按参考层插层时部分容器插高一层或插错层，先核对参考层是否带 `拷贝 N` 差异后缀，或各容器顶层结构层数是否一致（层数不一致且名字也不同时请切为 `从下数·倒数同位`）。
+- **守护测试**：[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)（`planLayerCopies ... 实机回归（坑 #39）`）与 [hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js)。
+
+### 坑 #40：定点复制执行完成后批量选中全部目标画板/分组，且复制进去的图层组被展开（`layerSectionExpanded = true`）
+- **现象**：真机执行「定点复制」把 `组 22` 复制进 28 个画板后，Photoshop 图层面板左侧全部 28 个目标画板被高亮全选，且复制出来的 `组 22` 及部分内嵌分组呈展开状态（见 2026-12-29 实机截图）。
+- **根因**：
+  1. [bridge.jsx](file:///c:/Users/11596/Desktop/Codex_test/ps-ai-canvas/hosts/cep/jsx/bridge.jsx) 的 `_collapseLayerContainers` 与 `batchArtboards` 共用，收起完成后固定执行 `Studio._selectContainerIds(doc, ids)` 把全部目标画板全选；[photoshop-host.js](file:///c:/Users/11596/Desktop/Codex_test/ps-ai-canvas/hosts/uxp/src/photoshop-host.js) 则批量选中全部 `createdIds`。
+  2. 原逻辑只记录了最外层目标容器（`tItem.targetId`），未收集复制出来的图层组及其内嵌子组（`dup` 若来自已展开的源组或经历 `_renameLayerItem` / `_convertNestedSmartObjects` 选层，会被保持或强制展开）。
+- **修复**：
+  1. 在 `_collapseLayerContainers(doc, ids, keepSelected)` 增加 `keepSelected` 控制（`batchArtboards` 维持默认保留选区，`copyLayersToTargets` 传入 `false`），并在结尾通过 AM `selectNoLayers`（`Lyr/Ordn/Trgt`）清空批量选区，绝不把所有画板或分组全部选中；
+  2. 复制前后按**从深到浅、由内到外**顺序收集所有复制出的 `LayerSet`（含嵌套子组）与原先已收起的目标内部子组 + 外层目标画板/分组，先收起内部复制出来的分组，最后再收起外层画板/分组（避免后选内层子组把外层画板重新弹开），UXP 侧同步对齐。
+- **同类排查**：任何向画板/分组批量插入图层的功能，若结尾需要收起外层容器且不改变选区，务必先收内部子组再收外层容器，最后用 `selectNoLayers` 清掉批量选区，切勿反向收起或复用会 `addToSelection` 的收尾函数。
+- **守护测试**：[hosts/cep/test/bridge-logic.test.js](file:///c:/Users/11596/Desktop/Codex_test/ps-ai-canvas/hosts/cep/test/bridge-logic.test.js) 与 [hosts/uxp/test/photoshop-host.test.js](file:///c:/Users/11596/Desktop/Codex_test/ps-ai-canvas/hosts/uxp/test/photoshop-host.test.js)（验证 `selectNoLayers` 清空选区及「先收内组、再收外层」顺序）。
+
+### 坑 #41：多画板大文档下「拾取源 / 扫目标」触发整树 DOM 与选中项 $O(N \times M)$ 重复遍历导致反应慢
+- **现象**：在近 30 个画板的文档里点击「拾取源」或选中目标后点击「扫目标」，反应明显卡顿延迟。
+- **根因**：
+  1. `pickLayerCopySources` 之前走 DOM `walkPick(doc)` 遍历全文档所有容器与图层，且顺带计算选源坐标包围盒；
+  2. `scanLayerCopyTargets` 复用全量 `_gatherLayerCopyDocInfo`，既跑了一遍无用的 `walkSources(doc)` + `_artboardRectOf` / `_boundsRectOf` 坐标读取，又对每个选中 ID 调了一遍全文档 `Studio.findLayerById`，同时把未命中的其它画板子图层及 `allLocked` 全部读出来。
+- **修复**：
+  1. [bridge.jsx](hosts/cep/jsx/bridge.jsx) 新增 `Studio._amGetLayerQuickInfo(layerId)`（通过 `putIdentifier` 一次读取 `layerKind`、`artboardEnabled`、`parentLayerID`、`Nm`），让 `pickLayerCopySources` 按选中 ID 直接 $O(k)$ 拾取、完全不遍历文档（仅在无 AM 键的测试沙盒/老 PS 回落 DOM，UXP [photoshop-host.js](hosts/uxp/src/photoshop-host.js) 同理直接读取 `activeLayers`）；
+  2. `scanLayerCopyTargets` 传入 `{ includeSources: false, includeBounds: false, includeLocks: false, lazyChildren: true }`：跳过 `walkSources`、坐标计算与锁状态读取，用 `putIdentifier` 的 `parentLayerID` 取代 `findLayerById` 循环，无深层选区时不递归子组，并且**仅在过滤出最终 `candidates` 后才按需收集其子层**（`maxDepth = 3`）；
+  3. [main.js (CEP)](hosts/cep/js/main.js) 与 [main.js (UXP)](hosts/uxp/src/main.js) 点击「拾取源 / 扫目标」时立即给出禁用防重入与「拾取中… / 扫描中…」即时反馈。
+- **同类排查**：任何仅读容器结构/选中项的 ExtendScript 接口，绝不可在选中循环内调用 `findLayerById`，也不应为预览扫描额外读取坐标包围盒或未命中容器的子图层树。
+- **守护测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js)（验证 AM 快速路径不触发全树遍历与未选中画板子层收集）。
+
+### 坑 #42：定点复制执行阶段（`copyLayersToTargets` / `_applyPendingLayerCopies`）重复全树 `findLayerById` 与多次整组复查导致耗时久
+- **现象**：执行批量复制到 28 个画板时明显耗时久。
+- **根因**：
+  1. `_applyPendingLayerCopies` 对 28 个目标画板的 `tLayer`、`anchor` 与 `srcLayer` 分别调用 `Studio.findLayerById(doc, id)`（共 ~84 次全文档 DOM 遍历）；
+  2. `copyLayersToTargets` 对未选中的画板也全量收集子层，且对无子组的源/目标仍遍历子层检查内嵌分组；
+  3. `_collapseLayerContainers` 每轮收起都多扫一次全量 `_isLayerSectionExpanded`，并在连续三轮收起里重复执行三次 `selectNoLayers`。
+- **修复**：
+  1. [bridge.jsx](hosts/cep/jsx/bridge.jsx) 的 `_gatherLayerCopyDocInfo` 在单次扫描时顺便建立 `refById` 字典（`walkSources` 找齐全部源即提前中止），`_applyPendingLayerCopies` 优先 $O(1)$ 读取 `refById`，零全树 `findLayerById`；
+  2. `copyLayersToTargets` 与 [photoshop-host.js](hosts/uxp/src/photoshop-host.js) 一样启用 `lazyChildren`（仅收集命中目标子层），`coordMode === 'keep'` 跳过包围盒读取；
+  3. 新增 `Studio._hasNestedLayerSet` 缓存源/目标是否含内嵌子组以跳过无意义递归，并移除 `_collapseLayerContainers` 重复复查循环与中间 `selectNoLayers` 调用（改为末尾一次清空选区）。
+- **同类排查**：任何向多个目标复制/移动图层的脚本，在规划阶段就应缓存 `id -> layerRef` 映射，绝不要在 `apply` 循环里按 ID 反查全树。
+- **守护测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js)（验证 `copyLayersToTargets` 不触发全文档 `findLayerById` 遍历与未选中容器子层读取）。
+
 ---
 
 ## 四、变更日志（Changelog）
@@ -650,6 +730,37 @@
 - **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)、[hosts/uxp/test/panel.test.js](hosts/uxp/test/panel.test.js)、[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js)、[hosts/cep/test/host.test.js](hosts/cep/test/host.test.js)、[hosts/uxp/test/photoshop-host.test.js](hosts/uxp/test/photoshop-host.test.js) 与 [hosts/cep/test/channel-view.test.js](hosts/cep/test/channel-view.test.js)。
 - **踩过的坑与修复**：真机测试先后发现 PS 2020 在 `doc.suspendHistory` 内通过 DOM `LayerSet.name` 改名会弹出「程序错误」，以及直连 `setd(putIdentifier)` 会被 PS 2020 静默忽略并全部改到同一激活层（详见坑 #35），最终改用 `slct(putIdentifier, MkVs=false)` + `setd(Ordn/Trgt, Nm, DialogModes.NO)` 并配 `180000ms` 超时与循环去前缀修复。
 - **验证**：已执行 `npm run sync` 与 `npm run verify:all` 全量校验。
+
+### 2026-12-28 · 新增「画板」（`artboard`）纯本地批量分组转画板、排列与整理功能
+- **改了什么**：
+  - [hosts/shared/panel.js](hosts/shared/panel.js)：新增纯函数 `planArtboards(docInfo, options)` 与 `createController` 的 `artboard` 纯本地分支（跳过 `service`、`confirmCost` 与 `capture`，支持 `dryRun` 预览）：覆盖 `convert`（选中分组/全部顶层分组转画板、保持原组名或前后缀序号、按「组内底图/最底层」或「继承文档/首画板」定尺寸与 `居中·超出裁切`/`超框等比缩入`/`左上·超出裁切`、网格/单行/单列/自定义排列及默认 100px 间距）、`arrange`（选中/全部画板按图层序或名称重排）与 `cleanup`（`画板贴合底图` / `统一为文档/首画板尺寸` / `画板转回分组`），自动跳过锁定组与空组。
+  - [hosts/shared/channel-view.js](hosts/shared/channel-view.js) 与 [hosts/shared/motion.js](hosts/shared/motion.js)：`artboard` 下 `#route-switcher` 显示静态本地条「本地脚本 · 画板批处理 | 免服务 · 零扣费」，`operationBlockReason` 不做云端拦截；`motion.js` 支持在自定义下拉菜单中过滤隐藏 `<option>`（如 `arrange` 下隐藏「保持原位」）。
+  - [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx)、[hosts/cep/js/host.js](hosts/cep/js/host.js) 与 [hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js)：CEP 新增 `Studio.batchArtboards`（通过 AM `targetLayersIDs` 获取多选分组、自动向上溯源父组、固定 `Units.PIXELS` 与 AM `bounds`/`boundsNoEffects`+子层并集读取画板外分组、按目标范围跳过未选中组、`bg/底图/背景` 优先匹配底图或最底层边界、`make artboardSection` + `editArtboardEvent` 建画板、用 `PLACEBEFORE`/`PLACEAFTER` 把新画板紧邻原位置按 `1..N` 连续排列并移入子层、遵循坑 #35 先 `slct` 再操作、`doc.suspendHistory` 一步撤销，并在 `convert`/`ungroup`/`fit`/`inherit` 末尾用纯 AM 自动收起展开的画板/分组、将选区留在容器本身，见坑 #36/#37/#38）并加入 `scriptCall` 白名单；UXP 新增 `batchArtboards`（复用 `planArtboards`，通过 `doc.activeLayers` + `action.batchPlay` + `core.executeAsModal` 单事务批处理、连续排列并收起容器）。
+  - [hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[preview/live.html](preview/live.html)、[preview/artboard-preview.html](preview/artboard-preview.html)、[hosts/cep/js/main.js](hosts/cep/js/main.js)、[hosts/uxp/src/main.js](hosts/uxp/src/main.js)、[docs/ui-style-guide.md](docs/ui-style-guide.md) 与 [docs/capabilities.md](docs/capabilities.md)：`.modes` 新增第 19 格「画板」并入「更多」抽屉；提供 `#artboard-action-seg`（`分组转画板` | `画板排列` | `常规整理`）及全参数动态显隐联动（继承尺寸隐藏对齐基准、单行隐藏垂直间距、单列隐藏水平间距并切左右对齐），并由 `syncArtboardControls()` 将 `#ab-bg-row` / `#ab-align-row` 动态打包进「左 `.wide` `1.35fr` | 右 `1fr`」最多两列排（手动起始坐标拆为 `#ab-manual-row`）保持纵向下中缝严格对齐；提供 `#artboard-preview-btn` 与 `#artboard-preview` 映射清单（零新增 CSS token、字号、圆角或间距）。
+- **能实现 / 不能实现**：在任意已打开的 Photoshop 文档（不限 RGB/8 位）中无需本地 Node 服务即可批量将多选分组转为画板、按组命名、以 100px 默认间距自动网格/行列/自定义排列、贴合底图、统一为首画板尺寸或画板转回分组，并在 PS 历史记录中 `Ctrl+Z` 单步撤销；实际 Photoshop CC 2018–2025+ 真机 `artboardSection` / `editArtboardEvent` 描述符与子层移入顺序仍需在真机面板中抽检验证。
+- **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)、[hosts/uxp/test/panel.test.js](hosts/uxp/test/panel.test.js)、[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js)、[hosts/uxp/test/photoshop-host.test.js](hosts/uxp/test/photoshop-host.test.js) 与 [hosts/cep/test/channel-view.test.js](hosts/cep/test/channel-view.test.js)。
+- **验证**：以本轮 `npm run sync` 与 `npm run verify:all` 全量校验结果为准。
+
+### 2026-12-29 · 新增「定点复制」（`layerCopy`）纯本地批量复制图层组/智能对象到目标指定层
+- **改了什么**：
+  - [hosts/shared/panel.js](hosts/shared/panel.js)：新增纯函数 `planLayerCopies(docInfo, options)` 与 `createController` 的 `layerCopy` 纯本地分支（跳过 `service`、`confirmCost` 与 `capture`，支持 `dryRun` 预览）：支持两步拾取后将 1 个或多个图层组/智能对象按原堆叠顺序批量复制（`Ctrl+J` 语义）到目标分组/画板的指定参考层上方/下方或容器顶/底；不选目标容器时默认兜底为文档全部画板或全部顶层分组（支持自动跳过源所在容器，显式选中容器则不跳过）；支持 `画板相对坐标`（默认）/ `容器相对坐标` / `保持原画布坐标`、多目标参考层 `同名优先·按序兜底` / `仅按同名` / `按层序` 匹配、`智能对象`「共享源·改全变（默认）」与「独立·互不影响（`placedLayerMakeCopy`）」开关、去掉「拷贝」后缀保留原名、禁止插在 `背景` 层下方与防止复制到自身/子组。
+  - [hosts/shared/channel-view.js](hosts/shared/channel-view.js) 与 [hosts/shared/panel.css](hosts/shared/panel.css)：`layerCopy` 下 `#route-switcher` 显示静态本地条「本地脚本 · 定点复制 | 免服务 · 零扣费」，`operationBlockReason` 不做云端拦截；`panel.css` 复用 `.input-strip` 与 `.input-strip-ref`（仅增 `.input-strip.lc-strip` / `.input-strip-ref.is-first` 间距重置，零新增 token、字号、圆角或色值）。
+  - [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx)、[hosts/cep/js/host.js](hosts/cep/js/host.js) 与 [hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js)：CEP 新增 `Studio.pickLayerCopySources`、`Studio.scanLayerCopyTargets` 与 `Studio.copyLayersToTargets`（支持多选拾取过滤、递归扫描子层参考列表、跨画板相对平移后再 `.move()` 防 PS 自动嵌套踢出、智能对象 `placedLayerMakeCopy` 独立副本及分组内嵌套智能对象转换、保留折叠状态、`doc.suspendHistory` 一步撤销）并加入 `scriptCall` 白名单；UXP 新增同接口 `pickLayerCopySources` / `scanLayerCopyTargets` / `copyLayersToTargets`（复用 `planLayerCopies`，在 `core.executeAsModal` + `suspendHistory` 单事务内批量复制）。
+  - [hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[preview/live.html](preview/live.html)、[hosts/cep/js/main.js](hosts/cep/js/main.js)、[hosts/uxp/src/main.js](hosts/uxp/src/main.js)、[docs/ui-style-guide.md](docs/ui-style-guide.md) 与 [docs/capabilities.md](docs/capabilities.md)：`.modes` 新增第 20 格「定点复制」并入「更多」抽屉，提供双行拾取条 `#lc-source-strip`（「拾取源」「扫目标」）、参数排、干跑预览按钮 `#layer-copy-preview-btn` 与预览区 `#layer-copy-preview`。
+- **能实现 / 不能实现**：可在 CEP 与 UXP 双端（不限色彩模式/位深，无需本地服务）将选中的一个或多个图层组或智能对象复制到选中或默认全部画板/顶层分组的指定参考层上方/下方或容器顶/底，支持跨画板相对坐标对齐、共享或独立智能对象及单次 `Ctrl+Z` 一步撤销；因为 PS 图层面板同时只能有一组选中状态，需走「先拾取源 → 再选目标（或不选目标默认全部）执行」两步交互；目前仓库未直连运行中的 Photoshop，真机对复杂嵌套智能对象剪贴蒙版及不同 PS 版本的行为需在真实 PS 面板中实测抽检。
+- **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)、[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js)、[hosts/uxp/test/photoshop-host.test.js](hosts/uxp/test/photoshop-host.test.js) 与 [hosts/cep/test/channel-view.test.js](hosts/cep/test/channel-view.test.js)。
+- **踩过的坑与修复**：真机 29 画板实测暴露参考层带不同 `拷贝 N` 后缀且画板层数不同时退回 `flatIndex` 导致插层位置不一致（详见坑 #39），已补齐去拷贝基础名匹配与「从下数·倒数同位」匹配选项。
+- **验证**：以本轮 `npm run sync`、`npm run verify:ui` 与 `npm run verify:all` 全量校验结果为准。
+
+### 2026-12-29 · v1.27.4（定点复制「参考层」跨画板聚合扫描与严谨匹配升级）
+- **改了什么**：
+  - [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 与 [hosts/uxp/src/photoshop-host.js](hosts/uxp/src/photoshop-host.js)：`scanLayerCopyTargets` 从仅读取首画板改为**跨所有命中目标容器聚合扫描**子图层列表，按 `(baseName, depth, kind)`（含去 `拷贝 N / copy N` 基础名合并）去重统计 `hitCount` / `totalTargets` / `hasCopyVariant` 及 `reverseFlatIndex`（仅存在于第 2+ 画板的参考层也能被选到）。
+  - [hosts/shared/panel.js](hosts/shared/panel.js) 与 [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx)：重构 `planLayerCopies` / `_planLayerCopiesInJsx` 与 `createController` 的 `layerCopy` 参考层匹配机制——拆分为显式的 `matchMode`（「按图层名称 `name`」含 `nameRule`: `base` / `exact`；「按名称关键词 `contains`」含 `refKeyword` + `refKind` 类型过滤；「从上数·第N层 `index`」与「从下数·倒数第N层 `reverse_index`」含 1-based `refIndex` + `refDepth` 层级范围）与 `missingPolicy`（「缺层时」默认 `skip` 跳过并提示不再静默插错位，可选 `top` / `bottom` / `index_fallback`），同步更新 `containerEdgeAnchor` 与 `findIndexAnchor` 且保留 `背景` 层下方保护。
+  - [docs/ui-style-guide.md](docs/ui-style-guide.md)、[docs/ui-template/skeleton.html](docs/ui-template/skeleton.html)、[hosts/cep/index.html](hosts/cep/index.html)、[hosts/uxp/index.html](hosts/uxp/index.html)、[preview/live.html](preview/live.html)、[hosts/shared/panel.css](hosts/shared/panel.css)、[hosts/cep/js/main.js](hosts/cep/js/main.js)、[hosts/uxp/src/main.js](hosts/uxp/src/main.js) 与 [docs/capabilities.md](docs/capabilities.md)：将主区简化为「插入位置 + 智能对象」与「参考层/关键词/第N层 + 定位方式」2 排常显（保持两列中缝 `.wide` 对齐），把低频配置（目标范围、缺层时、名称匹配/类型/层级、坐标对齐、去拷贝与跳过源容器）收进默认折叠的 `#lc-more`（`.advanced-fields`），并锁定 `.advanced-fields .ui-select{flex:none;width:136px}` 与 `.advanced-fields label>span{white-space:nowrap}` 防止 CEP 自定义下拉在折叠表格内撑满整行把标签挤成竖排；下拉汇总显示命中比例（如 `组 21 [智能对象]（28/29）`），并在执行按钮与干跑预览前校验参考方式所需必填参数。
+- **能实现 / 不能实现**：多画板结构不一致、个别画板缺少参考层或只有第 N 个画板包含目标层时，均可先在下拉中看清覆盖率（`X/Y`），再通过名称/关键词+类型/显式层序准确定位，缺层画板默认安全跳过并在预览列表写明具体缺失原因（或按用户显式选定的顶/底/同层序兜底）；因环境无运行中的 Photoshop，本次交互升级需在真实 PS 面板中重新打开扩展验证一次。
+- **踩过的坑与修复**：解决首版只在第 1 个画板采集参考层、以及按名未命中时隐式按 `flatIndex` 兜底插错层（如插入错误兄弟层上方）的严谨性缺陷（承接坑 #39）；修复执行后全选画板与展开复制组问题（坑 #40）、大文档拾取/扫目标卡顿（坑 #41）、执行阶段重复全树查层（坑 #42），以及代码审查发现的隐藏 `refKeyword` 残留串台到 `按图层名称` 模式和 `按名称关键词` 下误开放 `按同层序兜底` 的边界。
+- **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)、[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js) 与 [hosts/uxp/test/photoshop-host.test.js](hosts/uxp/test/photoshop-host.test.js)。
+- **验证**：已执行 `npm run sync`、`npm run verify:ui` 与 `npm run verify:all` 全量校验。
 
 ---
 

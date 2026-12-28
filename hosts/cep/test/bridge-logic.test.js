@@ -671,3 +671,818 @@ test('renameLayerGroups 在 action=rename 时支持「统一改名（后缀/前�
   assert.equal(g2.name, '主图_01');
   assert.equal(g1.name, '主图_02');
 });
+
+test('batchArtboards 支持多选分组转画板、按组内底图/背景定尺寸、100px 网格排列、单步历史记录与画板转回分组', () => {
+  const sandbox = {
+    JSON,
+    app: null,
+    UnitValue: (v) => ({ value: v }),
+    DialogModes: { NO: 'NO', ALL: 'ALL' }
+  };
+  const context = vm.createContext(sandbox);
+  const source = fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, '');
+  vm.runInContext(source, context);
+
+  const mkChild = (id, name, rect) => ({
+    id, name, typename: 'ArtLayer', visible: true,
+    bounds: [uv(rect[0]), uv(rect[1]), uv(rect[2]), uv(rect[3])],
+    translate(dx, dy) {
+      const x = dx.value, y = dy.value;
+      this.bounds = [uv(this.bounds[0].as() + x), uv(this.bounds[1].as() + y), uv(this.bounds[2].as() + x), uv(this.bounds[3].as() + y)];
+    }
+  });
+  const mkGroup = (id, name, children, locked) => ({
+    id,
+    name,
+    typename: 'LayerSet',
+    allLocked: !!locked,
+    artboardEnabled: false,
+    artboardRect: null,
+    layers: children,
+    get bounds() {
+      let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+      for (const c of this.layers) {
+        l = Math.min(l, c.bounds[0].as());
+        t = Math.min(t, c.bounds[1].as());
+        r = Math.max(r, c.bounds[2].as());
+        b = Math.max(b, c.bounds[3].as());
+      }
+      return [uv(l), uv(t), uv(r), uv(b)];
+    },
+    translate(dx, dy) {
+      for (const c of this.layers) c.translate(dx, dy);
+      if (this.artboardRect) {
+        this.artboardRect = {
+          left: this.artboardRect.left + dx.value,
+          top: this.artboardRect.top + dy.value,
+          right: this.artboardRect.right + dx.value,
+          bottom: this.artboardRect.bottom + dy.value
+        };
+      }
+    }
+  });
+
+  // 组 1：含底图 800x800 与溢出阴影 920x860
+  const g1 = mkGroup(1, '主图_01', [
+    mkChild(11, '溢出光效', [0, 0, 920, 860]),
+    mkChild(12, '底图', [0, 0, 800, 800])
+  ], false);
+  // 组 2：600x600
+  const g2 = mkGroup(2, '主图_02', [
+    mkChild(21, '产品', [1000, 100, 1600, 700])
+  ], false);
+  // 组 3：锁定组
+  const g3 = mkGroup(3, '锁定组', [mkChild(31, '层', [0, 0, 400, 400])], true);
+
+  let historyCalls = 0;
+  let lastHistoryTitle = '';
+  const doc = {
+    id: 55,
+    width: uv(800),
+    height: uv(800),
+    activeLayer: g1,
+    layerSets: [g1, g2, g3],
+    layers: [g1, g2, g3],
+    suspendHistory(title, code) { historyCalls++; lastHistoryTitle = title; vm.runInContext(code, context); }
+  };
+  sandbox.app = { documents: [doc], activeDocument: doc, displayDialogs: 'ALL' };
+
+  // 模拟多选 g1/g2/g3：无 AM 时 _selectedLayerIds 回退 activeLayer，用 scope='all_top' 覆盖全部三组
+  const dry = JSON.parse(context.Studio.batchArtboards({
+    action: 'convert', scope: 'all_top', sizeMode: 'base_layer', layout: 'grid', cols: 2, gapX: 100, gapY: 100, dryRun: true
+  }));
+  assert.equal(dry.ok, true);
+  assert.equal(dry.value.applied, 2);
+  assert.equal(dry.value.skippedLocked, 1);
+  assert.equal(historyCalls, 0);
+  assert.equal(g1.artboardEnabled, false);
+
+  const applied = JSON.parse(context.Studio.batchArtboards({
+    action: 'convert', scope: 'all_top', sizeMode: 'base_layer', layout: 'grid', cols: 2, gapX: 100, gapY: 100, dryRun: false
+  }));
+  assert.equal(applied.ok, true);
+  assert.equal(historyCalls, 1);
+  assert.equal(lastHistoryTitle, '批量分组转画板');
+  assert.equal(g1.artboardEnabled, true);
+  assert.equal(g2.artboardEnabled, true);
+  assert.equal(g3.artboardEnabled, false, '锁定组必须跳过');
+  assert.deepEqual(JSON.parse(JSON.stringify(g1.artboardRect)), { left: 0, top: 0, right: 800, bottom: 800 });
+  assert.deepEqual(JSON.parse(JSON.stringify(g2.artboardRect)), { left: 900, top: 0, right: 1500, bottom: 600 });
+
+  // 常规整理：画板转回分组
+  const ungroup = JSON.parse(context.Studio.batchArtboards({
+    action: 'cleanup', cleanOp: 'ungroup', scope: 'all', dryRun: false
+  }));
+  assert.equal(ungroup.ok, true);
+  assert.equal(g1.artboardEnabled, false);
+  assert.equal(g2.artboardEnabled, false);
+});
+
+test('batchArtboards 转画板后自动折叠画板/分组并把选区留在容器本身（支持 AM set 与 PS 2020 collapseAllGroupsEvent 兜底）', () => {
+  function runWithMockAm(rejectExpandedSet) {
+    const events = [];
+    const expandedState = { 101: true, 102: true };
+    function mkDesc() {
+      const store = {};
+      return {
+        _store: store,
+        putReference(k, v) { store[k] = { type: 'ref', v }; },
+        putBoolean(k, v) { store[k] = { type: 'bool', v }; },
+        putDouble(k, v) { store[k] = { type: 'double', v }; },
+        putInteger(k, v) { store[k] = { type: 'int', v }; },
+        putString(k, v) { store[k] = { type: 'str', v }; },
+        putObject(k, c, v) { store[k] = { type: 'obj', c, v }; },
+        putEnumerated(k, t, v) { store[k] = { type: 'enum', t, v }; },
+        hasKey(k) { return Object.prototype.hasOwnProperty.call(store, k); },
+        getBoolean(k) { return !!store[k]; }
+      };
+    }
+    function mkRef() {
+      const parts = [];
+      return {
+        _parts: parts,
+        putClass(c) { parts.push({ kind: 'class', c }); },
+        putProperty(c, p) { parts.push({ kind: 'prop', c, p }); },
+        putIdentifier(c, id) { parts.push({ kind: 'id', c, id }); },
+        putEnumerated(c, t, v) { parts.push({ kind: 'enum', c, t, v }); }
+      };
+    }
+    let nextAbId = 101;
+    let activeLayerDomSetCount = 0;
+    const g1Children = [{ id: 11, name: '底图', typename: 'ArtLayer', visible: true, bounds: [uv(0), uv(0), uv(600), uv(600)], move(dest) { dest.layers.push(this); this._src.layers = this._src.layers.filter((x) => x !== this); } }];
+    const g2Children = [{ id: 21, name: '主图', typename: 'ArtLayer', visible: true, bounds: [uv(700), uv(0), uv(1300), uv(600)], move(dest) { dest.layers.push(this); this._src.layers = this._src.layers.filter((x) => x !== this); } }];
+    const mkAmGroup = (id, name, children) => {
+      const grp = {
+        id,
+        name,
+        typename: 'LayerSet',
+        allLocked: false,
+        artboardEnabled: false,
+        layers: children,
+        get bounds() {
+          let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+          for (const c of this.layers) {
+            l = Math.min(l, c.bounds[0].as());
+            t = Math.min(t, c.bounds[1].as());
+            r = Math.max(r, c.bounds[2].as());
+            b = Math.max(b, c.bounds[3].as());
+          }
+          return [uv(l), uv(t), uv(r), uv(b)];
+        },
+        remove() { doc.layerSets = doc.layerSets.filter((x) => x !== grp); },
+        translate() {}
+      };
+      for (const c of children) c._src = grp;
+      return grp;
+    };
+    const anchorOther = mkAmGroup(90, '其他顶部画板', [{ id: 901, name: 'd', typename: 'ArtLayer', visible: true, bounds: [uv(0), uv(-500), uv(100), uv(-400)] }]);
+    anchorOther.artboardEnabled = true;
+    const g1 = mkAmGroup(1, 'F3白', g1Children);
+    const g2 = mkAmGroup(2, 'F3粉', g2Children);
+    let currentActive = g1;
+    const doc = {
+      id: 99,
+      width: uv(800),
+      height: uv(800),
+      get activeLayer() { return currentActive; },
+      set activeLayer(v) { activeLayerDomSetCount++; currentActive = v; },
+      layerSets: [anchorOther, g1, g2],
+      layers: [anchorOther, g1, g2],
+      suspendHistory(_title, code) { vm.runInContext(code, context); }
+    };
+    const sandbox = {
+      JSON,
+      UnitValue: (v) => ({ value: v }),
+      DialogModes: { NO: 'NO', ALL: 'ALL' },
+      ElementPlacement: { PLACEATBEGINNING: 'beginning', PLACEBEFORE: 'before', PLACEAFTER: 'after' },
+      stringIDToTypeID: (s) => 'S:' + s,
+      charIDToTypeID: (c) => 'C:' + c,
+      ActionDescriptor: mkDesc,
+      ActionReference: mkRef,
+      executeActionGet(ref) {
+        const idPart = ref._parts.find((p) => p.kind === 'id');
+        const propPart = ref._parts.find((p) => p.kind === 'prop');
+        if (propPart && propPart.p === 'S:layerSectionExpanded' && idPart) {
+          return {
+            hasKey: (k) => k === 'S:layerSectionExpanded',
+            getBoolean: () => !!expandedState[idPart.id]
+          };
+        }
+        return { hasKey: () => false };
+      },
+      executeAction(eventId, desc) {
+        events.push(eventId);
+        if (eventId === 'C:Mk  ') {
+          const id = nextAbId++;
+          const ab = {
+            id,
+            name: 'ab-' + id,
+            typename: 'LayerSet',
+            artboardEnabled: true,
+            layers: [],
+            move(target, placement) {
+              doc.layerSets = doc.layerSets.filter((x) => x !== ab);
+              const idx = doc.layerSets.indexOf(target);
+              if (idx >= 0) {
+                doc.layerSets.splice(placement === 'after' ? idx + 1 : idx, 0, ab);
+              } else {
+                doc.layerSets.unshift(ab);
+              }
+            }
+          };
+          // 模拟 Photoshop 默认把新建画板插到文档最顶部，验证 move() 能排回原组邻位并串联顺序
+          doc.layerSets.unshift(ab);
+          currentActive = ab;
+          expandedState[id] = true;
+        } else if (eventId === 'C:slct' && desc && desc._store['C:null']) {
+          const idPart = desc._store['C:null'].v._parts.find((p) => p.kind === 'id');
+          if (idPart) {
+            const found = doc.layerSets.find((x) => x.id === idPart.id);
+            if (found) currentActive = found;
+          }
+        } else if (eventId === 'C:setd' && desc && desc._store['C:null']) {
+          const propPart = desc._store['C:null'].v._parts.find((p) => p.kind === 'prop');
+          if (propPart && propPart.p === 'S:layerSectionExpanded') {
+            if (rejectExpandedSet) throw new Error('The command Set is not currently available');
+            if (currentActive && expandedState[currentActive.id] !== undefined) {
+              expandedState[currentActive.id] = !!desc._store['C:T   '].v;
+            }
+          }
+        } else if (eventId === 'S:collapseAllGroupsEvent') {
+          for (const k of Object.keys(expandedState)) expandedState[k] = false;
+        }
+      },
+      app: { documents: [doc], activeDocument: doc, displayDialogs: 'ALL' }
+    };
+    const context = vm.createContext(sandbox);
+    const source = fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, '');
+    vm.runInContext(source, context);
+    const res = JSON.parse(context.Studio.batchArtboards({
+      action: 'convert', scope: 'selected', sizeMode: 'base_layer', layout: 'grid', cols: 2, gapX: 100, gapY: 100, dryRun: false
+    }));
+    // 预设 g1/g2 被选中（跳过 anchorOther）—— 无 AM targetLayersIDs 时仅选中 g1，改为 all_top? 用 targetLayersIDs 模拟只选 g1+g2
+    return { res, events, expandedState, doc, activeLayerDomSetCount };
+  }
+
+  // 场景 A：新版 PS 支持 AM set layerSectionExpanded=false，不误触发全局折叠
+  const modern = runWithMockAm(false);
+  assert.equal(modern.res.ok, true);
+  assert.equal(modern.expandedState[101], false);
+  assert.equal(modern.events.includes('S:collapseAllGroupsEvent'), false);
+  assert.equal(modern.activeLayerDomSetCount, 0, 'AM 路径不应触发 DOM doc.activeLayer = artboard');
+  assert.equal(modern.doc.activeLayer.id, 101);
+
+  // 场景 B：PS 2020 等旧版 CEP 拒绝 set layerSectionExpanded 时自动降级 collapseAllGroupsEvent，且多画板连续排列不拆散
+  const legacyEvents = [];
+  const expanded2 = { 101: true, 102: true };
+  let nextAbId2 = 101;
+  function mkDesc2() { const s = {}; return { _store: s, putReference: (k, v) => { s[k] = { type: 'ref', v }; }, putBoolean: (k, v) => { s[k] = { type: 'bool', v }; }, putDouble: (k, v) => { s[k] = { type: 'double', v }; }, putInteger: (k, v) => { s[k] = { type: 'int', v }; }, putString: (k, v) => { s[k] = { type: 'str', v }; }, putObject: (k, c, v) => { s[k] = { type: 'obj', c, v }; }, putEnumerated: (k, t, v) => { s[k] = { type: 'enum', t, v }; } }; }
+  function mkRef2() { const p = []; return { _parts: p, putClass: (c) => p.push({ kind: 'class', c }), putProperty: (c, pr) => p.push({ kind: 'prop', c, p: pr }), putIdentifier: (c, id) => p.push({ kind: 'id', c, id }), putEnumerated: (c, t, v) => p.push({ kind: 'enum', c, t, v }) }; }
+  const mkG2 = (id, name, left) => {
+    const ch = [{ id: id * 100, name: '底图', typename: 'ArtLayer', visible: true, bounds: [uv(left), uv(0), uv(left + 600), uv(600)], move(d) { d.layers.push(this); ch_src.layers = ch_src.layers.filter((x) => x !== this); } }];
+    const ch_src = {
+      id, name, typename: 'LayerSet', allLocked: false, artboardEnabled: false, layers: ch,
+      get bounds() { return [uv(left), uv(0), uv(left + 600), uv(600)]; },
+      remove() { doc2.layerSets = doc2.layerSets.filter((x) => x !== ch_src); },
+      translate() {}
+    };
+    return ch_src;
+  };
+  const topAnchor = { id: 90, name: 'F3白', typename: 'LayerSet', allLocked: false, artboardEnabled: true, layers: [], get bounds() { return [uv(0), uv(-900), uv(600), uv(-300)]; } };
+  const ga = mkG2(1, 'F2 26蓝', 0);
+  const gb = mkG2(2, 'F2 26黄', 700);
+  const doc2 = { id: 88, width: uv(800), height: uv(800), activeLayer: ga, layerSets: [topAnchor, ga, gb], layers: [topAnchor, ga, gb], suspendHistory(_t, code) { vm.runInContext(code, ctx2); } };
+  const ctx2 = vm.createContext({
+    JSON, UnitValue: (v) => ({ value: v }), DialogModes: { NO: 'NO' }, ElementPlacement: { PLACEATBEGINNING: 'beginning', PLACEBEFORE: 'before', PLACEAFTER: 'after' },
+    stringIDToTypeID: (s) => 'S:' + s, charIDToTypeID: (c) => 'C:' + c, ActionDescriptor: mkDesc2, ActionReference: mkRef2,
+    executeActionGet(ref) {
+      const idPart = ref._parts.find((p) => p.kind === 'id');
+      const propPart = ref._parts.find((p) => p.kind === 'prop');
+      if (propPart && propPart.p === 'S:layerSectionExpanded' && idPart) {
+        return { hasKey: (k) => k === 'S:layerSectionExpanded', getBoolean: () => !!expanded2[idPart.id] };
+      }
+      return { hasKey: () => false };
+    },
+    executeAction(e, d) {
+      legacyEvents.push(e);
+      if (e === 'C:Mk  ') {
+        const id = nextAbId2++;
+        const ab = {
+          id, name: 'ab-' + id, typename: 'LayerSet', artboardEnabled: true, layers: [],
+          move(target, placement) {
+            doc2.layerSets = doc2.layerSets.filter((x) => x !== ab);
+            const idx = doc2.layerSets.indexOf(target);
+            if (idx >= 0) doc2.layerSets.splice(placement === 'after' ? idx + 1 : idx, 0, ab);
+          }
+        };
+        doc2.layerSets.unshift(ab);
+        doc2.activeLayer = ab;
+        expanded2[id] = true;
+      } else if (e === 'C:slct' && d && d._store['C:null']) {
+        const idPart = d._store['C:null'].v._parts.find((p) => p.kind === 'id');
+        if (idPart) { const f = doc2.layerSets.find((x) => x.id === idPart.id); if (f) doc2.activeLayer = f; }
+      } else if (e === 'C:setd' && d && d._store['C:null']) {
+        const propPart = d._store['C:null'].v._parts.find((p) => p.kind === 'prop');
+        if (propPart && propPart.p === 'S:layerSectionExpanded') throw new Error('The command Set is not currently available');
+      } else if (e === 'S:collapseAllGroupsEvent') {
+        for (const k of Object.keys(expanded2)) expanded2[k] = false;
+      }
+    },
+    app: { documents: [doc2], activeDocument: doc2, displayDialogs: 'ALL' }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, ''), ctx2);
+  const res2 = JSON.parse(ctx2.Studio.batchArtboards({ action: 'convert', scope: 'all_top', sizeMode: 'base_layer', layout: 'row', gapX: 100, dryRun: false }));
+  assert.equal(res2.ok, true);
+  assert.equal(expanded2[101], false);
+  assert.equal(expanded2[102], false);
+  assert.ok(legacyEvents.includes('S:collapseAllGroupsEvent'));
+  assert.deepEqual(doc2.layerSets.map((x) => x.id), [90, 101, 102], '新画板应紧邻原组位置按 1..N 顺序排在一起，不被 PS 拆散到顶部');
+});
+
+test('batchArtboards 在已有画板文档中读取画板外分组时优先走 AM bounds/子层并集，且未选中分组不触发 bounds 扫描', () => {
+  let unselectedBoundsRead = 0;
+  function mkDesc() {
+    const store = {};
+    return {
+      _store: store,
+      putReference(k, v) { store[k] = { type: 'ref', v }; },
+      putBoolean(k, v) { store[k] = { type: 'bool', v }; },
+      putDouble(k, v) { store[k] = { type: 'double', v }; },
+      putInteger(k, v) { store[k] = { type: 'int', v }; },
+      putString(k, v) { store[k] = { type: 'str', v }; },
+      putObject(k, c, v) { store[k] = { type: 'obj', c, v }; },
+      putEnumerated(k, t, v) { store[k] = { type: 'enum', t, v }; },
+      putEnumerated(k, t, v) { store[k] = { type: 'enum', t, v }; }
+    };
+  }
+  function mkRef() {
+    const parts = [];
+    return {
+      _parts: parts,
+      putClass(c) { parts.push({ kind: 'class', c }); },
+      putProperty(c, p) { parts.push({ kind: 'prop', c, p }); },
+      putIdentifier(c, id) { parts.push({ kind: 'id', c, id }); },
+      putEnumerated(c, t, v) { parts.push({ kind: 'enum', c, t, v }); }
+    };
+  }
+  const amBoundsById = {
+    201: { left: 0, top: 2000, right: 800, bottom: 2800 },
+    2011: { left: 0, top: 2000, right: 800, bottom: 2800 }
+  };
+  const existingAb = {
+    id: 100,
+    name: 'F3白',
+    typename: 'LayerSet',
+    allLocked: false,
+    artboardEnabled: true,
+    layers: [],
+    get bounds() { unselectedBoundsRead++; return [uv(0), uv(0), uv(800), uv(800)]; }
+  };
+  const untouchedGroup = {
+    id: 300,
+    name: 'F2天青',
+    typename: 'LayerSet',
+    allLocked: false,
+    artboardEnabled: false,
+    layers: [],
+    get bounds() { unselectedBoundsRead++; return [uv(0), uv(3000), uv(800), uv(3800)]; }
+  };
+  // DOM layer.bounds 被画板裁成 [0,0,0,0]，模拟真实 PS 画板文档中的画板外分组
+  const targetGroup = {
+    id: 201,
+    name: 'F2 26蓝',
+    typename: 'LayerSet',
+    allLocked: false,
+    artboardEnabled: false,
+    layers: [{
+      id: 2011,
+      name: '底图',
+      typename: 'ArtLayer',
+      visible: true,
+      get bounds() { return [uv(0), uv(0), uv(0), uv(0)]; }
+    }],
+    get bounds() { return [uv(0), uv(0), uv(0), uv(0)]; }
+  };
+  const doc = {
+    id: 77,
+    width: uv(800),
+    height: uv(800),
+    activeLayer: targetGroup,
+    layerSets: [existingAb, targetGroup, untouchedGroup],
+    layers: [existingAb, targetGroup, untouchedGroup]
+  };
+  const sandbox = {
+    JSON,
+    UnitValue: (v) => ({ value: v }),
+    DialogModes: { NO: 'NO', ALL: 'ALL' },
+    stringIDToTypeID: (s) => 'S:' + s,
+    charIDToTypeID: (c) => 'C:' + c,
+    ActionDescriptor: mkDesc,
+    ActionReference: mkRef,
+    executeActionGet(ref) {
+      const idPart = ref._parts.find((p) => p.kind === 'id');
+      const propPart = ref._parts.find((p) => p.kind === 'prop');
+      if (propPart && propPart.p === 'S:bounds' && idPart && amBoundsById[idPart.id]) {
+        const b = amBoundsById[idPart.id];
+        return {
+          hasKey: (k) => k === 'S:bounds',
+          getObjectValue: () => ({
+            getUnitDoubleValue: (k) => (k === 'S:left' ? b.left : (k === 'S:top' ? b.top : (k === 'S:right' ? b.right : b.bottom)))
+          })
+        };
+      }
+      return { hasKey: () => false };
+    },
+    app: { documents: [doc], activeDocument: doc }
+  };
+  const context = vm.createContext(sandbox);
+  const source = fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, '');
+  vm.runInContext(source, context);
+
+  const dry = JSON.parse(context.Studio.batchArtboards({
+    action: 'convert', scope: 'selected', sizeMode: 'base_layer', layout: 'row', gapX: 100, dryRun: true
+  }));
+  assert.equal(dry.ok, true);
+  assert.equal(dry.value.applied, 1);
+  assert.equal(dry.value.skippedEmpty, 0);
+  assert.equal(dry.value.items[0].width, 800);
+  assert.equal(dry.value.items[0].height, 800);
+  assert.equal(unselectedBoundsRead, 0, '未选中的画板与分组在 scope=selected 时不应触发 DOM bounds 读取');
+});
+
+test('pickLayerCopySources / scanLayerCopyTargets / copyLayersToTargets 支持跨画板相对坐标复制、独立智能对象与单次撤销', () => {
+  const executed = [];
+  let nextId = 500;
+  function mkLayer(id, name, kind, parent, pos) {
+    const lyr = {
+      id,
+      name,
+      typename: kind === 'group' || kind === 'artboard' ? 'LayerSet' : 'ArtLayer',
+      kind: kind === 'smartObject' ? 'SMARTOBJECT' : (kind === 'text' ? 'TEXT' : 'NORMAL'),
+      artboardEnabled: kind === 'artboard',
+      allLocked: false,
+      visible: true,
+      parent,
+      layers: kind === 'group' || kind === 'artboard' ? [] : undefined,
+      _x: pos ? pos.x : 0,
+      _y: pos ? pos.y : 0,
+      _w: pos ? pos.w : 100,
+      _h: pos ? pos.h : 100,
+      get bounds() { return [uv(this._x), uv(this._y), uv(this._x + this._w), uv(this._y + this._h)]; },
+      translate(dx, dy) {
+        this._x += typeof dx === 'number' ? dx : dx.value;
+        this._y += typeof dy === 'number' ? dy : dy.value;
+      },
+      duplicate() {
+        const nid = nextId++;
+        const copy = mkLayer(nid, this.name + ' 拷贝', kind, this.parent, { x: this._x, y: this._y, w: this._w, h: this._h });
+        copy._independent = false;
+        if (this.parent && this.parent.layers) {
+          const idx = this.parent.layers.indexOf(this);
+          this.parent.layers.splice(Math.max(0, idx), 0, copy);
+        }
+        return copy;
+      },
+      move(anchor, placement) {
+        if (this.parent && this.parent.layers) {
+          this.parent.layers = this.parent.layers.filter((x) => x !== this);
+        }
+        if (placement === 'beginning' && anchor && anchor.layers) {
+          anchor.layers.unshift(this);
+          this.parent = anchor;
+        } else if (anchor && anchor.parent && anchor.parent.layers) {
+          const arr = anchor.parent.layers;
+          const idx = arr.indexOf(anchor);
+          if (idx >= 0) {
+            arr.splice(placement === 'after' ? idx + 1 : idx, 0, this);
+            this.parent = anchor.parent;
+          }
+        }
+      },
+      remove() {
+        if (this.parent && this.parent.layers) {
+          this.parent.layers = this.parent.layers.filter((x) => x !== this);
+        }
+      }
+    };
+    return lyr;
+  }
+
+  const doc = { id: 88, width: uv(2000), height: uv(1000), layers: [], layerSets: [] };
+  const ab1 = mkLayer(10, '画板 1', 'artboard', doc, { x: 0, y: 0, w: 800, h: 800 });
+  const ab2 = mkLayer(20, '画板 2', 'artboard', doc, { x: 900, y: 100, w: 800, h: 800 });
+  const srcGroup = mkLayer(101, '角标组', 'group', ab1, { x: 20, y: 20, w: 100, h: 100 });
+  const srcSo = mkLayer(102, '促销Logo', 'smartObject', ab1, { x: 40, y: 50, w: 80, h: 80 });
+  const ab1Bg = mkLayer(103, '底图', 'normal', ab1, { x: 0, y: 0, w: 800, h: 800 });
+  ab1.layers = [srcGroup, srcSo, ab1Bg];
+
+  const ab2Title = mkLayer(201, '标题', 'text', ab2, { x: 920, y: 120, w: 200, h: 40 });
+  const ab2Bg = mkLayer(202, '底图', 'normal', ab2, { x: 900, y: 100, w: 800, h: 800 });
+  ab2.layers = [ab2Title, ab2Bg];
+
+  doc.layers = [ab1, ab2];
+  doc.layerSets = [ab1, ab2];
+  doc.activeLayer = srcGroup;
+
+  let selectedIds = [101, 102];
+  const abRects = {
+    10: { left: 0, top: 0, right: 800, bottom: 800 },
+    20: { left: 900, top: 100, right: 1700, bottom: 900 }
+  };
+  let historyCount = 0;
+  let mockSelection = [101, 102];
+  const expandedMap = { 101: true, 20: false, 30: false };
+  const collapsedOrder = [];
+  function mkDesc() {
+    const store = {};
+    return {
+      _store: store,
+      putReference(k, v) { store[k] = { type: 'ref', v }; },
+      putBoolean(k, v) { store[k] = { type: 'bool', v }; },
+      putString(k, v) { store[k] = { type: 'str', v }; },
+      putObject(k, c, v) { store[k] = { type: 'obj', c, v }; },
+      putEnumerated(k, t, v) { store[k] = { type: 'enum', t, v }; }
+    };
+  }
+  function mkRef() {
+    const parts = [];
+    return {
+      _parts: parts,
+      putProperty(c, p) { parts.push({ kind: 'prop', c, p }); },
+      putIdentifier(c, id) { parts.push({ kind: 'id', c, id }); },
+      putEnumerated(c, t, v) { parts.push({ kind: 'enum', c, t, v }); }
+    };
+  }
+  function findAny(container, id) {
+    for (const l of (container.layers || [])) {
+      if (l.id === id) return l;
+      if (l.layers) { const f = findAny(l, id); if (f) return f; }
+    }
+    return null;
+  }
+
+  const sandbox = {
+    JSON,
+    UnitValue: (v) => ({ value: v }),
+    DialogModes: { NO: 'NO', ALL: 'ALL' },
+    ElementPlacement: { PLACEBEFORE: 'before', PLACEAFTER: 'after', PLACEATBEGINNING: 'beginning' },
+    LayerKind: { SMARTOBJECT: 'SMARTOBJECT', TEXT: 'TEXT', NORMAL: 'NORMAL' },
+    stringIDToTypeID: (s) => 'S:' + s,
+    charIDToTypeID: (c) => 'C:' + c,
+    ActionDescriptor: mkDesc,
+    ActionReference: mkRef,
+    executeActionGet(ref) {
+      const prop = ref._parts.find((p) => p.kind === 'prop');
+      const idp = ref._parts.find((p) => p.kind === 'id');
+      if (prop && prop.p === 'S:targetLayersIDs') {
+        return {
+          hasKey: (k) => k === 'S:targetLayersIDs',
+          getList: () => ({
+            count: selectedIds.length,
+            getReference: (idx) => ({ getIdentifier: () => selectedIds[idx] })
+          })
+        };
+      }
+      if (prop && prop.p === 'S:layerSectionExpanded' && idp) {
+        const exp = expandedMap[idp.id] !== undefined ? expandedMap[idp.id] : false;
+        return {
+          hasKey: (k) => k === 'S:layerSectionExpanded',
+          getBoolean: () => exp
+        };
+      }
+      if (prop && prop.p === 'S:artboard' && idp && abRects[idp.id]) {
+        const r = abRects[idp.id];
+        return {
+          hasKey: (k) => k === 'S:artboard',
+          getObjectValue: () => ({
+            hasKey: (k) => k === 'S:artboardRect',
+            getObjectValue: () => ({ getDouble: (k) => (k === 'S:top' ? r.top : (k === 'S:left' ? r.left : (k === 'S:bottom' ? r.bottom : r.right))) })
+          })
+        };
+      }
+      return { hasKey: () => false };
+    },
+    executeAction(evt, desc) {
+      executed.push(evt);
+      if (evt === 'C:slct' && desc && desc._store['C:null']) {
+        const idp = desc._store['C:null'].v._parts.find((p) => p.kind === 'id');
+        if (idp) {
+          const f = findAny(doc, idp.id);
+          if (f) doc.activeLayer = f;
+          const isAdd = !!(desc._store['S:selectionModifier']);
+          if (isAdd) mockSelection.push(idp.id);
+          else mockSelection = [idp.id];
+        }
+      } else if (evt === 'S:selectNoLayers') {
+        mockSelection = [];
+      } else if (evt === 'S:placedLayerMakeCopy') {
+        const cur = doc.activeLayer;
+        const copy = cur.duplicate();
+        copy._independent = true;
+        doc.activeLayer = copy;
+      } else if (evt === 'C:setd' && desc && desc._store['C:T   ']) {
+        const targetStore = desc._store['C:T   '];
+        if (targetStore.type === 'obj' && targetStore.v && targetStore.v._store['C:Nm  ']) {
+          const nm = targetStore.v._store['C:Nm  '].v;
+          if (doc.activeLayer) doc.activeLayer.name = nm;
+        } else if (targetStore.type === 'bool' && doc.activeLayer) {
+          expandedMap[doc.activeLayer.id] = targetStore.v;
+          collapsedOrder.push(doc.activeLayer.id);
+        }
+      }
+    },
+    app: { documents: [doc], activeDocument: doc, displayDialogs: 'ALL' }
+  };
+  doc.suspendHistory = (title, code) => { historyCount++; vm.runInContext(code, context); };
+  const context = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, ''), context);
+
+  // 1. 拾取源图层（同时包含图层组与智能对象）
+  const pick = JSON.parse(context.Studio.pickLayerCopySources());
+  assert.equal(pick.ok, true, pick.message);
+  assert.deepEqual(pick.value.sources.map((s) => s.name), ['角标组', '促销Logo']);
+
+  // 2. 不选目标（保持原选区），扫描默认兜底到画板
+  const scan = JSON.parse(context.Studio.scanLayerCopyTargets({ sourceIds: [101, 102], scope: 'auto' }));
+  assert.equal(scan.ok, true);
+  assert.equal(scan.value.targetCount, 2);
+  assert.equal(scan.value.hasExplicitSelected, false);
+
+  // 3. 选中画板 2，执行复制到「底图」上方（开启独立智能对象 + 去掉拷贝后缀 + 相对坐标）
+  selectedIds = [20];
+  const runRes = JSON.parse(context.Studio.copyLayersToTargets({
+    sourceIds: [101, 102],
+    scope: 'auto',
+    place: 'above',
+    refLayer: { id: 202, name: '底图', depth: 0, indexPath: [1], flatIndex: 1, containerId: 20 },
+    matchMode: 'name_then_index',
+    coordMode: 'artboard_rel',
+    independentSO: true,
+    stripCopy: true,
+    dryRun: false
+  }));
+  assert.equal(runRes.ok, true, runRes.message);
+  assert.equal(runRes.value.appliedTargets, 1);
+  assert.equal(runRes.value.copiedCount, 2);
+  assert.equal(historyCount, 1, '整批复制必须折叠进单次 suspendHistory');
+  assert.deepEqual(ab2.layers.map((l) => l.name), ['标题', '角标组', '促销Logo', '底图'], '保持源图层堆叠顺序且插在底图上方，并去除拷贝后缀');
+  assert.equal(ab2.layers[1]._x, 920);
+  assert.equal(ab2.layers[1]._y, 120);
+  assert.equal(ab2.layers[2]._x, 940);
+  assert.equal(ab2.layers[2]._y, 150);
+  assert.equal(ab2.layers[2]._independent, true, '开启独立智能对象开关后触发 placedLayerMakeCopy');
+
+  // 4. 坑 #39：参考层带不同「拷贝 N」后缀且各画板层数不一致时，依然精准落到同名基础层上方
+  const ab3 = mkLayer(30, '画板 3', 'artboard', doc, { x: 1800, y: 100, w: 800, h: 800 });
+  const ab3Top = mkLayer(301, '主图', 'normal', ab3, { x: 1800, y: 100, w: 800, h: 800 });
+  const ab3Mid = mkLayer(302, '装饰', 'normal', ab3, { x: 1800, y: 100, w: 800, h: 800 });
+  const ab3Base = mkLayer(303, '底图 拷贝 23', 'normal', ab3, { x: 1800, y: 100, w: 800, h: 800 });
+  ab3.layers = [ab3Top, ab3Mid, ab3Base];
+  doc.layers.push(ab3);
+  doc.layerSets.push(ab3);
+  abRects[30] = { left: 1800, top: 100, right: 2600, bottom: 900 };
+  selectedIds = [30];
+  const ab2BaseCopy = mkLayer(203, '底图 拷贝 20', 'normal', ab2, { x: 900, y: 100, w: 800, h: 800 });
+  ab2.layers.push(ab2BaseCopy);
+  const resSuffix = JSON.parse(context.Studio.copyLayersToTargets({
+    sourceIds: [102],
+    scope: 'auto',
+    place: 'above',
+    refLayer: { id: 203, name: '底图 拷贝 20', depth: 0, indexPath: [4], flatIndex: 4, reverseIndex: 0, containerId: 20 },
+    matchMode: 'name_then_index',
+    coordMode: 'artboard_rel',
+    independentSO: false,
+    stripCopy: true,
+    dryRun: false
+  }));
+  assert.equal(resSuffix.ok, true, resSuffix.message);
+  assert.deepEqual(ab3.layers.map((l) => l.name), ['主图', '装饰', '促销Logo', '底图 拷贝 23'], '不同画板层数不同且参考层带「拷贝 23」后缀时应精准插在「底图 拷贝 23」上方');
+
+  // 5. v1.27.4：scanLayerCopyTargets 跨画板聚合汇总（包含仅第 3 画板才有的层 + 拷贝变体统计）及关键词/缺层跳过
+  selectedIds = [];
+  const aggScan = JSON.parse(context.Studio.scanLayerCopyTargets({ sourceIds: [101], scope: 'artboards' }));
+  assert.equal(aggScan.ok, true);
+  assert.ok(aggScan.value.refCandidates.some((c) => c.name === '装饰' && c.hitCount === 1), '第 3 画板特有的图层也应聚合出现在候选参考层里');
+  const baseAgg = aggScan.value.refCandidates.find((c) => c.baseName === '底图');
+  assert.ok(baseAgg && baseAgg.hitCount === 3 && baseAgg.totalTargets === 3 && baseAgg.hasCopyVariant === true, '跨画板同名与拷贝变体应去重汇总并标记命中数');
+
+  const kwRun = JSON.parse(context.Studio.copyLayersToTargets({
+    sourceIds: [102],
+    scope: 'artboards',
+    place: 'above',
+    matchMode: 'contains',
+    missingPolicy: 'skip',
+    refKeyword: '装饰',
+    refKind: 'any',
+    skipSourceHome: true,
+    dryRun: true
+  }));
+  assert.equal(kwRun.ok, true);
+  assert.equal(kwRun.value.appliedTargets, 1, '仅画板 3 含有「装饰」，缺层的画板 2 必须跳过不乱插');
+
+  // 6. 坑 #40：执行完后不能全部选中画板或分组，且复制进去的分组及其外层容器保持收起不打开
+  const copiedGroup = ab2.layers.find((l) => l.name === '角标组');
+  assert.ok(copiedGroup && expandedMap[copiedGroup.id] === false, '复制进去的图层组「角标组」必须收起不打开');
+  assert.equal(expandedMap[20], false, '外层目标画板 2 保持收起');
+  assert.ok(collapsedOrder.indexOf(copiedGroup.id) < collapsedOrder.indexOf(20), '必须先收起内部复制出来的分组，再收起外层画板（防止选中子组把外层画板重新弹开）');
+  assert.deepEqual(mockSelection, [], '执行完后必须取消选区，不能把目标画板或分组全部选中');
+});
+
+test('pickLayerCopySources 与 scanLayerCopyTargets 走 AM 快速路径与惰性扫描，不触发全树与未选中画板读取（坑 #41）', () => {
+  let unselectedChildReads = 0;
+  let artboardRectReads = 0;
+  const doc = { id: 99, name: '30画板压测', layers: [], layerSets: [], activeLayer: null };
+  const ab1Layers = [{ id: 1001, name: '组 22', typename: 'LayerSet', parent: null, layers: [] }];
+  const ab1 = { id: 100, name: '画板 1', typename: 'LayerSet', artboardEnabled: true, parent: doc, layers: ab1Layers };
+  ab1Layers[0].parent = ab1;
+  const ab2 = {
+    id: 200,
+    name: '画板 2（未选中）',
+    typename: 'LayerSet',
+    artboardEnabled: true,
+    parent: doc,
+    get layers() {
+      unselectedChildReads++;
+      return [{ id: 2001, name: '底层', typename: 'ArtLayer', kind: 'NORMAL', parent: ab2 }];
+    }
+  };
+  doc.layers = [ab1, ab2];
+  doc.layerSets = [ab1, ab2];
+  let selectedIds = [1001];
+  const meta = {
+    100: { name: '画板 1', kindCode: 7, ab: true, parent: -1 },
+    200: { name: '画板 2（未选中）', kindCode: 7, ab: true, parent: -1 },
+    1001: { name: '组 22', kindCode: 7, ab: false, parent: 100 }
+  };
+
+  const sandbox = {
+    JSON,
+    DialogModes: { NO: 'NO' },
+    LayerKind: { SMARTOBJECT: 'SMARTOBJECT', TEXT: 'TEXT', NORMAL: 'NORMAL' },
+    stringIDToTypeID: (s) => 'S:' + s,
+    charIDToTypeID: (c) => 'C:' + c,
+    ActionReference: function mkRef() {
+      const parts = [];
+      return {
+        _parts: parts,
+        putProperty(c, p) { parts.push({ kind: 'prop', c, p }); },
+        putIdentifier(c, id) { parts.push({ kind: 'id', c, id }); },
+        putEnumerated(c, t, v) { parts.push({ kind: 'enum', c, t, v }); }
+      };
+    },
+    executeActionGet(ref) {
+      const prop = ref._parts.find((p) => p.kind === 'prop');
+      const idp = ref._parts.find((p) => p.kind === 'id');
+      if (prop && prop.p === 'S:targetLayersIDs') {
+        return {
+          hasKey: (k) => k === 'S:targetLayersIDs',
+          getList: () => ({ count: selectedIds.length, getReference: (idx) => ({ getIdentifier: () => selectedIds[idx] }) })
+        };
+      }
+      if (prop && prop.p === 'S:artboard') { artboardRectReads++; return { hasKey: () => false }; }
+      if (!prop && idp && meta[idp.id]) {
+        const m = meta[idp.id];
+        return {
+          hasKey: (k) => k === 'S:layerKind' || k === 'C:Nm  ' || k === 'S:artboardEnabled' || k === 'S:parentLayerID',
+          getInteger: (k) => (k === 'S:layerKind' ? m.kindCode : m.parent),
+          getString: () => m.name,
+          getBoolean: () => m.ab
+        };
+      }
+      return { hasKey: () => false };
+    },
+    app: { documents: [doc], activeDocument: doc }
+  };
+  const context = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, ''), context);
+
+  // 1. AM 快速拾取源图层：不读取未选中画板子层，也不读包围盒
+  const pick = JSON.parse(context.Studio.pickLayerCopySources());
+  assert.equal(pick.ok, true, pick.message);
+  assert.deepEqual(pick.value.sources, [{ id: 1001, name: '组 22', kind: 'group' }]);
+  assert.equal(unselectedChildReads, 0, 'pickLayerCopySources 走 AM putIdentifier 时不应遍历文档读取画板子层');
+
+  // 2. 显式选中画板 1 扫描目标：仅收集画板 1 子层，绝不读未选中画板 2 的子层，也不读 artboardRect
+  selectedIds = [100];
+  const scan = JSON.parse(context.Studio.scanLayerCopyTargets({ sourceIds: [1001], scope: 'auto' }));
+  assert.equal(scan.ok, true);
+  assert.equal(scan.value.targetCount, 1);
+  assert.equal(unselectedChildReads, 0, '选中画板 1 扫目标时不得读取未选中画板 2 的子图层');
+  assert.equal(artboardRectReads, 0, 'scanLayerCopyTargets 不得读取 artboardRect 坐标包围盒');
+
+  // 3. 坑 #42：copyLayersToTargets 命中单个目标时走 lazyChildren + refById 缓存，绝不读取未选中画板 2 的子层，也不重复全树 findLayerById
+  let findWalkCalls = 0;
+  const origFind = context.Studio.findLayerById;
+  context.Studio.findLayerById = function () { findWalkCalls++; return origFind.apply(this, arguments); };
+  const dryExec = JSON.parse(context.Studio.copyLayersToTargets({
+    sourceIds: [1001],
+    scope: 'auto',
+    place: 'top',
+    coordMode: 'keep',
+    dryRun: true
+  }));
+  assert.equal(dryExec.ok, true);
+  assert.equal(dryExec.value.appliedTargets, 1);
+  assert.equal(unselectedChildReads, 0, '选中画板 1 执行时不得收集未选中画板 2 的子图层');
+  assert.equal(findWalkCalls, 0, 'exec 阶段应命中 refById 缓存，零次全树 findLayerById');
+});

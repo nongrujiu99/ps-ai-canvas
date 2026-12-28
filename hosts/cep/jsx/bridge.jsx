@@ -1379,3 +1379,2007 @@ Studio.renameLayerGroups = function (options) {
         };
     });
 };
+
+// ── 画板批处理（分组转画板 / 自动与自定义排列 / 常规整理） ──
+Studio._pxNumber = function (uv) {
+    if (uv === undefined || uv === null) return NaN;
+    if (typeof uv === 'number') return uv;
+    if (typeof uv.as === 'function') {
+        try { return Number(uv.as('px')); } catch (_) {}
+    }
+    if (uv.value !== undefined) return Number(uv.value);
+    return Number(uv);
+};
+
+Studio._amBoundsRectOf = function (layer) {
+    if (!layer || layer.id === undefined || layer.id === null) return null;
+    if (typeof executeActionGet !== 'function' || typeof ActionReference !== 'function' || typeof stringIDToTypeID !== 'function' || typeof charIDToTypeID !== 'function') return null;
+    var keys = [stringIDToTypeID('bounds'), stringIDToTypeID('boundsNoEffects')];
+    var idLyr = charIDToTypeID('Lyr ');
+    var idPrpr = charIDToTypeID('Prpr');
+    var idLeft = stringIDToTypeID('left');
+    var idTop = stringIDToTypeID('top');
+    var idRight = stringIDToTypeID('right');
+    var idBottom = stringIDToTypeID('bottom');
+    for (var k = 0; k < keys.length; k++) {
+        try {
+            var ref = new ActionReference();
+            ref.putProperty(idPrpr, keys[k]);
+            ref.putIdentifier(idLyr, Number(layer.id));
+            var desc = executeActionGet(ref);
+            if (!desc || typeof desc.hasKey !== 'function' || !desc.hasKey(keys[k])) continue;
+            var rDesc = desc.getObjectValue(keys[k]);
+            if (!rDesc) continue;
+            var l = typeof rDesc.getUnitDoubleValue === 'function' ? rDesc.getUnitDoubleValue(idLeft) : rDesc.getDouble(idLeft);
+            var t = typeof rDesc.getUnitDoubleValue === 'function' ? rDesc.getUnitDoubleValue(idTop) : rDesc.getDouble(idTop);
+            var r = typeof rDesc.getUnitDoubleValue === 'function' ? rDesc.getUnitDoubleValue(idRight) : rDesc.getDouble(idRight);
+            var b = typeof rDesc.getUnitDoubleValue === 'function' ? rDesc.getUnitDoubleValue(idBottom) : rDesc.getDouble(idBottom);
+            if (isNaN(l) || isNaN(t) || isNaN(r) || isNaN(b)) continue;
+            if (r <= l || b <= t) continue;
+            return { left: Math.round(l), top: Math.round(t), right: Math.round(r), bottom: Math.round(b) };
+        } catch (_) {}
+    }
+    return null;
+};
+
+Studio._domBoundsRectOf = function (layer) {
+    if (!layer) return null;
+    try {
+        var b = layer.bounds;
+        if (!b || b.length < 4) return null;
+        var left = Studio._pxNumber(b[0]);
+        var top = Studio._pxNumber(b[1]);
+        var right = Studio._pxNumber(b[2]);
+        var bottom = Studio._pxNumber(b[3]);
+        if (isNaN(left) || isNaN(top) || isNaN(right) || isNaN(bottom)) return null;
+        if (right <= left || bottom <= top) return null;
+        return { left: Math.round(left), top: Math.round(top), right: Math.round(right), bottom: Math.round(bottom) };
+    } catch (_) { return null; }
+};
+
+Studio._unionChildBounds = function (groupLayer, depth) {
+    if (!groupLayer || !groupLayer.layers || !groupLayer.layers.length) return null;
+    if ((depth || 0) > 6) return null;
+    var left = Infinity;
+    var top = Infinity;
+    var right = -Infinity;
+    var bottom = -Infinity;
+    var found = false;
+    var children = groupLayer.layers;
+    for (var i = 0; i < children.length; i++) {
+        var ch = children[i];
+        if (!ch || ch.visible === false) continue;
+        var cr = Studio._boundsRectOf(ch, (depth || 0) + 1);
+        if (!cr) continue;
+        if (cr.left < left) left = cr.left;
+        if (cr.top < top) top = cr.top;
+        if (cr.right > right) right = cr.right;
+        if (cr.bottom > bottom) bottom = cr.bottom;
+        found = true;
+    }
+    return found && right > left && bottom > top
+        ? { left: left, top: top, right: right, bottom: bottom }
+        : null;
+};
+
+Studio._boundsRectOf = function (layer, depth) {
+    if (!layer) return null;
+    // 画板文档中未编入画板的分组常被 DOM layer.bounds 裁成 0，优先走 AM bounds/boundsNoEffects 获取真实坐标
+    var amRect = Studio._amBoundsRectOf(layer);
+    if (amRect) return amRect;
+    var domRect = Studio._domBoundsRectOf(layer);
+    if (domRect) return domRect;
+    if (layer.typename === 'LayerSet' && layer.layers && layer.layers.length) {
+        return Studio._unionChildBounds(layer, depth || 0);
+    }
+    return null;
+};
+
+Studio._isArtboardLayer = function (layer) {
+    if (!layer) return false;
+    if (layer.artboardEnabled === true || layer.isArtboard === true) return true;
+    if (typeof executeActionGet === 'function' && typeof ActionReference === 'function' && typeof stringIDToTypeID === 'function' && layer.id !== undefined && layer.id !== null) {
+        try {
+            var ref = new ActionReference();
+            ref.putProperty(charIDToTypeID('Prpr'), stringIDToTypeID('artboardEnabled'));
+            ref.putIdentifier(charIDToTypeID('Lyr '), Number(layer.id));
+            var desc = executeActionGet(ref);
+            var key = stringIDToTypeID('artboardEnabled');
+            if (desc && desc.hasKey(key)) return !!desc.getBoolean(key);
+        } catch (_) {}
+    }
+    return false;
+};
+
+Studio._artboardRectOf = function (layer) {
+    if (!layer) return null;
+    if (typeof executeActionGet === 'function' && typeof ActionReference === 'function' && typeof stringIDToTypeID === 'function' && layer.id !== undefined && layer.id !== null) {
+        try {
+            var ref = new ActionReference();
+            ref.putProperty(charIDToTypeID('Prpr'), stringIDToTypeID('artboard'));
+            ref.putIdentifier(charIDToTypeID('Lyr '), Number(layer.id));
+            var desc = executeActionGet(ref);
+            var abKey = stringIDToTypeID('artboard');
+            if (desc && desc.hasKey(abKey)) {
+                var abDesc = desc.getObjectValue(abKey);
+                var rectKey = stringIDToTypeID('artboardRect');
+                if (abDesc && abDesc.hasKey(rectKey)) {
+                    var rDesc = abDesc.getObjectValue(rectKey);
+                    var top = rDesc.getDouble(stringIDToTypeID('top'));
+                    var left = rDesc.getDouble(stringIDToTypeID('left'));
+                    var bottom = rDesc.getDouble(stringIDToTypeID('bottom'));
+                    var right = rDesc.getDouble(stringIDToTypeID('right'));
+                    if (right > left && bottom > top) {
+                        return { left: Math.round(left), top: Math.round(top), right: Math.round(right), bottom: Math.round(bottom) };
+                    }
+                }
+            }
+        } catch (_) {}
+    }
+    return Studio._boundsRectOf(layer);
+};
+
+Studio._findBaseLayerBounds = function (groupLayer) {
+    if (!groupLayer || !groupLayer.layers || !groupLayer.layers.length) return Studio._boundsRectOf(groupLayer);
+    var children = groupLayer.layers;
+    var i;
+    // 1. 优先按可见底图命名关键词匹配
+    for (i = children.length - 1; i >= 0; i--) {
+        var named = children[i];
+        if (!named || named.visible === false) continue;
+        var nm = String(named.name || '');
+        if (/(^|[\s_-])(bg|background)([\s_-]|$)|底图|底框|背景/i.test(nm)) {
+            var nr = Studio._boundsRectOf(named);
+            if (nr) return nr;
+        }
+    }
+    // 2. 否则取最底层（列表末尾）可见且有有效面积的子层/子组
+    for (i = children.length - 1; i >= 0; i--) {
+        var bottom = children[i];
+        if (!bottom || bottom.visible === false) continue;
+        var br = Studio._boundsRectOf(bottom);
+        if (br) return br;
+    }
+    return Studio._boundsRectOf(groupLayer);
+};
+
+Studio._selectedLayerIds = function (doc) {
+    var ids = {};
+    var count = 0;
+    if (typeof executeActionGet === 'function' && typeof ActionReference === 'function' && typeof stringIDToTypeID === 'function') {
+        try {
+            var ref = new ActionReference();
+            ref.putProperty(charIDToTypeID('Prpr'), stringIDToTypeID('targetLayersIDs'));
+            ref.putEnumerated(charIDToTypeID('Dcmn'), charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
+            var docDesc = executeActionGet(ref);
+            var key = stringIDToTypeID('targetLayersIDs');
+            if (docDesc && docDesc.hasKey(key)) {
+                var list = docDesc.getList(key);
+                for (var i = 0; i < list.count; i++) {
+                    try {
+                        var lid = list.getReference(i).getIdentifier();
+                        ids[lid] = true;
+                        count++;
+                    } catch (_) {}
+                }
+            }
+        } catch (_) {}
+    }
+    if (count === 0 && doc && doc.activeLayer && doc.activeLayer.id !== undefined) {
+        ids[doc.activeLayer.id] = true;
+    }
+    return ids;
+};
+
+Studio._resolveTopSetOfLayer = function (doc, layer) {
+    var cur = layer;
+    var topSet = null;
+    while (cur && cur !== doc) {
+        if (cur.typename === 'LayerSet') topSet = cur;
+        cur = cur.parent;
+    }
+    return topSet;
+};
+
+Studio._selectLayerById = function (doc, id) {
+    if (typeof executeAction === 'function' && typeof ActionDescriptor === 'function' && typeof ActionReference === 'function' && id !== undefined && id !== null) {
+        var selDesc = new ActionDescriptor();
+        var selRef = new ActionReference();
+        selRef.putIdentifier(charIDToTypeID('Lyr '), Number(id));
+        selDesc.putReference(charIDToTypeID('null'), selRef);
+        selDesc.putBoolean(charIDToTypeID('MkVs'), false);
+        executeAction(charIDToTypeID('slct'), selDesc, DialogModes.NO);
+        return doc.activeLayer;
+    }
+    var found = Studio.findLayerById(doc, id);
+    if (found) doc.activeLayer = found;
+    return found;
+};
+
+Studio._artboardBgCode = function (bg) {
+    if (bg === 'black') return 2;
+    if (bg === 'transparent') return 3;
+    return 1; // white
+};
+
+Studio._createArtboardDesc = function (rect, name, bg) {
+    var desc = new ActionDescriptor();
+    var ref = new ActionReference();
+    ref.putClass(stringIDToTypeID('artboardSection'));
+    desc.putReference(charIDToTypeID('null'), ref);
+    var abRect = new ActionDescriptor();
+    abRect.putDouble(stringIDToTypeID('top'), rect.top);
+    abRect.putDouble(stringIDToTypeID('left'), rect.left);
+    abRect.putDouble(stringIDToTypeID('bottom'), rect.bottom);
+    abRect.putDouble(stringIDToTypeID('right'), rect.right);
+    desc.putObject(stringIDToTypeID('artboardRect'), stringIDToTypeID('classFloatRect'), abRect);
+    var setDesc = new ActionDescriptor();
+    setDesc.putString(charIDToTypeID('Nm  '), String(name || '画板'));
+    desc.putObject(stringIDToTypeID('using'), stringIDToTypeID('artboardSection'), setDesc);
+    executeAction(charIDToTypeID('Mk  '), desc, DialogModes.NO);
+    Studio._editArtboardProps(rect, bg, true);
+};
+
+Studio._editArtboardProps = function (rect, bg, withBg) {
+    if (typeof executeAction !== 'function' || typeof ActionDescriptor !== 'function') return;
+    var editDesc = new ActionDescriptor();
+    var targetRef = new ActionReference();
+    targetRef.putEnumerated(charIDToTypeID('Lyr '), charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
+    editDesc.putReference(charIDToTypeID('null'), targetRef);
+    var abDesc = new ActionDescriptor();
+    if (rect) {
+        var rDesc = new ActionDescriptor();
+        rDesc.putDouble(stringIDToTypeID('top'), rect.top);
+        rDesc.putDouble(stringIDToTypeID('left'), rect.left);
+        rDesc.putDouble(stringIDToTypeID('bottom'), rect.bottom);
+        rDesc.putDouble(stringIDToTypeID('right'), rect.right);
+        abDesc.putObject(stringIDToTypeID('artboardRect'), stringIDToTypeID('classFloatRect'), rDesc);
+        editDesc.putInteger(stringIDToTypeID('changeSizes'), 1);
+    }
+    if (withBg) {
+        abDesc.putInteger(stringIDToTypeID('artboardBackgroundType'), Studio._artboardBgCode(bg));
+        editDesc.putInteger(stringIDToTypeID('changeBackground'), 1);
+    }
+    editDesc.putObject(stringIDToTypeID('artboard'), stringIDToTypeID('artboard'), abDesc);
+    executeAction(stringIDToTypeID('editArtboardEvent'), editDesc, DialogModes.NO);
+};
+
+Studio._translateLayerPx = function (layer, dx, dy) {
+    if (!layer || (dx === 0 && dy === 0)) return;
+    if (typeof layer.translate === 'function') {
+        layer.translate(UnitValue(dx, 'px'), UnitValue(dy, 'px'));
+    }
+};
+
+Studio._moveChildrenIntoContainer = function (srcContainer, destContainer) {
+    if (!srcContainer || !destContainer || !srcContainer.layers) return;
+    var placement = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEATBEGINNING) ? ElementPlacement.PLACEATBEGINNING : 'beginning';
+    while (srcContainer.layers.length > 0) {
+        var last = srcContainer.layers[srcContainer.layers.length - 1];
+        if (!last || typeof last.move !== 'function') break;
+        last.move(destContainer, placement);
+    }
+};
+
+Studio._planArtboardsInJsx = function (docInfo, opts) {
+    var action = opts.action === 'arrange' || opts.action === 'cleanup' ? opts.action : 'convert';
+    var scope = opts.scope || 'selected';
+    var naming = opts.naming === 'prefix' || opts.naming === 'suffix' ? opts.naming : 'keep';
+    var sortBy = opts.sortBy === 'bottom_up' || opts.sortBy === 'by_name' ? opts.sortBy : 'top_down';
+    var sizeMode = opts.sizeMode === 'inherit' ? 'inherit' : 'base_layer';
+    var overflowMode = opts.overflowMode === 'fit_shrink' || opts.overflowMode === 'crop_top_left' ? opts.overflowMode : 'crop_center';
+    var layout = (opts.layout === 'row' || opts.layout === 'col' || opts.layout === 'custom' || opts.layout === 'keep') ? opts.layout : 'grid';
+    var cols = Math.max(1, Math.min(12, Math.floor(Number(opts.cols || 3))));
+    var gapX = isNaN(Number(opts.gapX)) ? 100 : Math.max(0, Math.round(Number(opts.gapX)));
+    var gapY = isNaN(Number(opts.gapY)) ? 100 : Math.max(0, Math.round(Number(opts.gapY)));
+    var align = opts.align === 'center' || opts.align === 'bottom' ? opts.align : 'top';
+    var originMode = opts.originMode === 'zero' || opts.originMode === 'manual' ? opts.originMode : 'first';
+    var originX = Number(opts.originX || 0);
+    var originY = Number(opts.originY || 0);
+    var bg = opts.bg === 'transparent' || opts.bg === 'black' ? opts.bg : 'white';
+    var cleanOp = opts.cleanOp === 'inherit' || opts.cleanOp === 'ungroup' ? opts.cleanOp : 'fit';
+
+    var firstRect = docInfo.firstArtboard ? docInfo.firstArtboard.bounds : null;
+    var inheritW = firstRect ? (firstRect.right - firstRect.left) : Math.max(1, docInfo.width);
+    var inheritH = firstRect ? (firstRect.bottom - firstRect.top) : Math.max(1, docInfo.height);
+    var wantedKind = action === 'convert' ? 'group' : 'artboard';
+    var selectAll = action === 'cleanup' ? (scope === 'all') : (scope === 'all_top' || scope === 'all');
+
+    var filtered = [];
+    var i;
+    for (i = 0; i < docInfo.items.length; i++) {
+        var it = docInfo.items[i];
+        if (!it || it.kind !== wantedKind) continue;
+        if (!selectAll && !it.selected) continue;
+        filtered.push(it);
+    }
+    if (action === 'arrange') {
+        if (sortBy === 'bottom_up') filtered.reverse();
+        else if (sortBy === 'by_name') {
+            filtered.sort(function (a, b) {
+                var sa = String(a.name || '');
+                var sb = String(b.name || '');
+                if (sa < sb) return -1;
+                if (sa > sb) return 1;
+                return 0;
+            });
+        }
+    }
+
+    var skippedItems = [];
+    var usable = [];
+    var skippedLocked = 0;
+    var skippedEmpty = 0;
+    for (i = 0; i < filtered.length; i++) {
+        var c = filtered[i];
+        if (c.locked) {
+            skippedLocked++;
+            skippedItems.push({ id: c.id, oldName: c.name, newName: c.name, changed: false, skipped: true, reason: 'locked', srcRect: c.bounds, targetRect: c.bounds, width: 0, height: 0, scale: 1, contentOffset: { dx: 0, dy: 0 }, bg: bg, op: action === 'cleanup' ? cleanOp : action });
+            continue;
+        }
+        if (!c.bounds && !(action === 'cleanup' && cleanOp === 'ungroup')) {
+            skippedEmpty++;
+            skippedItems.push({ id: c.id, oldName: c.name, newName: c.name, changed: false, skipped: true, reason: 'empty', srcRect: null, targetRect: null, width: 0, height: 0, scale: 1, contentOffset: { dx: 0, dy: 0 }, bg: bg, op: action === 'cleanup' ? cleanOp : action });
+            continue;
+        }
+        usable.push(c);
+    }
+
+    function padNum(n, w) { var s = String(n); while (s.length < w) s = '0' + s; return s; }
+    var nameW = Math.max(2, String(Math.max(1, usable.length)).length);
+    var drafts = [];
+    for (i = 0; i < usable.length; i++) {
+        var u = usable[i];
+        var sRect = u.bounds;
+        var bRect = u.baseBounds || sRect;
+        var op = action === 'cleanup' ? cleanOp : action;
+        var newName = u.name;
+        var tw, th, kx, ky, scale = 1, cAlign = 'base_pin', anchor = bRect;
+        if (action === 'convert') {
+            var tok = padNum(i + 1, nameW);
+            newName = naming === 'prefix' ? (tok + '_' + u.name) : (naming === 'suffix' ? (u.name + '_' + tok) : u.name);
+            tw = sizeMode === 'inherit' ? inheritW : (bRect.right - bRect.left);
+            th = sizeMode === 'inherit' ? inheritH : (bRect.bottom - bRect.top);
+            if (sizeMode === 'inherit') {
+                if (overflowMode === 'fit_shrink') {
+                    var fw = sRect.right - sRect.left;
+                    var fh = sRect.bottom - sRect.top;
+                    scale = (fw > tw || fh > th) ? Math.min(tw / fw, th / fh) : 1;
+                    cAlign = 'center';
+                    anchor = sRect;
+                } else if (overflowMode === 'crop_top_left') {
+                    cAlign = 'top_left';
+                    anchor = bRect;
+                } else {
+                    cAlign = 'center';
+                    anchor = bRect;
+                }
+                kx = Math.round(bRect.left + ((bRect.right - bRect.left) - tw) / 2);
+                ky = Math.round(bRect.top + ((bRect.bottom - bRect.top) - th) / 2);
+            } else {
+                kx = bRect.left;
+                ky = bRect.top;
+            }
+        } else if (action === 'arrange') {
+            tw = sRect.right - sRect.left;
+            th = sRect.bottom - sRect.top;
+            kx = sRect.left;
+            ky = sRect.top;
+            anchor = sRect;
+        } else if (cleanOp === 'ungroup') {
+            tw = sRect ? (sRect.right - sRect.left) : 0;
+            th = sRect ? (sRect.bottom - sRect.top) : 0;
+            kx = sRect ? sRect.left : 0;
+            ky = sRect ? sRect.top : 0;
+            anchor = sRect;
+        } else if (cleanOp === 'inherit') {
+            tw = inheritW;
+            th = inheritH;
+            if (overflowMode === 'fit_shrink') {
+                var cfw = sRect.right - sRect.left;
+                var cfh = sRect.bottom - sRect.top;
+                scale = (cfw > tw || cfh > th) ? Math.min(tw / cfw, th / cfh) : 1;
+                cAlign = 'center';
+                anchor = sRect;
+            } else if (overflowMode === 'crop_top_left') {
+                cAlign = 'top_left';
+                anchor = bRect;
+            } else {
+                cAlign = 'center';
+                anchor = bRect;
+            }
+            kx = Math.round((sRect.left + sRect.right - tw) / 2);
+            ky = Math.round((sRect.top + sRect.bottom - th) / 2);
+        } else {
+            tw = bRect.right - bRect.left;
+            th = bRect.bottom - bRect.top;
+            kx = bRect.left;
+            ky = bRect.top;
+            anchor = bRect;
+        }
+        drafts.push({ id: u.id, ref: u.ref, oldName: u.name, newName: newName, srcRect: sRect, baseRect: bRect, anchorRect: anchor, baseX: kx, baseY: ky, targetX: kx, targetY: ky, width: tw, height: th, scale: scale, contentAlign: cAlign, bg: bg, op: op });
+    }
+
+    var useLayout = action === 'convert' ? layout : (action === 'arrange' ? (layout === 'keep' ? 'grid' : layout) : 'keep');
+    if (drafts.length && useLayout !== 'keep') {
+        var sx, sy;
+        if (useLayout === 'custom') {
+            if (originMode === 'zero') { sx = 0; sy = 0; }
+            else if (originMode === 'manual') { sx = isNaN(originX) ? 0 : Math.round(originX); sy = isNaN(originY) ? 0 : Math.round(originY); }
+            else { sx = drafts[0].baseX; sy = drafts[0].baseY; }
+        } else {
+            sx = drafts[0].baseX;
+            sy = drafts[0].baseY;
+            for (i = 1; i < drafts.length; i++) {
+                if (drafts[i].baseX < sx) sx = drafts[i].baseX;
+                if (drafts[i].baseY < sy) sy = drafts[i].baseY;
+            }
+        }
+        if (useLayout === 'row') {
+            var maxH = 0;
+            for (i = 0; i < drafts.length; i++) if (drafts[i].height > maxH) maxH = drafts[i].height;
+            var cx = sx;
+            for (i = 0; i < drafts.length; i++) {
+                drafts[i].targetX = cx;
+                drafts[i].targetY = align === 'center' ? Math.round(sy + (maxH - drafts[i].height) / 2) : (align === 'bottom' ? sy + (maxH - drafts[i].height) : sy);
+                cx += drafts[i].width + gapX;
+            }
+        } else if (useLayout === 'col') {
+            var maxW = 0;
+            for (i = 0; i < drafts.length; i++) if (drafts[i].width > maxW) maxW = drafts[i].width;
+            var cy = sy;
+            for (i = 0; i < drafts.length; i++) {
+                drafts[i].targetX = align === 'center' ? Math.round(sx + (maxW - drafts[i].width) / 2) : (align === 'bottom' ? sx + (maxW - drafts[i].width) : sx);
+                drafts[i].targetY = cy;
+                cy += drafts[i].height + gapY;
+            }
+        } else {
+            var rowY = sy;
+            for (var start = 0; start < drafts.length; start += cols) {
+                var end = Math.min(drafts.length, start + cols);
+                var rMaxH = 0;
+                var k;
+                for (k = start; k < end; k++) if (drafts[k].height > rMaxH) rMaxH = drafts[k].height;
+                var rx = sx;
+                for (k = start; k < end; k++) {
+                    drafts[k].targetX = rx;
+                    drafts[k].targetY = align === 'center' ? Math.round(rowY + (rMaxH - drafts[k].height) / 2) : (align === 'bottom' ? rowY + (rMaxH - drafts[k].height) : rowY);
+                    rx += drafts[k].width + gapX;
+                }
+                rowY += rMaxH + gapY;
+            }
+        }
+    }
+
+    var finalItems = [];
+    var applied = 0;
+    for (i = 0; i < drafts.length; i++) {
+        var d = drafts[i];
+        var tRect = { left: d.targetX, top: d.targetY, right: d.targetX + d.width, bottom: d.targetY + d.height };
+        var dx = 0, dy = 0;
+        if (d.op === 'convert' || d.op === 'fit' || d.op === 'inherit') {
+            if (d.contentAlign === 'center') {
+                dx = Math.round((d.targetX + d.width / 2) - (d.anchorRect.left + d.anchorRect.right) / 2);
+                dy = Math.round((d.targetY + d.height / 2) - (d.anchorRect.top + d.anchorRect.bottom) / 2);
+            } else {
+                dx = Math.round(d.targetX - d.anchorRect.left);
+                dy = Math.round(d.targetY - d.anchorRect.top);
+            }
+        } else if (d.op === 'arrange') {
+            dx = Math.round(d.targetX - d.srcRect.left);
+            dy = Math.round(d.targetY - d.srcRect.top);
+        }
+        var changed = d.op === 'convert' || d.op === 'ungroup' || !d.srcRect || d.srcRect.left !== tRect.left || d.srcRect.top !== tRect.top || d.srcRect.right !== tRect.right || d.srcRect.bottom !== tRect.bottom || dx !== 0 || dy !== 0 || d.scale < 0.9999;
+        if (changed) applied++;
+        finalItems.push({
+            id: d.id,
+            ref: d.ref,
+            oldName: d.oldName,
+            newName: d.newName,
+            changed: changed,
+            skipped: false,
+            reason: '',
+            srcRect: d.srcRect,
+            baseRect: d.baseRect,
+            targetRect: tRect,
+            width: d.width,
+            height: d.height,
+            scale: d.scale,
+            contentOffset: { dx: dx, dy: dy },
+            bg: d.bg,
+            op: d.op
+        });
+    }
+    for (i = 0; i < skippedItems.length; i++) finalItems.push(skippedItems[i]);
+    return { items: finalItems, total: finalItems.length, applied: applied, skippedLocked: skippedLocked, skippedEmpty: skippedEmpty };
+};
+
+Studio._isLayerSectionExpanded = function (layerId) {
+    if (typeof executeActionGet !== 'function' || typeof ActionReference !== 'function' || typeof stringIDToTypeID !== 'function' || typeof charIDToTypeID !== 'function') return null;
+    try {
+        var ref = new ActionReference();
+        ref.putProperty(stringIDToTypeID('property'), stringIDToTypeID('layerSectionExpanded'));
+        ref.putIdentifier(charIDToTypeID('Lyr '), Number(layerId));
+        var desc = executeActionGet(ref);
+        var key = stringIDToTypeID('layerSectionExpanded');
+        if (desc && typeof desc.hasKey === 'function' && desc.hasKey(key)) return !!desc.getBoolean(key);
+    } catch (_) {}
+    return null;
+};
+
+Studio._selectContainerIds = function (doc, ids) {
+    if (!ids || !ids.length) return;
+    if (typeof executeAction !== 'function' || typeof ActionDescriptor !== 'function' || typeof ActionReference !== 'function' || typeof stringIDToTypeID !== 'function' || typeof charIDToTypeID !== 'function') {
+        var fallbackLayer = Studio.findLayerById(doc, ids[0]);
+        if (fallbackLayer) {
+            try { doc.activeLayer = fallbackLayer; } catch (_) {}
+        }
+        return;
+    }
+    // 禁止在此调用 DOM `doc.activeLayer = artboard`：PS 2020 DOM 赋值画板/组会误选子图层并把刚折叠的首个画板重新弹开
+    var idSelect = charIDToTypeID('slct');
+    var idNull = charIDToTypeID('null');
+    var idLayer = charIDToTypeID('Lyr ');
+    var idMkVs = charIDToTypeID('MkVs');
+    var idSelectionModifier = stringIDToTypeID('selectionModifier');
+    var idSelectionModifierType = stringIDToTypeID('selectionModifierType');
+    var idAddToSelection = stringIDToTypeID('addToSelection');
+    var dFirst = new ActionDescriptor();
+    var rFirst = new ActionReference();
+    rFirst.putIdentifier(idLayer, Number(ids[0]));
+    dFirst.putReference(idNull, rFirst);
+    dFirst.putBoolean(idMkVs, false);
+    try { executeAction(idSelect, dFirst, DialogModes.NO); } catch (_) {}
+    for (var i = 1; i < ids.length; i++) {
+        var dAdd = new ActionDescriptor();
+        var rAdd = new ActionReference();
+        rAdd.putIdentifier(idLayer, Number(ids[i]));
+        dAdd.putReference(idNull, rAdd);
+        dAdd.putEnumerated(idSelectionModifier, idSelectionModifierType, idAddToSelection);
+        dAdd.putBoolean(idMkVs, false);
+        try { executeAction(idSelect, dAdd, DialogModes.NO); } catch (_) {}
+    }
+};
+
+Studio._deselectAllLayers = function (doc) {
+    if (typeof executeAction === 'function' && typeof ActionDescriptor === 'function' && typeof ActionReference === 'function' && typeof stringIDToTypeID === 'function' && typeof charIDToTypeID === 'function') {
+        try {
+            var desc = new ActionDescriptor();
+            var ref = new ActionReference();
+            ref.putEnumerated(charIDToTypeID('Lyr '), charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
+            desc.putReference(charIDToTypeID('null'), ref);
+            executeAction(stringIDToTypeID('selectNoLayers'), desc, DialogModes.NO);
+            return true;
+        } catch (_) {}
+    }
+    return false;
+};
+
+Studio._collectLayerSetIdsPostOrder = function (container, outArr, seenMap, onlyCollapsed, depth) {
+    if (!container || !container.layers || (depth || 0) > 8) return;
+    var d = depth || 0;
+    for (var i = 0; i < container.layers.length; i++) {
+        var ch = container.layers[i];
+        if (!ch || ch.typename !== 'LayerSet') continue;
+        Studio._collectLayerSetIdsPostOrder(ch, outArr, seenMap, onlyCollapsed, d + 1);
+        if (ch.id !== undefined && ch.id !== null) {
+            var key = String(ch.id);
+            if (!seenMap[key]) {
+                if (!onlyCollapsed || Studio._isLayerSectionExpanded(ch.id) === false) {
+                    seenMap[key] = true;
+                    outArr.push(ch.id);
+                }
+            }
+        }
+    }
+};
+
+Studio._collapseLayerContainers = function (doc, ids, keepSelected, skipDeselect) {
+    if (!ids || !ids.length) return;
+    var retainSelection = keepSelected !== false;
+    if (typeof executeAction !== 'function' || typeof ActionDescriptor !== 'function' || typeof ActionReference !== 'function' || typeof stringIDToTypeID !== 'function' || typeof charIDToTypeID !== 'function') {
+        if (retainSelection) Studio._selectContainerIds(doc, ids);
+        return;
+    }
+    var idProp = stringIDToTypeID('property');
+    var idExpanded = stringIDToTypeID('layerSectionExpanded');
+    var idLayer = charIDToTypeID('Lyr ');
+    var idNull = charIDToTypeID('null');
+    var idTo = charIDToTypeID('T   ');
+    var idSet = charIDToTypeID('setd');
+    var needGlobalCollapse = false;
+
+    for (var i = 0; i < ids.length; i++) {
+        var lid = Number(ids[i]);
+        // 先激活目标容器本身，避免内部子图层仍处于选中态导致分组/画板拒绝折叠
+        Studio._selectLayerById(doc, lid);
+        var setOk = false;
+        try {
+            var desc = new ActionDescriptor();
+            var ref = new ActionReference();
+            ref.putProperty(idProp, idExpanded);
+            ref.putEnumerated(idLayer, charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
+            desc.putReference(idNull, ref);
+            desc.putBoolean(idTo, false);
+            executeAction(idSet, desc, DialogModes.NO);
+            setOk = true;
+        } catch (_) {}
+        if (!setOk || Studio._isLayerSectionExpanded(lid) === true) {
+            needGlobalCollapse = true;
+        }
+    }
+
+    if (retainSelection) {
+        Studio._selectContainerIds(doc, ids);
+    }
+    if (needGlobalCollapse) {
+        try {
+            executeAction(stringIDToTypeID('collapseAllGroupsEvent'), new ActionDescriptor(), DialogModes.NO);
+        } catch (_) {
+            try {
+                if (typeof app.runMenuItem === 'function') app.runMenuItem(stringIDToTypeID('collapseAllGroupsEvent'));
+            } catch (_) {}
+        }
+        if (retainSelection) {
+            Studio._selectContainerIds(doc, ids);
+        }
+    }
+    if (!retainSelection && !skipDeselect) {
+        Studio._deselectAllLayers(doc);
+    }
+};
+
+Studio._applyPendingArtboards = function () {
+    var ctx = Studio._pendingArtboards;
+    if (!ctx || !ctx.items || !ctx.items.length) return;
+    var doc = ctx.doc;
+    var items = ctx.items;
+    var resultContainerIds = [];
+    var prevAb = null;
+    var placeBefore = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEBEFORE) ? ElementPlacement.PLACEBEFORE : 'before';
+    var placeAfter = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEAFTER) ? ElementPlacement.PLACEAFTER : 'after';
+    var i;
+    for (i = 0; i < items.length; i++) {
+        var it = items[i];
+        if (!it.changed || it.skipped) continue;
+        var layer = Studio._selectLayerById(doc, it.id) || it.ref;
+        if (!layer) continue;
+
+        if (it.op === 'convert') {
+            if (itemScaleNeeded(it.scale) && typeof layer.resize === 'function') {
+                var pct = it.scale * 100;
+                layer.resize(pct, pct, typeof AnchorPosition !== 'undefined' ? AnchorPosition.MIDDLECENTER : undefined);
+            }
+            Studio._translateLayerPx(layer, it.contentOffset.dx, it.contentOffset.dy);
+            if (typeof executeAction === 'function' && typeof ActionDescriptor === 'function' && typeof stringIDToTypeID === 'function') {
+                Studio._createArtboardDesc(it.targetRect, it.newName, it.bg);
+                var newAb = doc.activeLayer;
+                if (newAb && newAb !== layer) {
+                    // 将新建画板排回原组相邻位置并按批处理顺序串联，避免 PS 散落到顶层与原位倒序拆分
+                    if (typeof newAb.move === 'function') {
+                        try {
+                            if (prevAb) newAb.move(prevAb, placeAfter);
+                            else newAb.move(layer, placeBefore);
+                        } catch (_) {}
+                    }
+                    Studio._moveChildrenIntoContainer(layer, newAb);
+                    try { layer.remove(); } catch (_) {}
+                    prevAb = newAb;
+                    if (newAb.id !== undefined) resultContainerIds.push(newAb.id);
+                } else {
+                    prevAb = layer;
+                    if (layer.id !== undefined) resultContainerIds.push(layer.id);
+                }
+            } else {
+                layer.name = it.newName;
+                layer.artboardEnabled = true;
+                layer.artboardRect = it.targetRect;
+                prevAb = layer;
+                if (layer.id !== undefined) resultContainerIds.push(layer.id);
+            }
+        } else if (it.op === 'arrange') {
+            Studio._translateLayerPx(layer, it.contentOffset.dx, it.contentOffset.dy);
+            if (typeof executeAction !== 'function') {
+                layer.artboardRect = it.targetRect;
+            }
+        } else if (it.op === 'fit' || it.op === 'inherit') {
+            if ((it.scale < 0.9999 || it.contentOffset.dx !== 0 || it.contentOffset.dy !== 0) && layer.layers && layer.layers.length) {
+                var ax = it.srcRect ? (it.srcRect.left + it.srcRect.right) / 2 : 0;
+                var ay = it.srcRect ? (it.srcRect.top + it.srcRect.bottom) / 2 : 0;
+                var k;
+                for (k = 0; k < layer.layers.length; k++) {
+                    var child = layer.layers[k];
+                    var extraDx = 0;
+                    var extraDy = 0;
+                    if (it.scale < 0.9999) {
+                        var cb = Studio._boundsRectOf(child);
+                        if (cb) {
+                            var ccx = (cb.left + cb.right) / 2;
+                            var ccy = (cb.top + cb.bottom) / 2;
+                            extraDx = Math.round((ccx - ax) * (it.scale - 1));
+                            extraDy = Math.round((ccy - ay) * (it.scale - 1));
+                        }
+                        if (typeof child.resize === 'function') {
+                            var cPct = it.scale * 100;
+                            child.resize(cPct, cPct, typeof AnchorPosition !== 'undefined' ? AnchorPosition.MIDDLECENTER : undefined);
+                        }
+                    }
+                    Studio._translateLayerPx(child, it.contentOffset.dx + extraDx, it.contentOffset.dy + extraDy);
+                }
+            }
+            if (typeof executeAction === 'function' && typeof stringIDToTypeID === 'function') {
+                Studio._selectLayerById(doc, it.id);
+                Studio._editArtboardProps(it.targetRect, it.bg, false);
+            } else {
+                layer.artboardRect = it.targetRect;
+            }
+            if (layer.id !== undefined) resultContainerIds.push(layer.id);
+        } else if (it.op === 'ungroup') {
+            if (doc.layerSets && typeof doc.layerSets.add === 'function') {
+                var grp = doc.layerSets.add();
+                grp.name = it.oldName;
+                if (typeof grp.move === 'function') grp.move(layer, placeBefore);
+                Studio._moveChildrenIntoContainer(layer, grp);
+                try { layer.remove(); } catch (_) {}
+                if (grp && grp.id !== undefined) resultContainerIds.push(grp.id);
+            } else {
+                layer.artboardEnabled = false;
+                if (layer.id !== undefined) resultContainerIds.push(layer.id);
+            }
+        }
+    }
+    if (resultContainerIds.length > 0) {
+        Studio._collapseLayerContainers(doc, resultContainerIds);
+    }
+    function itemScaleNeeded(s) { return typeof s === 'number' && s < 0.9999; }
+};
+
+Studio.batchArtboards = function (options) {
+    return Studio.safe(function () {
+        if (!app.documents.length) Studio.fail('NO_DOCUMENT', '请先打开 Photoshop 文档。');
+        var doc = app.activeDocument;
+        var opts = options || {};
+        var prevRuler = null;
+        var hasRuler = typeof Units !== 'undefined' && app.preferences && app.preferences.rulerUnits !== undefined;
+        if (hasRuler) {
+            try { prevRuler = app.preferences.rulerUnits; app.preferences.rulerUnits = Units.PIXELS; } catch (_) { hasRuler = false; }
+        }
+        try {
+            var topSets = doc.layerSets || [];
+            var topSetById = {};
+            for (var ti = 0; ti < topSets.length; ti++) {
+                if (topSets[ti] && topSets[ti].id !== undefined) topSetById[topSets[ti].id] = topSets[ti];
+            }
+            var selectedIds = Studio._selectedLayerIds(doc);
+            var selectedGroupIds = {};
+            for (var sid in selectedIds) {
+                if (!Object.prototype.hasOwnProperty.call(selectedIds, sid)) continue;
+                if (topSetById[sid]) {
+                    selectedGroupIds[topSetById[sid].id] = true;
+                    continue;
+                }
+                var hit = Studio.findLayerById(doc, Number(sid)) || Studio.findLayerById(doc, sid);
+                if (hit) {
+                    if (hit.typename === 'LayerSet') selectedGroupIds[hit.id] = true;
+                    else {
+                        var topSet = Studio._resolveTopSetOfLayer(doc, hit);
+                        if (topSet) selectedGroupIds[topSet.id] = true;
+                    }
+                }
+            }
+
+            var action = opts.action === 'arrange' || opts.action === 'cleanup' ? opts.action : 'convert';
+            var scope = opts.scope || 'selected';
+            var cleanOp = opts.cleanOp === 'inherit' || opts.cleanOp === 'ungroup' ? opts.cleanOp : 'fit';
+            var sizeMode = opts.sizeMode === 'inherit' ? 'inherit' : 'base_layer';
+            var wantedKind = action === 'convert' ? 'group' : 'artboard';
+            var selectAll = action === 'cleanup' ? (scope === 'all') : (scope === 'all_top' || scope === 'all');
+            var needFirstAb = (action === 'convert' && sizeMode === 'inherit') || (action === 'cleanup' && cleanOp === 'inherit');
+
+            var items = [];
+            var firstArtboard = null;
+            for (var i = 0; i < topSets.length; i++) {
+                var set = topSets[i];
+                if (!set) continue;
+                var isAb = Studio._isArtboardLayer(set);
+                var kind = isAb ? 'artboard' : 'group';
+                var isSelected = !!selectedGroupIds[set.id];
+                var inTarget = (kind === wantedKind) && (selectAll || isSelected);
+                var isFirstAbCandidate = isAb && !firstArtboard && needFirstAb;
+
+                if (!inTarget && !isFirstAbCandidate) {
+                    items.push({
+                        id: set.id,
+                        ref: set,
+                        name: String(set.name || ''),
+                        kind: kind,
+                        selected: isSelected,
+                        locked: false,
+                        bounds: null,
+                        baseBounds: null
+                    });
+                    continue;
+                }
+
+                var locked = false;
+                try { locked = !!set.allLocked; } catch (_) { locked = false; }
+                var rect = isAb ? Studio._artboardRectOf(set) : Studio._boundsRectOf(set);
+                var baseRect = null;
+                if (inTarget && !locked) {
+                    baseRect = Studio._findBaseLayerBounds(set) || rect;
+                    if (!rect && baseRect) rect = baseRect;
+                }
+                if (isFirstAbCandidate && rect) {
+                    firstArtboard = { id: set.id, name: String(set.name || ''), bounds: rect };
+                }
+                items.push({
+                    id: set.id,
+                    ref: set,
+                    name: String(set.name || ''),
+                    kind: kind,
+                    selected: isSelected,
+                    locked: locked,
+                    bounds: rect,
+                    baseBounds: baseRect
+                });
+            }
+
+            var docInfo = {
+                width: Math.round(Studio._pxNumber(doc.width)),
+                height: Math.round(Studio._pxNumber(doc.height)),
+                firstArtboard: firstArtboard,
+                items: items
+            };
+            var plan = Studio._planArtboardsInJsx(docInfo, opts);
+
+            if (!opts.dryRun && plan.applied > 0) {
+                Studio._pendingArtboards = { doc: doc, items: plan.items };
+                var prevDialogs = null;
+                var hasDialogs = typeof DialogModes !== 'undefined' && typeof app.displayDialogs !== 'undefined';
+                if (hasDialogs) {
+                    try { prevDialogs = app.displayDialogs; app.displayDialogs = DialogModes.NO; } catch (_) { hasDialogs = false; }
+                }
+                try {
+                    var histTitle = opts.action === 'arrange' ? '批量排列画板' : (opts.action === 'cleanup' ? '批量整理画板' : '批量分组转画板');
+                    if (typeof doc.suspendHistory === 'function') {
+                        doc.suspendHistory(histTitle, 'Studio._applyPendingArtboards()');
+                    } else {
+                        Studio._applyPendingArtboards();
+                    }
+                } finally {
+                    Studio._pendingArtboards = null;
+                    if (hasDialogs) {
+                        try { app.displayDialogs = prevDialogs; } catch (_) {}
+                    }
+                }
+            }
+
+            var cleanItems = [];
+            for (var j = 0; j < plan.items.length; j++) {
+                var p = plan.items[j];
+                cleanItems.push({
+                    id: p.id,
+                    oldName: p.oldName,
+                    newName: p.newName,
+                    changed: p.changed,
+                    skipped: p.skipped,
+                    reason: p.reason,
+                    width: p.width,
+                    height: p.height,
+                    scale: p.scale,
+                    targetRect: p.targetRect,
+                    op: p.op
+                });
+            }
+
+            return {
+                documentId: doc.id,
+                items: cleanItems,
+                total: plan.total,
+                applied: plan.applied,
+                skippedLocked: plan.skippedLocked,
+                skippedEmpty: plan.skippedEmpty,
+                dryRun: !!opts.dryRun
+            };
+        } finally {
+            if (hasRuler) {
+                try { app.preferences.rulerUnits = prevRuler; } catch (_) {}
+            }
+        }
+    });
+};
+
+// ── 定点复制（选中的图层组 / 智能对象 → 指定分组或画板某一层） ──
+Studio._isSmartObjectLayer = function (layer) {
+    if (!layer || layer.typename === 'LayerSet') return false;
+    if (typeof LayerKind !== 'undefined' && LayerKind.SMARTOBJECT !== undefined && layer.kind === LayerKind.SMARTOBJECT) return true;
+    if (layer.kind === 'SMARTOBJECT' || layer.kind === 'smartObject') return true;
+    if (typeof executeActionGet === 'function' && typeof ActionReference === 'function' && typeof stringIDToTypeID === 'function' && layer.id !== undefined && layer.id !== null) {
+        try {
+            var ref = new ActionReference();
+            ref.putProperty(charIDToTypeID('Prpr'), stringIDToTypeID('layerKind'));
+            ref.putIdentifier(charIDToTypeID('Lyr '), Number(layer.id));
+            var desc = executeActionGet(ref);
+            var key = stringIDToTypeID('layerKind');
+            if (desc && desc.hasKey(key)) return desc.getInteger(key) === 5;
+        } catch (_) {}
+    }
+    return false;
+};
+
+Studio._layerKindLabel = function (layer) {
+    if (!layer) return 'layer';
+    if (layer.typename === 'LayerSet') return Studio._isArtboardLayer(layer) ? 'artboard' : 'group';
+    if (Studio._isSmartObjectLayer(layer)) return 'smartObject';
+    if (typeof LayerKind !== 'undefined' && LayerKind.TEXT !== undefined && layer.kind === LayerKind.TEXT) return 'text';
+    return 'layer';
+};
+
+Studio._collectDescendantIds = function (container, outArr, depth) {
+    if (!container || !container.layers || (depth || 0) > 10) return;
+    for (var i = 0; i < container.layers.length; i++) {
+        var ch = container.layers[i];
+        if (!ch) continue;
+        if (ch.id !== undefined && ch.id !== null) outArr.push(ch.id);
+        if (ch.typename === 'LayerSet' && ch.layers && ch.layers.length) {
+            Studio._collectDescendantIds(ch, outArr, (depth || 0) + 1);
+        }
+    }
+};
+
+Studio._enclosingInfoOf = function (doc, layer) {
+    var cur = layer ? layer.parent : null;
+    var parentArtboard = null;
+    var topContainer = null;
+    var immediateGroup = null;
+    var ancestorIds = [];
+    while (cur && cur !== doc) {
+        if (cur.typename === 'LayerSet') {
+            if (!immediateGroup) immediateGroup = cur;
+            topContainer = cur;
+            if (!parentArtboard && Studio._isArtboardLayer(cur)) parentArtboard = cur;
+            if (cur.id !== undefined && cur.id !== null) ancestorIds.push(cur.id);
+        }
+        cur = cur.parent;
+    }
+    return {
+        parentArtboard: parentArtboard,
+        topContainer: topContainer,
+        immediateGroup: immediateGroup,
+        ancestorIds: ancestorIds
+    };
+};
+
+Studio._buildSourceRecord = function (doc, layer) {
+    var enc = Studio._enclosingInfoOf(doc, layer);
+    var descIds = [];
+    if (layer.typename === 'LayerSet') Studio._collectDescendantIds(layer, descIds, 0);
+    var pContainer = enc.topContainer || enc.immediateGroup;
+    return {
+        id: layer.id,
+        name: String(layer.name || ''),
+        kind: layer.typename === 'LayerSet' ? 'group' : 'smartObject',
+        parentContainerId: pContainer ? pContainer.id : null,
+        parentArtboardId: enc.parentArtboard ? enc.parentArtboard.id : null,
+        parentArtboardBounds: enc.parentArtboard ? Studio._artboardRectOf(enc.parentArtboard) : null,
+        parentContainerBounds: pContainer ? (Studio._isArtboardLayer(pContainer) ? Studio._artboardRectOf(pContainer) : Studio._boundsRectOf(pContainer)) : null,
+        bounds: Studio._boundsRectOf(layer),
+        ancestorIds: enc.ancestorIds,
+        descendantIds: descIds
+    };
+};
+
+Studio._amGetLayerQuickInfo = function (layerId) {
+    if (layerId === undefined || layerId === null) return null;
+    if (typeof executeActionGet !== 'function' || typeof ActionReference !== 'function' || typeof stringIDToTypeID !== 'function' || typeof charIDToTypeID !== 'function') return null;
+    try {
+        var ref = new ActionReference();
+        ref.putIdentifier(charIDToTypeID('Lyr '), Number(layerId));
+        var desc = executeActionGet(ref);
+        if (!desc || typeof desc.hasKey !== 'function') return null;
+        var kKind = stringIDToTypeID('layerKind');
+        if (!desc.hasKey(kKind)) return null;
+        var kName = charIDToTypeID('Nm  ');
+        var kAb = stringIDToTypeID('artboardEnabled');
+        var kParent = stringIDToTypeID('parentLayerID');
+        return {
+            id: Number(layerId),
+            name: desc.hasKey(kName) ? String(desc.getString(kName) || '') : '',
+            kindCode: Number(desc.getInteger(kKind)),
+            isArtboard: desc.hasKey(kAb) ? !!desc.getBoolean(kAb) : false,
+            parentId: desc.hasKey(kParent) ? Number(desc.getInteger(kParent)) : null
+        };
+    } catch (_) {}
+    return null;
+};
+
+Studio._collectTargetChildren = function (container, depth, prefixPath, outList, includeLocks, maxDepth, refById) {
+    var d = depth || 0;
+    var limit = maxDepth !== undefined ? maxDepth : 5;
+    if (!container || !container.layers || d > limit) return;
+    var ls = container.layers;
+    var len = ls.length;
+    if (!len) return;
+    var wantLock = includeLocks !== false;
+    var hasSmartEnum = typeof LayerKind !== 'undefined' && LayerKind.SMARTOBJECT !== undefined;
+    var hasTextEnum = typeof LayerKind !== 'undefined' && LayerKind.TEXT !== undefined;
+    for (var i = 0; i < len; i++) {
+        var ch = ls[i];
+        if (!ch) continue;
+        if (refById && ch.id !== undefined && ch.id !== null) refById[String(ch.id)] = ch;
+        var isSet = ch.typename === 'LayerSet';
+        var isBg = false;
+        if (!isSet && d === 0 && i === len - 1) {
+            try { isBg = !!ch.isBackgroundLayer; } catch (_) { isBg = false; }
+        }
+        var locked = false;
+        if (wantLock) {
+            try { locked = !!ch.allLocked; } catch (_) { locked = false; }
+        }
+        var kindStr = 'layer';
+        if (isSet) {
+            kindStr = 'group';
+        } else if ((hasSmartEnum && ch.kind === LayerKind.SMARTOBJECT) || ch.kind === 'SMARTOBJECT' || ch.kind === 'smartObject') {
+            kindStr = 'smartObject';
+        } else if (hasTextEnum && ch.kind === LayerKind.TEXT) {
+            kindStr = 'text';
+        } else if (Studio._isSmartObjectLayer(ch)) {
+            kindStr = 'smartObject';
+        }
+        var path = prefixPath.concat([i]);
+        outList.push({
+            id: ch.id,
+            name: String(ch.name || ''),
+            kind: kindStr,
+            depth: d,
+            indexPath: path,
+            flatIndex: outList.length,
+            reverseIndex: d === 0 ? (len - 1 - i) : -1,
+            isBackground: isBg,
+            locked: locked
+        });
+        if (isSet && d < limit && ch.layers && ch.layers.length) {
+            Studio._collectTargetChildren(ch, d + 1, path, outList, wantLock, limit, refById);
+        }
+    }
+};
+
+Studio._gatherLayerCopyDocInfo = function (doc, sourceIds, includeChildren, gatherOpts) {
+    var opts = gatherOpts || {};
+    var includeSources = opts.includeSources !== false;
+    var includeBounds = opts.includeBounds !== false;
+    var includeLocks = opts.includeLocks !== false;
+    var lazyChildren = !!opts.lazyChildren;
+    var selectedIds = Studio._selectedLayerIds(doc);
+    var sourceIdSet = {};
+    var refById = {};
+    var i;
+    var expectedSourceCount = 0;
+    for (i = 0; i < sourceIds.length; i++) {
+        if (sourceIds[i] !== undefined && sourceIds[i] !== null) {
+            var sidKey = String(sourceIds[i]);
+            if (!sourceIdSet[sidKey]) { sourceIdSet[sidKey] = true; expectedSourceCount++; }
+        }
+    }
+
+    var sources = [];
+    var sourceDescSet = {};
+    function walkSources(container) {
+        if (!container || !container.layers || sources.length >= expectedSourceCount) return;
+        var ls = container.layers;
+        var len = ls.length;
+        for (var k = 0; k < len; k++) {
+            if (sources.length >= expectedSourceCount) break;
+            var lyr = ls[k];
+            if (!lyr) continue;
+            var lidStr = String(lyr.id);
+            if (sourceIdSet[lidStr]) {
+                var isAb = lyr.typename === 'LayerSet' && Studio._isArtboardLayer(lyr);
+                if (!isAb && (lyr.typename === 'LayerSet' || Studio._isSmartObjectLayer(lyr))) {
+                    refById[lidStr] = lyr;
+                    var rec = Studio._buildSourceRecord(doc, lyr);
+                    sources.push(rec);
+                    for (var m = 0; m < rec.descendantIds.length; m++) {
+                        sourceDescSet[String(rec.descendantIds[m])] = true;
+                    }
+                    continue;
+                }
+            }
+            if (lyr.typename === 'LayerSet' && lyr.layers && lyr.layers.length) {
+                walkSources(lyr);
+            }
+        }
+    }
+    if (includeSources && expectedSourceCount > 0) walkSources(doc);
+
+    // 优先通过 AM putIdentifier O(1) 读取已选图层的 kind 与 parentLayerID，避免对选中列表逐个全树 findLayerById
+    var childSelectedContainerIds = {};
+    var selectedRefId = null;
+    var unresolvedChildIds = {};
+    var hasUnresolved = false;
+    var needDeepWalk = false;
+    for (var sid in selectedIds) {
+        if (!Object.prototype.hasOwnProperty.call(selectedIds, sid)) continue;
+        if (sourceIdSet[sid] || sourceDescSet[sid]) continue;
+        var qInfo = Studio._amGetLayerQuickInfo(Number(sid));
+        if (qInfo) {
+            if (qInfo.kindCode !== 7 && qInfo.parentId !== null && qInfo.parentId > 0) {
+                var pStr = String(qInfo.parentId);
+                if (!sourceIdSet[pStr] && !sourceDescSet[pStr]) {
+                    childSelectedContainerIds[pStr] = true;
+                    if (selectedRefId === null) selectedRefId = qInfo.id;
+                    needDeepWalk = true;
+                }
+            } else if (qInfo.kindCode === 7 && qInfo.parentId !== null && qInfo.parentId > 0) {
+                needDeepWalk = true;
+            }
+        } else {
+            unresolvedChildIds[sid] = true;
+            hasUnresolved = true;
+            needDeepWalk = true;
+        }
+    }
+
+    var targets = [];
+    function walkTargets(container, depth, parentAbRect) {
+        if (!container || !container.layers || depth > 5) return;
+        var ls = container.layers;
+        var len = ls.length;
+        for (var j = 0; j < len; j++) {
+            var item = ls[j];
+            if (!item) continue;
+            var idStr = String(item.id);
+            if (item.typename !== 'LayerSet') {
+                if (hasUnresolved && unresolvedChildIds[idStr] && container !== doc && container.typename === 'LayerSet') {
+                    var cpStr = String(container.id);
+                    if (!sourceIdSet[cpStr] && !sourceDescSet[cpStr]) {
+                        childSelectedContainerIds[cpStr] = true;
+                        if (selectedRefId === null) selectedRefId = item.id;
+                        for (var ti = targets.length - 1; ti >= 0; ti--) {
+                            if (String(targets[ti].id) === cpStr) { targets[ti].selected = true; break; }
+                        }
+                    }
+                }
+                continue;
+            }
+            var isAb = depth === 0 ? Studio._isArtboardLayer(item) : false;
+            var kind = isAb ? 'artboard' : 'group';
+            var isDirectSel = !!selectedIds[idStr] && !sourceIdSet[idStr] && !sourceDescSet[idStr];
+            var isChildSel = !!childSelectedContainerIds[idStr];
+            var isSel = isDirectSel || isChildSel;
+            var abRect = (includeBounds && isAb) ? Studio._artboardRectOf(item) : parentAbRect;
+            if (depth === 0 || isSel) {
+                refById[idStr] = item;
+                var locked = false;
+                if (includeLocks) {
+                    try { locked = !!item.allLocked; } catch (_) { locked = false; }
+                }
+                var children = [];
+                if (includeChildren && !lazyChildren) Studio._collectTargetChildren(item, 0, [], children, includeLocks, 5, refById);
+                targets.push({
+                    id: item.id,
+                    name: String(item.name || ''),
+                    kind: kind,
+                    topLevel: depth === 0,
+                    selected: isSel,
+                    locked: locked,
+                    bounds: includeBounds ? (isAb ? abRect : Studio._boundsRectOf(item)) : null,
+                    artboardRect: (includeBounds && isAb) ? abRect : null,
+                    parentArtboardRect: (includeBounds && !isAb) ? parentAbRect : null,
+                    children: children,
+                    _ref: lazyChildren ? item : null
+                });
+            }
+            if (needDeepWalk && item.layers && item.layers.length) {
+                walkTargets(item, depth + 1, abRect);
+            }
+        }
+    }
+    walkTargets(doc, 0, null);
+
+    return {
+        sources: sources,
+        targets: targets,
+        selectedRefId: selectedRefId,
+        refById: refById
+    };
+};
+
+Studio._planLayerCopiesInJsx = function (docInfo, opts) {
+    var sources = docInfo && docInfo.sources ? docInfo.sources : [];
+    var targets = docInfo && docInfo.targets ? docInfo.targets : [];
+    if (!sources.length) {
+        Studio.fail('NO_SOURCE', '已拾取的源图层不存在，请重新拾取。');
+    }
+    var scope = opts.scope === 'artboards' || opts.scope === 'groups' ? opts.scope : 'auto';
+    var place = opts.place === 'below' || opts.place === 'top' || opts.place === 'bottom' ? opts.place : 'above';
+    var refLayer = opts.refLayer || null;
+    var matchMode = opts.matchMode === 'name' || opts.matchMode === 'contains' || opts.matchMode === 'index' || opts.matchMode === 'reverse_index' || opts.matchMode === 'name_then_index' ? opts.matchMode : 'name_then_index';
+    var nameRule = opts.nameRule === 'exact' ? 'exact' : 'base';
+    var missingPolicy = opts.missingPolicy === 'skip' || opts.missingPolicy === 'top' || opts.missingPolicy === 'bottom' || opts.missingPolicy === 'index_fallback'
+        ? opts.missingPolicy
+        : (matchMode === 'name_then_index' ? 'index_fallback' : 'skip');
+    var refKeyword = String(opts.refKeyword === undefined ? '' : opts.refKeyword).replace(/^\s+|\s+$/g, '');
+    var refKind = opts.refKind === 'group' || opts.refKind === 'smartObject' || opts.refKind === 'normal' ? opts.refKind : 'any';
+    var refIndex = opts.refIndex !== undefined ? Math.max(1, Math.floor(Number(opts.refIndex) || 1)) : null;
+    var refDepth = opts.refDepth === 'any' ? 'any' : 'direct';
+    var coordMode = opts.coordMode === 'container_rel' || opts.coordMode === 'keep' ? opts.coordMode : 'artboard_rel';
+    var independentSO = !!opts.independentSO;
+    var stripCopy = opts.stripCopy !== false;
+    var skipSourceHome = opts.skipSourceHome !== false;
+
+    var sourceIdSet = {};
+    var sourceDescSet = {};
+    var sourceHomeSet = {};
+    var i, j, k;
+    for (i = 0; i < sources.length; i++) {
+        var s = sources[i];
+        if (!s) continue;
+        sourceIdSet[String(s.id)] = true;
+        if (s.parentContainerId !== undefined && s.parentContainerId !== null) sourceHomeSet[String(s.parentContainerId)] = true;
+        if (s.parentArtboardId !== undefined && s.parentArtboardId !== null) sourceHomeSet[String(s.parentArtboardId)] = true;
+        if (s.ancestorIds && s.ancestorIds.length) {
+            for (j = 0; j < s.ancestorIds.length; j++) sourceHomeSet[String(s.ancestorIds[j])] = true;
+        }
+        if (s.descendantIds && s.descendantIds.length) {
+            for (j = 0; j < s.descendantIds.length; j++) sourceDescSet[String(s.descendantIds[j])] = true;
+        }
+    }
+
+    var docArtboards = [];
+    var hasExplicitSelected = false;
+    var hasAnyArtboard = false;
+    for (i = 0; i < targets.length; i++) {
+        var tg = targets[i];
+        if (!tg) continue;
+        if (tg.kind === 'artboard') {
+            hasAnyArtboard = true;
+            if (tg.artboardRect || tg.bounds) docArtboards.push({ id: tg.id, rect: tg.artboardRect || tg.bounds });
+        }
+        if (tg.selected && !sourceIdSet[String(tg.id)] && !sourceDescSet[String(tg.id)]) {
+            hasExplicitSelected = true;
+        }
+    }
+
+    var selectedTargets = [];
+    var usedAutoFallback = false;
+    for (i = 0; i < targets.length; i++) {
+        var t = targets[i];
+        if (!t) continue;
+        if (scope === 'artboards') {
+            if (t.kind === 'artboard') selectedTargets.push(t);
+        } else if (scope === 'groups') {
+            if (t.kind === 'group' && t.topLevel !== false) selectedTargets.push(t);
+        } else if (hasExplicitSelected) {
+            if (t.selected) selectedTargets.push(t);
+        } else {
+            usedAutoFallback = true;
+            if (hasAnyArtboard) {
+                if (t.kind === 'artboard') selectedTargets.push(t);
+            } else if (t.kind === 'group' && t.topLevel !== false) {
+                selectedTargets.push(t);
+            }
+        }
+    }
+
+    function joinPath(arr) {
+        if (!arr || !arr.length) return '';
+        var out = [];
+        for (var x = 0; x < arr.length; x++) out.push(String(arr[x]));
+        return out.join('.');
+    }
+
+    function matchesRefKind(ch) {
+        if (refKind === 'any') return true;
+        if (refKind === 'group') return ch.kind === 'group';
+        if (refKind === 'smartObject') return ch.kind === 'smartObject';
+        return ch.kind !== 'group' && ch.kind !== 'smartObject';
+    }
+
+    function containerEdgeAnchor(target, directChildren, edge) {
+        if (edge === 'top') {
+            if (directChildren.length > 0) return { placement: 'before', anchorId: directChildren[0].id, anchorName: directChildren[0].name };
+            return { placement: 'inside', anchorId: target.id, anchorName: target.name };
+        }
+        if (directChildren.length > 0) {
+            var lastD = directChildren[directChildren.length - 1];
+            if (lastD.isBackground) return { placement: 'before', anchorId: lastD.id, anchorName: lastD.name };
+            return { placement: 'after', anchorId: lastD.id, anchorName: lastD.name };
+        }
+        return { placement: 'inside', anchorId: target.id, anchorName: target.name };
+    }
+
+    function findIndexAnchor(children, directChildren) {
+        if (matchMode === 'reverse_index') {
+            var poolR = refDepth === 'any' ? children : directChildren;
+            if (refIndex !== null) {
+                var posR = poolR.length - refIndex;
+                if (posR >= 0 && posR < poolR.length) return { child: poolR[posR], matchedBy: 'reverse_index' };
+                return { error: 'no_ref', note: '倒数第 ' + refIndex + ' 层超出（仅 ' + poolR.length + ' 层）' };
+            }
+            if (refLayer && (refLayer.depth || 0) === 0 && refLayer.reverseIndex !== undefined && refLayer.reverseIndex >= 0 && directChildren.length) {
+                var rPos = directChildren.length - 1 - Math.floor(Number(refLayer.reverseIndex));
+                if (rPos >= 0 && rPos < directChildren.length) return { child: directChildren[rPos], matchedBy: 'reverse_index' };
+                return { error: 'no_ref', note: '倒数层序超出（仅 ' + directChildren.length + ' 层）' };
+            }
+            var revFlat = refLayer && refLayer.reverseFlatIndex !== undefined ? Math.max(0, Math.floor(Number(refLayer.reverseFlatIndex))) : 0;
+            var fPos = children.length - 1 - revFlat;
+            if (fPos >= 0 && fPos < children.length) return { child: children[fPos], matchedBy: 'reverse_index' };
+            return { error: 'no_ref', note: '倒数层序超出（仅 ' + children.length + ' 层）' };
+        }
+        if (refIndex !== null && matchMode === 'index') {
+            var poolT = refDepth === 'any' ? children : directChildren;
+            var posT = refIndex - 1;
+            if (posT >= 0 && posT < poolT.length) return { child: poolT[posT], matchedBy: 'index' };
+            return { error: 'no_ref', note: '第 ' + refIndex + ' 层超出（仅 ' + poolT.length + ' 层）' };
+        }
+        if (refLayer && (refLayer.depth || 0) === 0 && refLayer.reverseIndex === 0 && matchMode !== 'index') {
+            if (directChildren.length) return { child: directChildren[directChildren.length - 1], matchedBy: 'reverse_index' };
+        }
+        if (refLayer && refLayer.indexPath && refLayer.indexPath.length) {
+            var pKey = joinPath(refLayer.indexPath);
+            for (var c = 0; c < children.length; c++) {
+                if (joinPath(children[c].indexPath) === pKey) return { child: children[c], matchedBy: 'index' };
+            }
+        }
+        var fi = refLayer && refLayer.flatIndex !== undefined ? Math.max(0, Math.floor(Number(refLayer.flatIndex || 0))) : 0;
+        if (fi < children.length) return { child: children[fi], matchedBy: 'index' };
+        if (missingPolicy === 'index_fallback' && children.length) return { child: children[children.length - 1], matchedBy: 'index' };
+        return { error: 'no_ref', note: '层序超出（仅 ' + children.length + ' 层）' };
+    }
+
+    function findRefChild(target) {
+        var children = target.children || [];
+        var directChildren = [];
+        for (var dc = 0; dc < children.length; dc++) {
+            if ((children[dc].depth || 0) === 0) directChildren.push(children[dc]);
+        }
+        if (!children.length) return { error: 'no_ref', note: '目标为空容器', missingTerm: refKeyword || (refLayer && refLayer.name) || '参考层' };
+
+        if (matchMode === 'index' || matchMode === 'reverse_index') {
+            var idxRes = findIndexAnchor(children, directChildren);
+            if (idxRes.child) return idxRes;
+            return { error: idxRes.error || 'no_ref', note: idxRes.note || '层序超出', missingTerm: idxRes.note || '指定层序' };
+        }
+
+        if (matchMode === 'contains') {
+            if (!refKeyword) return { error: 'no_ref', note: '未填写关键词', missingTerm: '关键词' };
+            var kwLower = refKeyword.toLowerCase();
+            var bestKw = null;
+            var bestKwScore = Infinity;
+            for (var k1 = 0; k1 < children.length; k1++) {
+                var ck = children[k1];
+                if (!matchesRefKind(ck)) continue;
+                if (String(ck.name || '').toLowerCase().indexOf(kwLower) < 0) continue;
+                var scoreKw = (ck.depth || 0) * 10000 + k1;
+                if (scoreKw < bestKwScore) { bestKwScore = scoreKw; bestKw = ck; }
+            }
+            if (bestKw) return { child: bestKw, matchedBy: 'contains' };
+            return { error: 'no_ref', note: '未含「' + refKeyword + '」', missingTerm: refKeyword };
+        }
+
+        var targetName = (refLayer && refLayer.name ? refLayer.name : '') || refKeyword;
+        if (!targetName && (!refLayer || (refLayer.flatIndex === undefined && refLayer.id === undefined))) {
+            return { error: 'no_ref', note: '未指定参考层', missingTerm: '参考层' };
+        }
+        if (refLayer && refLayer.id !== undefined && refLayer.id !== null && String(target.id) === String(refLayer.containerId)) {
+            for (var a = 0; a < children.length; a++) {
+                if (String(children[a].id) === String(refLayer.id)) return { child: children[a], matchedBy: 'id' };
+            }
+        }
+        if (targetName) {
+            var best = null;
+            var bestScore = Infinity;
+            for (var b = 0; b < children.length; b++) {
+                var ch = children[b];
+                if (ch.name !== targetName) continue;
+                var depthDiff = (!refKeyword && refLayer && refLayer.depth !== undefined) ? Math.abs((ch.depth || 0) - refLayer.depth) : (ch.depth || 0);
+                var idxDiff = (!refKeyword && refLayer && refLayer.flatIndex !== undefined) ? Math.abs(b - refLayer.flatIndex) : b;
+                var score = depthDiff * 10000 + idxDiff;
+                if (score < bestScore) { bestScore = score; best = ch; }
+            }
+            if (best) return { child: best, matchedBy: 'name' };
+            if (nameRule !== 'exact') {
+                var baseRef = Studio.stripCopySuffix(targetName);
+                var bestBase = null;
+                var bestBaseScore = Infinity;
+                for (var b2 = 0; b2 < children.length; b2++) {
+                    var ch2 = children[b2];
+                    if (Studio.stripCopySuffix(ch2.name) !== baseRef) continue;
+                    var dDiff2 = (!refKeyword && refLayer && refLayer.depth !== undefined) ? Math.abs((ch2.depth || 0) - refLayer.depth) : (ch2.depth || 0);
+                    var iDiff2 = (!refKeyword && refLayer && refLayer.flatIndex !== undefined) ? Math.abs(b2 - refLayer.flatIndex) : b2;
+                    var s2 = dDiff2 * 10000 + iDiff2;
+                    if (s2 < bestBaseScore) { bestBaseScore = s2; bestBase = ch2; }
+                }
+                if (bestBase) return { child: bestBase, matchedBy: 'base_name' };
+            }
+        }
+        return { error: 'no_ref', note: '未找到「' + (nameRule === 'exact' ? targetName : (Studio.stripCopySuffix(targetName) || targetName)) + '」', missingTerm: targetName };
+    }
+
+    function srcArtboardOrigin(src) {
+        if (src.parentArtboardBounds) return { x: src.parentArtboardBounds.left, y: src.parentArtboardBounds.top, hasAb: true };
+        if (src.bounds && docArtboards.length) {
+            var cx = (src.bounds.left + src.bounds.right) / 2;
+            var cy = (src.bounds.top + src.bounds.bottom) / 2;
+            for (var m = 0; m < docArtboards.length; m++) {
+                var r = docArtboards[m].rect;
+                if (cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) {
+                    return { x: r.left, y: r.top, hasAb: true };
+                }
+            }
+        }
+        return { x: 0, y: 0, hasAb: false };
+    }
+
+    function computeOffset(src, target) {
+        if (coordMode === 'keep') return { dx: 0, dy: 0 };
+        if (coordMode === 'container_rel') {
+            var sr = src.parentContainerBounds || src.bounds;
+            var tr = target.artboardRect || target.bounds;
+            if (!sr || !tr) return { dx: 0, dy: 0 };
+            return { dx: Math.round(tr.left - sr.left), dy: Math.round(tr.top - sr.top) };
+        }
+        var sOrigin = srcArtboardOrigin(src);
+        var tOrigin = (target.kind === 'artboard' && target.artboardRect)
+            ? { x: target.artboardRect.left, y: target.artboardRect.top, hasAb: true }
+            : (target.parentArtboardRect
+                ? { x: target.parentArtboardRect.left, y: target.parentArtboardRect.top, hasAb: true }
+                : { x: 0, y: 0, hasAb: false });
+        if (!sOrigin.hasAb && !tOrigin.hasAb) return { dx: 0, dy: 0 };
+        return { dx: Math.round(tOrigin.x - sOrigin.x), dy: Math.round(tOrigin.y - sOrigin.y) };
+    }
+
+    var items = [];
+    var appliedTargets = 0;
+    var copiedCount = 0;
+    var skippedCount = 0;
+
+    for (i = 0; i < selectedTargets.length; i++) {
+        var target = selectedTargets[i];
+        var tidStr = String(target.id);
+        if (sourceIdSet[tidStr] || sourceDescSet[tidStr]) {
+            skippedCount++;
+            items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: 'is_source', note: '源图层本身（跳过）', copies: [] });
+            continue;
+        }
+        if (target.locked) {
+            skippedCount++;
+            items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: 'locked', note: '已锁定（跳过）', copies: [] });
+            continue;
+        }
+        if (usedAutoFallback && skipSourceHome && sourceHomeSet[tidStr]) {
+            skippedCount++;
+            items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: 'source_home', note: '源所在容器（跳过）', copies: [] });
+            continue;
+        }
+
+        var children = target.children || [];
+        var directChildren = [];
+        for (k = 0; k < children.length; k++) {
+            if ((children[k].depth || 0) === 0) directChildren.push(children[k]);
+        }
+        var anchorId = null;
+        var anchorName = '';
+        var placement = 'inside';
+        var matchedBy = '';
+
+        var fallbackNote = '';
+        if (place === 'top') {
+            var topEdge = containerEdgeAnchor(target, directChildren, 'top');
+            placement = topEdge.placement;
+            anchorId = topEdge.anchorId;
+            anchorName = topEdge.anchorName;
+        } else if (place === 'bottom') {
+            var botEdge = containerEdgeAnchor(target, directChildren, 'bottom');
+            placement = botEdge.placement;
+            anchorId = botEdge.anchorId;
+            anchorName = botEdge.anchorName;
+        } else {
+            var foundRef = findRefChild(target);
+            if (!foundRef.child) {
+                if (missingPolicy === 'top') {
+                    var fbTop = containerEdgeAnchor(target, directChildren, 'top');
+                    placement = fbTop.placement;
+                    anchorId = fbTop.anchorId;
+                    anchorName = fbTop.anchorName;
+                    matchedBy = 'fallback_top';
+                    fallbackNote = '缺层→放最顶部';
+                } else if (missingPolicy === 'bottom') {
+                    var fbBot = containerEdgeAnchor(target, directChildren, 'bottom');
+                    placement = fbBot.placement;
+                    anchorId = fbBot.anchorId;
+                    anchorName = fbBot.anchorName;
+                    matchedBy = 'fallback_bottom';
+                    fallbackNote = '缺层→放最底部';
+                } else if (missingPolicy === 'index_fallback' && (matchMode === 'name' || matchMode === 'name_then_index') && children.length > 0 && refLayer) {
+                    var fbIdx = findIndexAnchor(children, directChildren);
+                    if (fbIdx.child) {
+                        if (place === 'below' && fbIdx.child.isBackground) {
+                            skippedCount++;
+                            items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: 'below_background', note: '不能放到背景层下方', copies: [] });
+                            continue;
+                        }
+                        placement = place === 'below' ? 'after' : 'before';
+                        anchorId = fbIdx.child.id;
+                        anchorName = fbIdx.child.name;
+                        matchedBy = 'fallback_index';
+                        fallbackNote = '按序兜底→插在「' + anchorName + (placement === 'before' ? '」上方' : '」下方');
+                    } else {
+                        skippedCount++;
+                        items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: foundRef.error || 'no_ref', note: (foundRef.note || '未找到参考层') + '（跳过）', copies: [] });
+                        continue;
+                    }
+                } else {
+                    skippedCount++;
+                    var skipNote = foundRef.note || '未找到参考层';
+                    if (skipNote.indexOf('跳过') < 0) skipNote += '（跳过）';
+                    items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: foundRef.error || 'no_ref', note: skipNote, copies: [] });
+                    continue;
+                }
+            } else {
+                if (place === 'below' && foundRef.child.isBackground) {
+                    skippedCount++;
+                    items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: 'below_background', note: '不能放到背景层下方', copies: [] });
+                    continue;
+                }
+                placement = place === 'below' ? 'after' : 'before';
+                anchorId = foundRef.child.id;
+                anchorName = foundRef.child.name;
+                matchedBy = foundRef.matchedBy || '';
+            }
+        }
+
+        var copies = [];
+        for (j = 0; j < sources.length; j++) {
+            var src = sources[j];
+            var delta = computeOffset(src, target);
+            copies.push({
+                sourceId: src.id,
+                sourceName: String(src.name || ''),
+                sourceKind: src.kind,
+                dx: delta.dx,
+                dy: delta.dy,
+                independentSO: independentSO && src.kind === 'smartObject',
+                independentNestedSO: independentSO && src.kind === 'group',
+                targetName: stripCopy ? String(src.name || '') : ''
+            });
+            copiedCount++;
+        }
+        appliedTargets++;
+        var posDesc = fallbackNote
+            ? fallbackNote
+            : (placement === 'inside'
+                ? '放入空容器内'
+                : (placement === 'before' ? ('插在「' + anchorName + '」上方') : ('插在「' + anchorName + '」下方')));
+        var firstDelta = copies.length ? copies[0] : { dx: 0, dy: 0 };
+        var deltaDesc = (firstDelta.dx !== 0 || firstDelta.dy !== 0)
+            ? (' · 偏移(' + (firstDelta.dx >= 0 ? '+' : '') + firstDelta.dx + ',' + (firstDelta.dy >= 0 ? '+' : '') + firstDelta.dy + ')')
+            : '';
+        items.push({
+            targetId: target.id,
+            targetName: String(target.name || ''),
+            targetKind: target.kind,
+            skipped: false,
+            reason: '',
+            placement: placement,
+            anchorId: anchorId,
+            anchorName: anchorName,
+            matchedBy: matchedBy,
+            note: posDesc + deltaDesc,
+            copies: copies
+        });
+    }
+
+    return {
+        items: items,
+        totalTargets: items.length,
+        appliedTargets: appliedTargets,
+        copiedCount: copiedCount,
+        skippedCount: skippedCount,
+        usedAutoFallback: usedAutoFallback
+    };
+};
+
+Studio.pickLayerCopySources = function () {
+    return Studio.safe(function () {
+        if (!app.documents.length) Studio.fail('NO_DOCUMENT', '请先打开 Photoshop 文档。');
+        var doc = app.activeDocument;
+        var selectedIds = Studio._selectedLayerIds(doc);
+        var sources = [];
+        var pickedCount = 0;
+        var selectedCount = 0;
+        var amAllOk = true;
+        for (var sid in selectedIds) {
+            if (!Object.prototype.hasOwnProperty.call(selectedIds, sid)) continue;
+            selectedCount++;
+            var info = Studio._amGetLayerQuickInfo(Number(sid));
+            if (!info) {
+                amAllOk = false;
+            } else if (!info.isArtboard && (info.kindCode === 7 || info.kindCode === 5)) {
+                sources.push({
+                    id: info.id,
+                    name: info.name,
+                    kind: info.kindCode === 7 ? 'group' : 'smartObject'
+                });
+                pickedCount++;
+            }
+        }
+        if (!amAllOk) {
+            sources = [];
+            pickedCount = 0;
+            function walkPick(container) {
+                if (!container || !container.layers) return;
+                var ls = container.layers;
+                var len = ls.length;
+                for (var i = 0; i < len; i++) {
+                    var lyr = ls[i];
+                    if (!lyr) continue;
+                    var isSel = !!selectedIds[String(lyr.id)];
+                    if (isSel) {
+                        var isAb = lyr.typename === 'LayerSet' && Studio._isArtboardLayer(lyr);
+                        if (!isAb && (lyr.typename === 'LayerSet' || Studio._isSmartObjectLayer(lyr))) {
+                            sources.push({
+                                id: lyr.id,
+                                name: String(lyr.name || ''),
+                                kind: lyr.typename === 'LayerSet' ? 'group' : 'smartObject'
+                            });
+                            pickedCount++;
+                            continue;
+                        }
+                    }
+                    if (lyr.typename === 'LayerSet' && lyr.layers && lyr.layers.length) {
+                        walkPick(lyr);
+                    }
+                }
+            }
+            walkPick(doc);
+        }
+        if (!sources.length) {
+            Studio.fail('NO_VALID_SOURCE', '请先在图层面板选中至少一个图层组或智能对象（不支持直接选画板或普通像素层）。');
+        }
+        return {
+            documentId: doc.id,
+            sources: sources,
+            skippedInvalid: Math.max(0, selectedCount - pickedCount)
+        };
+    });
+};
+
+Studio.scanLayerCopyTargets = function (options) {
+    return Studio.safe(function () {
+        if (!app.documents.length) Studio.fail('NO_DOCUMENT', '请先打开 Photoshop 文档。');
+        var doc = app.activeDocument;
+        var opts = options || {};
+        var sourceIds = opts.sourceIds || [];
+        var scope = opts.scope === 'artboards' || opts.scope === 'groups' ? opts.scope : 'auto';
+        var docInfo = Studio._gatherLayerCopyDocInfo(doc, sourceIds, true, {
+            includeSources: false,
+            includeBounds: false,
+            includeLocks: false,
+            lazyChildren: true
+        });
+        var candidates = [];
+        var hasExplicitSelected = false;
+        var hasAnyArtboard = false;
+        var i;
+        for (i = 0; i < docInfo.targets.length; i++) {
+            var t = docInfo.targets[i];
+            if (t.kind === 'artboard') hasAnyArtboard = true;
+            if (t.selected) hasExplicitSelected = true;
+        }
+        for (i = 0; i < docInfo.targets.length; i++) {
+            var tg = docInfo.targets[i];
+            if (scope === 'artboards') {
+                if (tg.kind === 'artboard') candidates.push(tg);
+            } else if (scope === 'groups') {
+                if (tg.kind === 'group' && tg.topLevel !== false) candidates.push(tg);
+            } else if (hasExplicitSelected) {
+                if (tg.selected) candidates.push(tg);
+            } else {
+                if (hasAnyArtboard ? tg.kind === 'artboard' : (tg.kind === 'group' && tg.topLevel !== false)) {
+                    candidates.push(tg);
+                }
+            }
+        }
+        var first = candidates.length ? candidates[0] : null;
+        var aggMap = {};
+        var aggList = [];
+        var ci, cj;
+        for (ci = 0; ci < candidates.length; ci++) {
+            var cand = candidates[ci];
+            if ((!cand.children || !cand.children.length) && cand._ref) {
+                cand.children = [];
+                Studio._collectTargetChildren(cand._ref, 0, [], cand.children, false, 3);
+            }
+            var chList = cand.children || [];
+            var seenInContainer = {};
+            for (cj = 0; cj < chList.length; cj++) {
+                var ch = chList[cj];
+                var baseNm = Studio.stripCopySuffix(ch.name);
+                var key = baseNm + '\u0000' + ch.kind + '\u0000' + ch.depth;
+                var entry = aggMap[key];
+                if (!entry) {
+                    entry = {
+                        id: ch.id,
+                        name: ch.name,
+                        baseName: baseNm,
+                        kind: ch.kind,
+                        depth: ch.depth,
+                        indexPath: ch.indexPath,
+                        flatIndex: ch.flatIndex,
+                        reverseIndex: ch.reverseIndex,
+                        reverseFlatIndex: chList.length - 1 - cj,
+                        isBackground: ch.isBackground,
+                        containerId: cand.id,
+                        hitCount: 0,
+                        totalTargets: candidates.length,
+                        hasCopyVariant: baseNm !== ch.name,
+                        fromFirst: ci === 0
+                    };
+                    aggMap[key] = entry;
+                    aggList.push(entry);
+                } else if (ch.name !== entry.name) {
+                    entry.hasCopyVariant = true;
+                }
+                if (!seenInContainer[key]) {
+                    seenInContainer[key] = true;
+                    entry.hitCount++;
+                }
+                if (docInfo.selectedRefId !== null && String(ch.id) === String(docInfo.selectedRefId)) {
+                    entry.id = ch.id;
+                    entry.name = ch.name;
+                }
+            }
+        }
+        var firstPart = [];
+        var extraPart = [];
+        for (ci = 0; ci < aggList.length; ci++) {
+            if (aggList[ci].fromFirst) firstPart.push(aggList[ci]);
+            else extraPart.push(aggList[ci]);
+        }
+        extraPart.sort(function (a, b) { return b.hitCount - a.hitCount; });
+        var refCandidates = firstPart.concat(extraPart);
+        return {
+            documentId: doc.id,
+            targetCount: candidates.length,
+            targetKind: first ? first.kind : '',
+            firstTargetName: first ? first.name : '',
+            hasExplicitSelected: scope === 'auto' && hasExplicitSelected,
+            selectedRefId: docInfo.selectedRefId,
+            refCandidates: refCandidates
+        };
+    });
+};
+
+Studio._makeIndependentSmartObject = function (doc, srcLayer) {
+    if (!srcLayer) return null;
+    if (typeof executeAction === 'function' && typeof stringIDToTypeID === 'function' && typeof ActionDescriptor === 'function') {
+        Studio._selectLayerById(doc, srcLayer.id);
+        executeAction(stringIDToTypeID('placedLayerMakeCopy'), new ActionDescriptor(), DialogModes.NO);
+        return doc.activeLayer;
+    }
+    return typeof srcLayer.duplicate === 'function' ? srcLayer.duplicate() : null;
+};
+
+Studio._convertNestedSmartObjects = function (doc, groupLayer) {
+    if (!groupLayer || !groupLayer.layers || typeof executeAction !== 'function' || typeof stringIDToTypeID !== 'function') return;
+    var nested = [];
+    function collect(container, depth) {
+        if (!container || !container.layers || depth > 8) return;
+        var ls = container.layers;
+        var len = ls.length;
+        for (var i = 0; i < len; i++) {
+            var ch = ls[i];
+            if (!ch) continue;
+            if (ch.typename === 'LayerSet') collect(ch, depth + 1);
+            else if (Studio._isSmartObjectLayer(ch)) nested.push(ch);
+        }
+    }
+    collect(groupLayer, 0);
+    for (var j = 0; j < nested.length; j++) {
+        var so = nested[j];
+        var locked = false;
+        try { locked = !!so.allLocked; } catch (_) { locked = false; }
+        if (locked) continue;
+        var soName = String(so.name || '');
+        var soGrouped = false;
+        try { soGrouped = !!so.grouped; } catch (_) { soGrouped = false; }
+        try {
+            Studio._selectLayerById(doc, so.id);
+            executeAction(stringIDToTypeID('placedLayerMakeCopy'), new ActionDescriptor(), DialogModes.NO);
+            var newSo = doc.activeLayer;
+            if (newSo && newSo !== so) {
+                if (soGrouped && newSo.grouped !== undefined) {
+                    try { newSo.grouped = true; } catch (_) {}
+                }
+                try { so.remove(); } catch (_) {}
+                Studio._renameLayerItem({ id: newSo.id, ref: newSo, name: soName });
+            }
+        } catch (_) {}
+    }
+};
+
+Studio._hasNestedLayerSet = function (container) {
+    if (!container || !container.layers) return false;
+    var ls = container.layers;
+    var len = ls.length;
+    for (var i = 0; i < len; i++) {
+        if (ls[i] && ls[i].typename === 'LayerSet') return true;
+    }
+    return false;
+};
+
+Studio._applyPendingLayerCopies = function () {
+    var ctx = Studio._pendingLayerCopies;
+    if (!ctx || !ctx.items || !ctx.items.length) return;
+    var doc = ctx.doc;
+    var items = ctx.items;
+    var refById = ctx.refById || {};
+    var placeBefore = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEBEFORE) ? ElementPlacement.PLACEBEFORE : 'before';
+    var placeAfter = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEAFTER) ? ElementPlacement.PLACEAFTER : 'after';
+    var placeInside = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEATBEGINNING) ? ElementPlacement.PLACEATBEGINNING : 'beginning';
+
+    function resolveLayer(idVal) {
+        if (idVal === undefined || idVal === null) return null;
+        return refById[String(idVal)] || Studio.findLayerById(doc, idVal);
+    }
+
+    var collapsedOuterIds = [];
+    var collapsedInnerGroupIds = [];
+    var innerSeen = {};
+    var copiedGroupIds = [];
+    var copiedGroupSeen = {};
+    var srcNestedCheck = {};
+    var i, j;
+    for (i = 0; i < items.length; i++) {
+        var tItem = items[i];
+        if (tItem.skipped || !tItem.copies || !tItem.copies.length) continue;
+        var tLayer = resolveLayer(tItem.targetId);
+        if (tLayer && Studio._hasNestedLayerSet(tLayer)) {
+            Studio._collectLayerSetIdsPostOrder(tLayer, collapsedInnerGroupIds, innerSeen, true, 0);
+        }
+        if (Studio._isLayerSectionExpanded(tItem.targetId) === false) {
+            collapsedOuterIds.push(tItem.targetId);
+        }
+    }
+
+    for (i = 0; i < items.length; i++) {
+        var item = items[i];
+        if (item.skipped || !item.copies || !item.copies.length) continue;
+        var anchor = item.placement === 'inside'
+            ? resolveLayer(item.targetId)
+            : resolveLayer(item.anchorId);
+        if (!anchor) continue;
+        var placement = item.placement === 'before' ? placeBefore : (item.placement === 'after' ? placeAfter : placeInside);
+        var prevDup = null;
+        for (j = 0; j < item.copies.length; j++) {
+            var cp = item.copies[j];
+            var srcLayer = resolveLayer(cp.sourceId);
+            if (!srcLayer) continue;
+            var dup = cp.independentSO
+                ? Studio._makeIndependentSmartObject(doc, srcLayer)
+                : (typeof srcLayer.duplicate === 'function' ? srcLayer.duplicate() : null);
+            if (!dup) continue;
+            if (cp.independentNestedSO) {
+                Studio._convertNestedSmartObjects(doc, dup);
+            }
+            if (cp.dx !== 0 || cp.dy !== 0) {
+                Studio._translateLayerPx(dup, cp.dx, cp.dy);
+            }
+            if (typeof dup.move === 'function') {
+                if (prevDup) dup.move(prevDup, placeAfter);
+                else dup.move(anchor, placement);
+            }
+            if (cp.targetName) {
+                Studio._renameLayerItem({ id: dup.id, ref: dup, name: cp.targetName });
+            }
+            if (dup.typename === 'LayerSet') {
+                var sk = String(cp.sourceId);
+                if (srcNestedCheck[sk] === undefined) {
+                    srcNestedCheck[sk] = Studio._hasNestedLayerSet(srcLayer);
+                }
+                if (srcNestedCheck[sk]) {
+                    Studio._collectLayerSetIdsPostOrder(dup, copiedGroupIds, copiedGroupSeen, false, 0);
+                }
+                if (dup.id !== undefined && dup.id !== null && !copiedGroupSeen[String(dup.id)]) {
+                    copiedGroupSeen[String(dup.id)] = true;
+                    copiedGroupIds.push(dup.id);
+                }
+            }
+            prevDup = dup;
+        }
+    }
+
+    // 先由内到外折叠：先折叠复制出来的图层组及其内嵌子组 + 原先收起的目标内部组，
+    // 最后再折叠外层目标画板/分组（避免选内部组时把刚收起的外层画板重新弹开），且结束时一次性取消全选。
+    if (copiedGroupIds.length > 0) {
+        Studio._collapseLayerContainers(doc, copiedGroupIds, false, true);
+    }
+    if (collapsedInnerGroupIds.length > 0) {
+        Studio._collapseLayerContainers(doc, collapsedInnerGroupIds, false, true);
+    }
+    if (collapsedOuterIds.length > 0) {
+        Studio._collapseLayerContainers(doc, collapsedOuterIds, false, true);
+    }
+    Studio._deselectAllLayers(doc);
+};
+
+Studio.copyLayersToTargets = function (options) {
+    return Studio.safe(function () {
+        if (!app.documents.length) Studio.fail('NO_DOCUMENT', '请先打开 Photoshop 文档。');
+        var doc = app.activeDocument;
+        var opts = options || {};
+        var sourceIds = opts.sourceIds || [];
+        if (!sourceIds.length) Studio.fail('NO_SOURCE', '请先选中要复制的图层组或智能对象，并点击「拾取源」。');
+        var prevRuler = null;
+        var hasRuler = typeof Units !== 'undefined' && app.preferences && app.preferences.rulerUnits !== undefined;
+        if (hasRuler) {
+            try { prevRuler = app.preferences.rulerUnits; app.preferences.rulerUnits = Units.PIXELS; } catch (_) { hasRuler = false; }
+        }
+        try {
+            var docInfo = Studio._gatherLayerCopyDocInfo(doc, sourceIds, true, {
+                includeSources: true,
+                includeBounds: opts.coordMode !== 'keep',
+                includeLocks: true,
+                lazyChildren: true
+            });
+            var scope = opts.scope === 'artboards' || opts.scope === 'groups' ? opts.scope : 'auto';
+            var hasExplicitSel = false;
+            var hasAnyAb = false;
+            var ti;
+            for (ti = 0; ti < docInfo.targets.length; ti++) {
+                if (docInfo.targets[ti].kind === 'artboard') hasAnyAb = true;
+                if (docInfo.targets[ti].selected) hasExplicitSel = true;
+            }
+            for (ti = 0; ti < docInfo.targets.length; ti++) {
+                var tg = docInfo.targets[ti];
+                var matchCand = scope === 'artboards'
+                    ? (tg.kind === 'artboard')
+                    : (scope === 'groups'
+                        ? (tg.kind === 'group' && tg.topLevel !== false)
+                        : (hasExplicitSel
+                            ? tg.selected
+                            : (hasAnyAb ? tg.kind === 'artboard' : (tg.kind === 'group' && tg.topLevel !== false))));
+                if (matchCand && (!tg.children || !tg.children.length) && tg._ref) {
+                    tg.children = [];
+                    Studio._collectTargetChildren(tg._ref, 0, [], tg.children, true, 5, docInfo.refById);
+                }
+            }
+            var plan = Studio._planLayerCopiesInJsx(docInfo, opts);
+            if (!opts.dryRun && plan.copiedCount > 0) {
+                Studio._pendingLayerCopies = { doc: doc, items: plan.items, refById: docInfo.refById || {} };
+                var prevDialogs = null;
+                var hasDialogs = typeof DialogModes !== 'undefined' && typeof app.displayDialogs !== 'undefined';
+                if (hasDialogs) {
+                    try { prevDialogs = app.displayDialogs; app.displayDialogs = DialogModes.NO; } catch (_) { hasDialogs = false; }
+                }
+                try {
+                    if (typeof doc.suspendHistory === 'function') {
+                        doc.suspendHistory('定点复制图层', 'Studio._applyPendingLayerCopies()');
+                    } else {
+                        Studio._applyPendingLayerCopies();
+                    }
+                } finally {
+                    Studio._pendingLayerCopies = null;
+                    if (hasDialogs) {
+                        try { app.displayDialogs = prevDialogs; } catch (_) {}
+                    }
+                }
+            }
+            return {
+                documentId: doc.id,
+                items: plan.items,
+                totalTargets: plan.totalTargets,
+                appliedTargets: plan.appliedTargets,
+                copiedCount: plan.copiedCount,
+                skippedCount: plan.skippedCount,
+                dryRun: !!opts.dryRun
+            };
+        } finally {
+            if (hasRuler) {
+                try { app.preferences.rulerUnits = prevRuler; } catch (_) {}
+            }
+        }
+    });
+};

@@ -44,6 +44,8 @@
       <button class="mode" data-tool-id="extractText" data-mode="extractText" type="button" title="图片文字转可编辑文字图层（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V4h16v3"/><path d="M12 4v16"/><path d="M9 20h6"/><path d="M17 14h4M19 12v4"/></svg><span>提字分层</span></button>
       <button class="mode" data-tool-id="variation" data-mode="edit" data-preset-tool="variation" type="button" title="电商场景洗图：微改过重或同款再造（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="11" height="14" rx="2"/><path d="M17 7h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-1"/></svg><span>洗图</span></button>
       <button class="mode" data-tool-id="groupRename" data-mode="groupRename" type="button" title="按图层组顺序批量添加数字序列前缀（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h3M4 12h3M4 18h3"/><path d="M10 6h10M10 12h10M10 18h10"/></svg><span>组序号</span></button>
+      <button class="mode" data-tool-id="artboard" data-mode="artboard" type="button" title="批量把选中分组转为画板、自动/自定义排列与常规整理（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="7" height="12" rx="1"/><rect x="13" y="6" width="7" height="12" rx="1"/><path d="M4 3h4M13 3h4"/></svg><span>画板</span></button>
+      <button class="mode" data-tool-id="layerCopy" data-mode="layerCopy" type="button" title="把选中的图层组或智能对象复制到目标分组或画板指定层（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="11" height="11" rx="1.5"/><path d="M9 17v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-2"/><path d="M13 13l4 4M17 13v4h-4"/></svg><span>定点复制</span></button>
     </nav>
 
     <div class="sec-head"><span class="sec-title">当前模型</span><span id="route-sec-sub" class="sec-sub">点击或拖动切换</span></div>
@@ -123,6 +125,33 @@
         <button type="button" class="seg" data-group-action="rename">批量重命名</button>
         <button type="button" class="seg" data-group-action="clean">批量去前后缀</button>
       </div>
+      <div id="artboard-note" class="note hidden">批量把选中分组转为画板，按组命名并自动/自定义排列；<b>纯本地执行</b>，支持 Ctrl+Z 一步撤销。</div>
+      <div id="artboard-action-seg" class="segmented group-action-seg hidden" data-count="3" role="group" aria-label="画板批处理操作">
+        <button type="button" class="seg active" data-artboard-action="convert">分组转画板</button>
+        <button type="button" class="seg" data-artboard-action="arrange">画板排列</button>
+        <button type="button" class="seg" data-artboard-action="cleanup">常规整理</button>
+      </div>
+      <div id="layer-copy-note" class="note hidden">先选中<b>图层组或智能对象</b>点「拾取源」，再选中目标分组/画板点「扫目标」（不选目标默认全部画板/分组），支持 Ctrl+Z 一步撤销。</div>
+      <div id="lc-source-strip" class="input-strip lc-strip hidden" aria-label="源与目标拾取">
+        <div class="input-strip-ref is-first">
+          <div class="ref-empty-left">
+            <span id="lc-src-label" class="src-label">源层</span>
+            <span id="lc-src-hint" class="ref-empty-hint">未拾取 · 选组或智能对象</span>
+          </div>
+          <div class="ref-bar-actions">
+            <button id="lc-pick-btn" class="mini" type="button" title="拾取当前在 Photoshop 中选中的图层组或智能对象">拾取源</button>
+          </div>
+        </div>
+        <div class="input-strip-ref">
+          <div class="ref-empty-left">
+            <span id="lc-tgt-label" class="src-label">目标</span>
+            <span id="lc-tgt-hint" class="ref-empty-hint">未选默认全部画板/分组</span>
+          </div>
+          <div class="ref-bar-actions">
+            <button id="lc-scan-btn" class="mini" type="button" title="扫描目标分组或画板内的子图层列表">扫目标</button>
+          </div>
+        </div>
+      </div>
       <div id="tool-note" class="note hidden"></div>
 
       <div id="expand-directions" class="directions hidden">
@@ -159,6 +188,13 @@
         <label id="group-scope-row" class="wide hidden" for="group-scope"><span>作用范围</span><select id="group-scope"><option value="top" selected>顶层图层组</option><option value="nested">含嵌套子组</option><option value="active">当前选中组内</option><option value="all_layers">全部组与图层</option></select></label>
         <label id="group-dir-row" class="hidden" for="group-dir"><span>排序方向</span><select id="group-dir"><option value="top_down" selected>从上到下</option><option value="bottom_up">从下到上</option></select></label>
         <label id="group-rename-kind-row" class="hidden" for="group-rename-kind"><span>改名方式</span><select id="group-rename-kind"><option value="custom" selected>统一改名</option><option value="replace">查找替换</option></select></label>
+        <label id="ab-scope-row" class="wide hidden" for="ab-scope"><span id="ab-scope-label">作用范围</span><select id="ab-scope"><option value="selected" selected>选中分组</option><option value="all_top">全部顶层分组</option></select></label>
+        <label id="ab-naming-row" class="hidden" for="ab-naming"><span>命名规则</span><select id="ab-naming"><option value="keep" selected>保持原组名</option><option value="prefix">01_组名</option><option value="suffix">组名_01</option></select></label>
+        <label id="ab-sort-row" class="hidden" for="ab-sort"><span>排序依据</span><select id="ab-sort"><option value="top_down" selected>图层从上到下</option><option value="bottom_up">图层从下到上</option><option value="by_name">按名称排序</option></select></label>
+        <label id="ab-clean-op-row" class="wide hidden" for="ab-clean-op"><span>整理动作</span><select id="ab-clean-op"><option value="fit" selected>画板贴合底图</option><option value="inherit">统一为文档/首画板尺寸</option><option value="ungroup">画板转回分组</option></select></label>
+        <label id="ab-clean-scope-row" class="hidden" for="ab-clean-scope"><span>目标范围</span><select id="ab-clean-scope"><option value="selected" selected>选中画板</option><option value="all">全部画板</option></select></label>
+        <label id="lc-place-row" class="wide hidden" for="lc-place"><span>插入位置</span><select id="lc-place"><option value="above" selected>参考层上方</option><option value="below">参考层下方</option><option value="top">容器最顶部</option><option value="bottom">容器最底部</option></select></label>
+        <label id="lc-so-mode-row" class="hidden" for="lc-so-mode"><span>智能对象</span><select id="lc-so-mode"><option value="linked" selected>共享源·改全变</option><option value="independent">独立·互不影响</option></select></label>
       </div>
       <div id="group-rename-row" class="param-row hidden">
         <label id="group-new-name-row" class="wide hidden" for="group-new-name"><span>新名称</span><input id="group-new-name" type="text" placeholder="如：主图"></label>
@@ -186,6 +222,46 @@
       <div id="group-clean-row" class="param-row hidden">
         <label id="group-strip-copy-row" class="param-check" for="group-strip-copy"><span>拷贝后缀</span><span class="check-box"><input id="group-strip-copy" type="checkbox" checked><span>清除尾部「拷贝 / copy」</span></span></label>
       </div>
+      <div id="ab-size-row" class="param-row hidden">
+        <label id="ab-size-mode-row" class="wide" for="ab-size-mode"><span>画板尺寸</span><select id="ab-size-mode"><option value="base_layer" selected>按组内底图/最底层</option><option value="inherit">继承文档/首画板</option></select></label>
+        <label id="ab-overflow-row" class="hidden" for="ab-overflow"><span>内容适配</span><select id="ab-overflow"><option value="crop_center" selected>居中·超出裁切</option><option value="fit_shrink">超框等比缩入</option><option value="crop_top_left">左上·超出裁切</option></select></label>
+      </div>
+      <div id="ab-layout-row" class="param-row hidden">
+        <label id="ab-layout-wrap" class="wide" for="ab-layout"><span>排列方式</span><select id="ab-layout"><option value="grid" selected>自动网格</option><option value="row">横向单行</option><option value="col">纵向单列</option><option value="custom">自定义排列</option><option id="ab-layout-keep" value="keep">保持原位</option></select></label>
+        <label id="ab-cols-row" for="ab-cols"><span>每行列数</span><select id="ab-cols"><option value="2">2 列</option><option value="3" selected>3 列</option><option value="4">4 列</option><option value="5">5 列</option></select></label>
+        <label id="ab-bg-row" for="ab-bg"><span>底色</span><select id="ab-bg"><option value="white" selected>白色</option><option value="transparent">透明</option><option value="black">黑色</option></select></label>
+      </div>
+      <div id="ab-gaps-row" class="param-row hidden">
+        <label id="ab-gap-x-row" class="wide" for="ab-gap-x"><span>水平间距</span><input id="ab-gap-x" type="number" min="0" max="2000" step="10" value="100"></label>
+        <label id="ab-gap-y-row" for="ab-gap-y"><span>垂直间距</span><input id="ab-gap-y" type="number" min="0" max="2000" step="10" value="100"></label>
+        <label id="ab-align-row" for="ab-align"><span>对齐基准</span><select id="ab-align"><option value="top" selected>顶对齐</option><option value="center">垂直居中</option><option value="bottom">底对齐</option></select></label>
+      </div>
+      <div id="ab-custom-row" class="param-row hidden">
+        <label id="ab-origin-row" class="wide" for="ab-origin-mode"><span>起点基准</span><select id="ab-origin-mode"><option value="first" selected>首画板位置</option><option value="zero">画布原点 (0,0)</option><option value="manual">指定起始坐标</option></select></label>
+      </div>
+      <div id="ab-manual-row" class="param-row hidden">
+        <label id="ab-ox-row" class="wide" for="ab-ox"><span>起始 X</span><input id="ab-ox" type="number" step="10" value="100"></label>
+        <label id="ab-oy-row" for="ab-oy"><span>起始 Y</span><input id="ab-oy" type="number" step="10" value="100"></label>
+      </div>
+      <div id="lc-target-row" class="param-row hidden">
+        <label id="lc-ref-layer-row" class="wide" for="lc-ref-layer"><span>指定参考层</span><select id="lc-ref-layer"><option value="">请先点「扫目标」</option></select></label>
+        <label id="lc-ref-keyword-row" class="wide hidden" for="lc-ref-keyword"><span>名称关键词</span><input id="lc-ref-keyword" type="text" placeholder="如：FG_ 或 组 21"></label>
+        <label id="lc-ref-index-row" class="wide hidden" for="lc-ref-index"><span id="lc-ref-index-label">从上数第几层</span><input id="lc-ref-index" type="number" min="1" max="999" step="1" value="1"></label>
+        <label id="lc-match-row" for="lc-match"><span>定位方式</span><select id="lc-match"><option value="name" selected>按图层名称</option><option value="contains">按名称关键词</option><option value="index">从上数·第N层</option><option value="reverse_index">从下数·倒数第N层</option></select></label>
+      </div>
+      <details id="lc-more" class="hidden">
+        <summary>更多选项（范围 · 缺层 · 对齐 · 命名）</summary>
+        <div class="advanced-fields">
+          <label id="lc-scope-row" for="lc-scope"><span>目标范围</span><select id="lc-scope"><option value="auto" selected>选中·无选则全部</option><option value="artboards">全部画板</option><option value="groups">全部顶层分组</option></select></label>
+          <label id="lc-missing-row" for="lc-missing"><span>缺层时</span><select id="lc-missing"><option value="skip" selected>跳过并提示</option><option value="top">放容器最顶部</option><option value="bottom">放容器最底部</option><option id="lc-missing-index-opt" value="index_fallback">按同层序兜底</option></select></label>
+          <label id="lc-name-rule-row" for="lc-name-rule"><span>名称匹配</span><select id="lc-name-rule"><option value="base" selected>去「拷贝」同名</option><option value="exact">严格完全同名</option></select></label>
+          <label id="lc-ref-kind-row" class="hidden" for="lc-ref-kind"><span>图层类型</span><select id="lc-ref-kind"><option value="any" selected>不限类型</option><option value="smartObject">仅智能对象</option><option value="group">仅图层组</option><option value="normal">仅普通/文字层</option></select></label>
+          <label id="lc-ref-depth-row" class="hidden" for="lc-ref-depth"><span>层级范围</span><select id="lc-ref-depth"><option value="direct" selected>仅直接子层</option><option value="any">含子组内展开序</option></select></label>
+          <label id="lc-coord-mode-row" for="lc-coord-mode"><span>坐标对齐</span><select id="lc-coord-mode"><option value="artboard_rel" selected>画板相对坐标</option><option value="container_rel">容器相对坐标</option><option value="keep">保持原画布坐标</option></select></label>
+          <label id="lc-strip-copy-row" for="lc-strip-copy"><input id="lc-strip-copy" type="checkbox" checked><span>去掉「拷贝」保留原名</span></label>
+          <label id="lc-skip-home-row" for="lc-skip-home"><input id="lc-skip-home" type="checkbox" checked><span>未选目标时跳过源所在容器</span></label>
+        </div>
+      </details>
       <div id="variation-extra-row" class="param-row hidden"></div>
       <div id="variation-keep-row" class="variation-keep-wrap hidden">
         <div class="field-head"><span class="field-title">保留内容（可多选）</span><span id="variation-keep-hint" class="hint-chip">已锁：构图·商品</span></div>
@@ -203,10 +279,14 @@
       <div class="actions">
         <button id="run" class="primary">生成预览</button>
         <button id="group-preview-btn" class="quiet hidden" type="button">预览</button>
+        <button id="artboard-preview-btn" class="quiet hidden" type="button">预览</button>
+        <button id="layer-copy-preview-btn" class="quiet hidden" type="button">预览</button>
         <button id="cancel" class="quiet hidden">停止</button>
       </div>
       <p id="status" role="status" class="status"></p>
       <section id="group-rename-preview" class="group-rename-preview hidden" aria-label="图层组重命名预览"></section>
+      <section id="artboard-preview" class="group-rename-preview hidden" aria-label="画板批处理预览"></section>
+      <section id="layer-copy-preview" class="group-rename-preview hidden" aria-label="定点复制预览"></section>
     </section>
 
     <div id="history-bar" class="history-bar hidden">

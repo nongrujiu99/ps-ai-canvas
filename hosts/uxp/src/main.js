@@ -239,6 +239,61 @@ function updateRunButton(busyOverride) {
   const submitting = s.status === 'preparing' || s.status === 'submitting';
   const busy = busyOverride !== undefined ? busyOverride : (running || submitting);
   if ($('group-preview-btn')) $('group-preview-btn').disabled = busy;
+  if ($('artboard-preview-btn')) $('artboard-preview-btn').disabled = busy;
+  const lcPlace = $('lc-place') ? $('lc-place').value : 'above';
+  const lcMatch = $('lc-match') ? $('lc-match').value : 'name';
+  const lcNeedRef = lcPlace === 'above' || lcPlace === 'below';
+  const lcHasRefObj = !!($('lc-ref-layer') && $('lc-ref-layer').value !== '' && lcRefCandidates[Number($('lc-ref-layer').value)]);
+  const lcKw = String($('lc-ref-keyword') ? $('lc-ref-keyword').value : '').trim();
+  const lcIdxVal = $('lc-ref-index') ? Number($('lc-ref-index').value) : 0;
+  let lcRefBlocker = '';
+  if (lcNeedRef) {
+    if (lcMatch === 'contains' && !lcKw) lcRefBlocker = '请先填名称关键词';
+    else if ((lcMatch === 'index' || lcMatch === 'reverse_index') && !(lcIdxVal >= 1 && Number.isFinite(lcIdxVal))) lcRefBlocker = '请填写有效层号';
+    else if (lcMatch === 'name' && !lcHasRefObj && !lcKw) lcRefBlocker = '请先扫目标选参考层';
+  }
+  if ($('layer-copy-preview-btn')) $('layer-copy-preview-btn').disabled = busy || !lcPickedSources.length || !!lcRefBlocker;
+  if ($('lc-pick-btn')) $('lc-pick-btn').disabled = busy;
+  if ($('lc-scan-btn')) $('lc-scan-btn').disabled = busy;
+  if (mode === 'layerCopy') {
+    if (busy) {
+      runBtn.disabled = true;
+      runBtn.classList.remove('is-stop');
+      if (runBtn.textContent !== '执行中…') runBtn.textContent = '执行中…';
+    } else if (!lcPickedSources.length) {
+      runBtn.disabled = true;
+      runBtn.classList.remove('is-stop');
+      if (runBtn.textContent !== '请先拾取源图层') runBtn.textContent = '请先拾取源图层';
+    } else if (lcRefBlocker) {
+      runBtn.disabled = true;
+      runBtn.classList.remove('is-stop');
+      if (runBtn.textContent !== lcRefBlocker) runBtn.textContent = lcRefBlocker;
+    } else {
+      runBtn.disabled = false;
+      runBtn.classList.remove('is-stop');
+      const lcLabel = s.status === 'error' ? '重试' : '一键复制';
+      if (runBtn.textContent !== lcLabel) runBtn.textContent = lcLabel;
+    }
+    return;
+  }
+  if (mode === 'artboard') {
+    if (busy) {
+      runBtn.disabled = true;
+      runBtn.classList.remove('is-stop');
+      if (runBtn.textContent !== '执行中…') runBtn.textContent = '执行中…';
+    } else {
+      runBtn.disabled = false;
+      runBtn.classList.remove('is-stop');
+      const abLabel = s.status === 'error' ? '重试' : (
+        artboardAction === 'arrange' ? '一键排列画板'
+          : (artboardAction === 'cleanup'
+            ? ({ fit: '一键贴合底图', inherit: '一键统一尺寸', ungroup: '一键转回分组' }[$('ab-clean-op') ? $('ab-clean-op').value : 'fit'] || '一键整理画板')
+            : '一键转画板')
+      );
+      if (runBtn.textContent !== abLabel) runBtn.textContent = abLabel;
+    }
+    return;
+  }
   if (mode === 'groupRename') {
     if (busy) {
       runBtn.disabled = true;
@@ -331,7 +386,64 @@ function render(state) {
   // 单按钮切换形态：停止动作已合并至 #run（is-stop 红框态），#cancel 始终保持隐藏。
   if ($('cancel')) $('cancel').classList.add('hidden');
   renderGroupRenamePreview(state);
+  renderArtboardPreview(state);
+  renderLayerCopyPreview(state);
   renderPreviews(state);
+}
+function renderLayerCopyPreview(state) {
+  const box = $('layer-copy-preview');
+  if (!box) return;
+  const items = state && state.layerCopyItems;
+  if (!state || state.mode !== 'layerCopy' || !Array.isArray(items) || !items.length) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  let activeCount = 0;
+  for (let i = 0; i < items.length; i++) if (!items[i].skipped) activeCount++;
+  const headTitle = state.layerCopyDryRun
+    ? `预览 · 共 ${items.length} 个容器（待写入 ${activeCount}）`
+    : `已处理 · 共 ${items.length} 个容器（已写入 ${activeCount}）`;
+  let rows = '';
+  for (let j = 0; j < items.length; j++) {
+    const it = items[j];
+    const cls = 'group-rename-item' + (it.skipped ? ' is-locked' : '');
+    const rightText = it.note || (it.skipped ? '跳过' : '已复制');
+    rows += `<div class="${cls}"><span class="group-rename-old" title="${escapeGroupHtml(it.targetName || '')}">${escapeGroupHtml(it.targetName || '')}</span><span class="group-rename-arrow" aria-hidden="true">→</span><span class="group-rename-new" title="${escapeGroupHtml(rightText)}">${escapeGroupHtml(rightText)}</span></div>`;
+  }
+  box.innerHTML = `<div class="group-rename-head"><span>${escapeGroupHtml(headTitle)}</span></div><div class="group-rename-list">${rows}</div>`;
+  box.classList.remove('hidden');
+}
+function renderArtboardPreview(state) {
+  const box = $('artboard-preview');
+  if (!box) return;
+  const items = state && state.artboardItems;
+  if (!state || state.mode !== 'artboard' || !Array.isArray(items) || !items.length) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  let changedCount = 0;
+  for (let i = 0; i < items.length; i++) if (items[i].changed && !items[i].skipped) changedCount++;
+  const headTitle = state.artboardDryRun
+    ? `预览 · 共 ${items.length} 项（待处理 ${changedCount}）`
+    : `已处理 · 共 ${items.length} 项（已更新 ${changedCount}）`;
+  let rows = '';
+  for (let j = 0; j < items.length; j++) {
+    const it = items[j];
+    const cls = 'group-rename-item' + (it.skipped ? ' is-locked' : (!it.changed ? ' is-unchanged' : ''));
+    const rightText = it.skipped
+      ? (it.reason === 'empty' ? '空分组（跳过）' : '已锁定（跳过）')
+      : (it.op === 'ungroup'
+        ? '转为普通分组'
+        : (`${it.width}×${it.height}`
+          + (it.scale && it.scale < 0.999 ? ` · 缩${Math.round(it.scale * 100)}%` : '')
+          + (it.targetRect ? ` @ (${it.targetRect.left},${it.targetRect.top})` : '')));
+    const leftName = it.newName || it.oldName || '';
+    rows += `<div class="${cls}"><span class="group-rename-old" title="${escapeGroupHtml(it.oldName || leftName)}">${escapeGroupHtml(leftName)}</span><span class="group-rename-arrow" aria-hidden="true">→</span><span class="group-rename-new" title="${escapeGroupHtml(rightText)}">${escapeGroupHtml(rightText)}</span></div>`;
+  }
+  box.innerHTML = `<div class="group-rename-head"><span>${escapeGroupHtml(headTitle)}</span></div><div class="group-rename-list">${rows}</div>`;
+  box.classList.remove('hidden');
 }
 function escapeGroupHtml(str) {
   return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -411,7 +523,7 @@ function paintUpscaleRows(mode) {
   const redraw = onUpscale && !!pick && pick.value === 'redraw';
   if ($('upscale-strength-row')) $('upscale-strength-row').classList.toggle('hidden', !redraw);
   // 描述框只在重绘时放出来：超分收到非空 text part 直接 400；组序号模式也不需要描述框。
-  const hidePrompt = (onUpscale && !redraw) || mode === 'groupRename';
+  const hidePrompt = (onUpscale && !redraw) || mode === 'groupRename' || mode === 'artboard' || mode === 'layerCopy';
   if ($('prompt-head')) $('prompt-head').classList.toggle('hidden', hidePrompt);
   if ($('prompt')) $('prompt').classList.toggle('hidden', hidePrompt);
   paintUpscaleNote();
@@ -576,7 +688,11 @@ function modeChanged(mode, opts) {
   if ($('extract-text-note')) $('extract-text-note').classList.toggle('hidden', mode !== 'extractText');
   if ($('group-rename-note')) $('group-rename-note').classList.toggle('hidden', mode !== 'groupRename');
   if ($('group-action-seg')) $('group-action-seg').classList.toggle('hidden', mode !== 'groupRename');
-  if ($('input-strip')) $('input-strip').classList.toggle('hidden', mode === 'groupRename');
+  if ($('artboard-note')) $('artboard-note').classList.toggle('hidden', mode !== 'artboard');
+  if ($('artboard-action-seg')) $('artboard-action-seg').classList.toggle('hidden', mode !== 'artboard');
+  if ($('layer-copy-note')) $('layer-copy-note').classList.toggle('hidden', mode !== 'layerCopy');
+  if ($('lc-source-strip')) $('lc-source-strip').classList.toggle('hidden', mode !== 'layerCopy');
+  if ($('input-strip')) $('input-strip').classList.toggle('hidden', mode === 'groupRename' || mode === 'artboard' || mode === 'layerCopy');
   if ($('group-scope-row')) $('group-scope-row').classList.toggle('hidden', mode !== 'groupRename');
   if ($('group-dir-row')) $('group-dir-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'prefix');
   if ($('group-rename-kind-row')) $('group-rename-kind-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'rename');
@@ -586,7 +702,11 @@ function modeChanged(mode, opts) {
   if ($('group-extra-row')) $('group-extra-row').classList.toggle('hidden', mode !== 'groupRename');
   if ($('group-clean-row')) $('group-clean-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'clean');
   if ($('group-preview-btn')) $('group-preview-btn').classList.toggle('hidden', mode !== 'groupRename');
+  if ($('artboard-preview-btn')) $('artboard-preview-btn').classList.toggle('hidden', mode !== 'artboard');
+  if ($('layer-copy-preview-btn')) $('layer-copy-preview-btn').classList.toggle('hidden', mode !== 'layerCopy');
   if (mode === 'groupRename' && typeof syncGroupRenameControls === 'function') syncGroupRenameControls();
+  if (typeof syncArtboardControls === 'function') syncArtboardControls();
+  if (typeof syncLayerCopyControls === 'function') syncLayerCopyControls();
   // 提示词模板行（溶图 / 选区编辑共用）：标签按模式换，内容按模式换。
   // 它是这两个模式唯一的「可选参数」，所以常显在描述框下方、不进「更多选项」。
   const kind = presetKind(mode);
@@ -653,10 +773,67 @@ function modeChanged(mode, opts) {
     StudioMotion.syncSelect($('group-dir'));
     StudioMotion.syncSelect($('group-format'));
     StudioMotion.syncSelect($('group-digits'));
+    StudioMotion.syncSelect($('ab-scope'));
+    StudioMotion.syncSelect($('ab-naming'));
+    StudioMotion.syncSelect($('ab-sort'));
+    StudioMotion.syncSelect($('ab-clean-op'));
+    StudioMotion.syncSelect($('ab-clean-scope'));
+    StudioMotion.syncSelect($('ab-size-mode'));
+    StudioMotion.syncSelect($('ab-overflow'));
+    StudioMotion.syncSelect($('ab-layout'));
+    StudioMotion.syncSelect($('ab-cols'));
+    StudioMotion.syncSelect($('ab-bg'));
+    StudioMotion.syncSelect($('ab-align'));
+    StudioMotion.syncSelect($('ab-origin-mode'));
   }
 }
 function values() {
   const mode = controller.state().mode;
+  if (mode === 'layerCopy') {
+    const lcMatchMode = $('lc-match') ? $('lc-match').value : 'name';
+    const lcRefIdx = $('lc-ref-layer') ? $('lc-ref-layer').value : '';
+    const lcRef = (lcMatchMode === 'name' && lcRefIdx !== '' && lcRefCandidates[Number(lcRefIdx)]) ? lcRefCandidates[Number(lcRefIdx)] : null;
+    return {
+      mode: 'layerCopy',
+      sourceIds: lcPickedSources.map((s) => s.id),
+      scope: $('lc-scope') ? $('lc-scope').value : 'auto',
+      place: $('lc-place') ? $('lc-place').value : 'above',
+      refLayer: lcRef,
+      matchMode: lcMatchMode,
+      nameRule: $('lc-name-rule') ? $('lc-name-rule').value : 'base',
+      missingPolicy: $('lc-missing') ? $('lc-missing').value : 'skip',
+      refKeyword: lcMatchMode === 'contains' && $('lc-ref-keyword') ? $('lc-ref-keyword').value : '',
+      refKind: $('lc-ref-kind') ? $('lc-ref-kind').value : 'any',
+      refIndex: (lcMatchMode === 'index' || lcMatchMode === 'reverse_index') && $('lc-ref-index') ? Number($('lc-ref-index').value) : undefined,
+      refDepth: $('lc-ref-depth') ? $('lc-ref-depth').value : 'direct',
+      coordMode: $('lc-coord-mode') ? $('lc-coord-mode').value : 'artboard_rel',
+      independentSO: !!($('lc-so-mode') && $('lc-so-mode').value === 'independent'),
+      stripCopy: !($('lc-strip-copy') && !$('lc-strip-copy').checked),
+      skipSourceHome: !($('lc-skip-home') && !$('lc-skip-home').checked)
+    };
+  }
+  if (mode === 'artboard') {
+    const abAct = ['convert', 'arrange', 'cleanup'].includes(artboardAction) ? artboardAction : 'convert';
+    return {
+      mode: 'artboard',
+      artboardAction: abAct,
+      artboardScope: abAct === 'cleanup' ? ($('ab-clean-scope') ? $('ab-clean-scope').value : 'selected') : ($('ab-scope') ? $('ab-scope').value : 'selected'),
+      artboardNaming: $('ab-naming') ? $('ab-naming').value : 'keep',
+      artboardSort: $('ab-sort') ? $('ab-sort').value : 'top_down',
+      artboardSizeMode: $('ab-size-mode') ? $('ab-size-mode').value : 'base_layer',
+      artboardOverflow: $('ab-overflow') ? $('ab-overflow').value : 'crop_center',
+      artboardLayout: $('ab-layout') ? $('ab-layout').value : 'grid',
+      artboardCols: $('ab-cols') ? Number($('ab-cols').value) : 3,
+      artboardGapX: $('ab-gap-x') ? Number($('ab-gap-x').value) : 100,
+      artboardGapY: $('ab-gap-y') ? Number($('ab-gap-y').value) : 100,
+      artboardAlign: $('ab-align') ? $('ab-align').value : 'top',
+      artboardOriginMode: $('ab-origin-mode') ? $('ab-origin-mode').value : 'first',
+      artboardOriginX: $('ab-ox') ? Number($('ab-ox').value) : 100,
+      artboardOriginY: $('ab-oy') ? Number($('ab-oy').value) : 100,
+      artboardBg: $('ab-bg') ? $('ab-bg').value : 'white',
+      artboardCleanOp: $('ab-clean-op') ? $('ab-clean-op').value : 'fit'
+    };
+  }
   if (mode === 'groupRename') {
     const gAct = ['prefix', 'rename', 'clean'].includes(groupAction) ? groupAction : 'prefix';
     const gDirEl = gAct === 'rename' ? $('group-rename-dir') : $('group-dir');
@@ -957,8 +1134,8 @@ async function selectActiveRoute(channelId, model) {
 function repaintProvider() {
   const mode = controller.state().mode;
   if (!lastChannelView) {
-    if (mode === 'groupRename') {
-      renderRouteSwitcher($('route-switcher'), null, 'groupRename', lastCtx, {});
+    if (mode === 'groupRename' || mode === 'artboard' || mode === 'layerCopy') {
+      renderRouteSwitcher($('route-switcher'), null, mode, lastCtx, {});
     } else if (lastProviderError) {
       paintProvider(lastProviderError.label, lastProviderError.detail, lastProviderError.tone);
     }
@@ -1461,9 +1638,312 @@ $('run').addEventListener('click', () => {
   controller.run(values()).catch(showError);
 });
 let groupAction = 'prefix';
+let artboardAction = 'convert';
+let lcPickedSources = [];
+let lcRefCandidates = [];
+let lcTargetSummary = '';
+function updateLayerCopyStrip() {
+  if ($('lc-src-label')) $('lc-src-label').classList.toggle('is-on', lcPickedSources.length > 0);
+  if ($('lc-src-hint')) {
+    if (!lcPickedSources.length) {
+      $('lc-src-hint').textContent = '未拾取 · 选组或智能对象';
+      $('lc-src-hint').title = '';
+    } else {
+      const names = lcPickedSources.map((s) => s.name).join(' · ');
+      $('lc-src-hint').textContent = `已拾取 ${lcPickedSources.length} 项：${names}`;
+      $('lc-src-hint').title = names;
+    }
+  }
+  if ($('lc-tgt-label')) $('lc-tgt-label').classList.toggle('is-on', lcRefCandidates.length > 0 || !!lcTargetSummary);
+  if ($('lc-tgt-hint')) {
+    $('lc-tgt-hint').textContent = lcTargetSummary || '未选默认全部画板/分组';
+    $('lc-tgt-hint').title = lcTargetSummary || '';
+  }
+}
+function populateLcRefSelect(candidates, preferredId) {
+  const sel = $('lc-ref-layer');
+  if (!sel) return;
+  const prevObj = sel.value !== '' && lcRefCandidates[Number(sel.value)] ? lcRefCandidates[Number(sel.value)] : null;
+  lcRefCandidates = Array.isArray(candidates) ? candidates : [];
+  sel.innerHTML = '';
+  if (!lcRefCandidates.length) {
+    const emptyOpt = document.createElement('option');
+    emptyOpt.value = '';
+    emptyOpt.textContent = '请先点「扫目标」';
+    sel.appendChild(emptyOpt);
+    if (typeof StudioMotion !== 'undefined' && StudioMotion.syncSelect) StudioMotion.syncSelect(sel);
+    return;
+  }
+  const isExactRule = !!($('lc-name-rule') && $('lc-name-rule').value === 'exact');
+  let pickIdx = 0;
+  for (let i = 0; i < lcRefCandidates.length; i++) {
+    const c = lcRefCandidates[i];
+    const opt = document.createElement('option');
+    opt.value = String(i);
+    const prefix = c.depth > 0 ? '└ '.repeat(c.depth) : '';
+    const dispName = (!isExactRule && c.hasCopyVariant && c.baseName) ? c.baseName : c.name;
+    const tag = c.kind === 'group' ? ' [组]' : (c.kind === 'smartObject' ? ' [智能对象]' : '');
+    const hitText = (!isExactRule && c.totalTargets > 1 && typeof c.hitCount === 'number') ? `（${c.hitCount}/${c.totalTargets}）` : '';
+    opt.textContent = prefix + dispName + tag + hitText;
+    sel.appendChild(opt);
+    if (preferredId !== undefined && preferredId !== null && String(c.id) === String(preferredId)) {
+      pickIdx = i;
+    } else if (prevObj && (String(c.id) === String(prevObj.id) || (c.baseName && prevObj.baseName && c.baseName === prevObj.baseName && c.depth === prevObj.depth) || (c.name && c.name === prevObj.name && c.depth === prevObj.depth))) {
+      pickIdx = i;
+    }
+  }
+  sel.value = String(pickIdx);
+  if (typeof StudioMotion !== 'undefined' && StudioMotion.syncSelect) StudioMotion.syncSelect(sel);
+}
+function scanLayerCopyTargets(quiet) {
+  if (!host || !host.scanLayerCopyTargets) return Promise.resolve();
+  const scanBtn = $('lc-scan-btn');
+  if (scanBtn) { scanBtn.disabled = true; if (!quiet) scanBtn.textContent = '扫描中…'; }
+  const opts = {
+    sourceIds: lcPickedSources.map((s) => s.id),
+    scope: $('lc-scope') ? $('lc-scope').value : 'auto'
+  };
+  return host.scanLayerCopyTargets(opts).then((res) => {
+    if (scanBtn) { scanBtn.disabled = false; scanBtn.textContent = '扫目标'; }
+    const r = res || {};
+    const count = Number(r.targetCount || 0);
+    const kindNoun = r.targetKind === 'artboard' ? '画板' : (r.targetKind === 'group' ? '分组' : '容器');
+    const firstName = r.firstTargetName || '';
+    const modeHint = r.hasExplicitSelected ? '已选' : '默认全';
+    lcTargetSummary = count > 0
+      ? `${modeHint} ${count} 个${kindNoun}${firstName ? `（首项：${firstName}）` : ''}`
+      : '未找到可用目标分组或画板';
+    populateLcRefSelect(r.refCandidates || [], r.selectedRefId);
+    updateLayerCopyStrip();
+    updateRunButton();
+    if (!quiet && $('status')) {
+      $('status').className = count > 0 ? 'status ok' : 'status warn';
+      $('status').textContent = count > 0
+        ? `已扫描 ${count} 个目标${kindNoun}，参考层共 ${r.refCandidates ? r.refCandidates.length : 0} 项。`
+        : '当前范围内没有找到可用的目标分组或画板。';
+    }
+  }, (error) => {
+    if (scanBtn) { scanBtn.disabled = false; scanBtn.textContent = '扫目标'; }
+    if (!quiet) showError(error);
+  });
+}
+function pickLayerCopySources() {
+  if (!host || !host.pickLayerCopySources) return;
+  const pickBtn = $('lc-pick-btn');
+  if (pickBtn) { pickBtn.disabled = true; pickBtn.textContent = '拾取中…'; }
+  host.pickLayerCopySources().then((res) => {
+    if (pickBtn) { pickBtn.disabled = false; pickBtn.textContent = '拾取源'; }
+    const list = (res && Array.isArray(res.sources)) ? res.sources : [];
+    lcPickedSources = list;
+    updateLayerCopyStrip();
+    updateRunButton();
+    if ($('status')) {
+      const skipNote = (res && res.skippedInvalid) ? `（已忽略 ${res.skippedInvalid} 项非组/非智能对象）` : '';
+      $('status').className = 'status ok';
+      $('status').textContent = `已拾取 ${list.length} 项源图层${skipNote}；请选中目标分组/画板（或留空默认全部）后执行。`;
+    }
+    scanLayerCopyTargets(true);
+  }, (error) => {
+    if (pickBtn) { pickBtn.disabled = false; pickBtn.textContent = '拾取源'; }
+    showError(error);
+  });
+}
+function syncLayerCopyControls() {
+  const onLc = controller.state().mode === 'layerCopy';
+  const place = $('lc-place') ? $('lc-place').value : 'above';
+  const scope = $('lc-scope') ? $('lc-scope').value : 'auto';
+  const matchMode = $('lc-match') ? $('lc-match').value : 'name';
+  const needRef = place === 'above' || place === 'below';
+  const isName = matchMode === 'name';
+  const isContains = matchMode === 'contains';
+  const isIndex = matchMode === 'index' || matchMode === 'reverse_index';
+  if (!isName && $('lc-missing') && $('lc-missing').value === 'index_fallback') {
+    $('lc-missing').value = 'skip';
+  }
+  if ($('lc-missing-index-opt')) {
+    $('lc-missing-index-opt').classList.toggle('hidden', !isName);
+    $('lc-missing-index-opt').disabled = !isName;
+  }
+  if ($('lc-place-row')) $('lc-place-row').classList.toggle('hidden', !onLc);
+  if ($('lc-so-mode-row')) $('lc-so-mode-row').classList.toggle('hidden', !onLc);
+  if ($('lc-target-row')) $('lc-target-row').classList.toggle('hidden', !(onLc && needRef));
+  if ($('lc-ref-layer-row')) $('lc-ref-layer-row').classList.toggle('hidden', !isName);
+  if ($('lc-ref-keyword-row')) $('lc-ref-keyword-row').classList.toggle('hidden', !isContains);
+  if ($('lc-ref-index-row')) $('lc-ref-index-row').classList.toggle('hidden', !isIndex);
+  if ($('lc-ref-index-label')) $('lc-ref-index-label').textContent = matchMode === 'reverse_index' ? '从下数倒数第几层' : '从上数第几层';
+  if ($('lc-more')) $('lc-more').classList.toggle('hidden', !onLc);
+  if ($('lc-scope-row')) $('lc-scope-row').classList.toggle('hidden', !onLc);
+  if ($('lc-missing-row')) $('lc-missing-row').classList.toggle('hidden', !(onLc && needRef));
+  if ($('lc-name-rule-row')) $('lc-name-rule-row').classList.toggle('hidden', !(onLc && needRef && isName));
+  if ($('lc-ref-kind-row')) $('lc-ref-kind-row').classList.toggle('hidden', !(onLc && needRef && isContains));
+  if ($('lc-ref-depth-row')) $('lc-ref-depth-row').classList.toggle('hidden', !(onLc && needRef && isIndex));
+  if ($('lc-coord-mode-row')) $('lc-coord-mode-row').classList.toggle('hidden', !onLc);
+  if ($('lc-strip-copy-row')) $('lc-strip-copy-row').classList.toggle('hidden', !onLc);
+  if ($('lc-skip-home-row')) $('lc-skip-home-row').classList.toggle('hidden', !(onLc && scope === 'auto'));
+  updateLayerCopyStrip();
+  syncParamRowPacking();
+  hideEmptyParamRow();
+  updateRunButton();
+  if (onLc && typeof StudioMotion !== 'undefined' && StudioMotion.syncSelect) {
+    StudioMotion.syncSelect($('lc-scope'));
+    StudioMotion.syncSelect($('lc-place'));
+    StudioMotion.syncSelect($('lc-match'));
+    StudioMotion.syncSelect($('lc-missing'));
+    StudioMotion.syncSelect($('lc-ref-layer'));
+    StudioMotion.syncSelect($('lc-name-rule'));
+    StudioMotion.syncSelect($('lc-ref-kind'));
+    StudioMotion.syncSelect($('lc-ref-depth'));
+    StudioMotion.syncSelect($('lc-coord-mode'));
+    StudioMotion.syncSelect($('lc-so-mode'));
+  }
+}
+if ($('lc-pick-btn')) $('lc-pick-btn').addEventListener('click', pickLayerCopySources);
+if ($('lc-scan-btn')) $('lc-scan-btn').addEventListener('click', () => { scanLayerCopyTargets(false); });
+if ($('lc-place')) $('lc-place').addEventListener('change', syncLayerCopyControls);
+if ($('lc-match')) $('lc-match').addEventListener('change', syncLayerCopyControls);
+if ($('lc-missing')) $('lc-missing').addEventListener('change', updateRunButton);
+if ($('lc-ref-layer')) $('lc-ref-layer').addEventListener('change', updateRunButton);
+if ($('lc-name-rule')) $('lc-name-rule').addEventListener('change', () => { populateLcRefSelect(lcRefCandidates); updateRunButton(); });
+if ($('lc-ref-keyword')) $('lc-ref-keyword').addEventListener('input', updateRunButton);
+if ($('lc-ref-index')) $('lc-ref-index').addEventListener('input', updateRunButton);
+if ($('lc-scope')) $('lc-scope').addEventListener('change', () => { syncLayerCopyControls(); scanLayerCopyTargets(true); });
+if ($('layer-copy-preview-btn')) $('layer-copy-preview-btn').addEventListener('click', () => {
+  controller.run({ ...values(), dryRun: true }).catch(showError);
+});
 if ($('group-preview-btn')) $('group-preview-btn').addEventListener('click', () => {
   controller.run({ ...values(), dryRun: true }).catch(showError);
 });
+if ($('artboard-preview-btn')) $('artboard-preview-btn').addEventListener('click', () => {
+  controller.run({ ...values(), dryRun: true }).catch(showError);
+});
+function syncArtboardControls() {
+  const onAb = controller.state().mode === 'artboard';
+  const isConvert = artboardAction === 'convert';
+  const isArrange = artboardAction === 'arrange';
+  const isCleanup = artboardAction === 'cleanup';
+  const cleanOp = $('ab-clean-op') ? $('ab-clean-op').value : 'fit';
+  const sizeMode = $('ab-size-mode') ? $('ab-size-mode').value : 'base_layer';
+  let layout = $('ab-layout') ? $('ab-layout').value : 'grid';
+  const originMode = $('ab-origin-mode') ? $('ab-origin-mode').value : 'first';
+
+  if ($('artboard-action-seg')) {
+    const abBtns = $('artboard-action-seg').querySelectorAll('.seg[data-artboard-action]');
+    for (let bi = 0; bi < abBtns.length; bi++) {
+      abBtns[bi].classList.toggle('active', abBtns[bi].getAttribute('data-artboard-action') === artboardAction);
+    }
+    if (onAb && typeof StudioMotion !== 'undefined' && StudioMotion.syncThumb) {
+      StudioMotion.syncThumb($('artboard-action-seg'), true);
+    }
+  }
+
+  if ($('ab-scope-row')) $('ab-scope-row').classList.toggle('hidden', !onAb || isCleanup);
+  if ($('ab-scope-label')) $('ab-scope-label').textContent = isArrange ? '排列对象' : '作用范围';
+  if ($('ab-scope') && $('ab-scope').options.length >= 2) {
+    $('ab-scope').options[0].text = isArrange ? '选中画板' : '选中分组';
+    $('ab-scope').options[1].text = isArrange ? '全部画板' : '全部顶层分组';
+  }
+  if ($('ab-naming-row')) $('ab-naming-row').classList.toggle('hidden', !(onAb && isConvert));
+  if ($('ab-sort-row')) $('ab-sort-row').classList.toggle('hidden', !(onAb && isArrange));
+  if ($('ab-clean-op-row')) $('ab-clean-op-row').classList.toggle('hidden', !(onAb && isCleanup));
+  if ($('ab-clean-scope-row')) $('ab-clean-scope-row').classList.toggle('hidden', !(onAb && isCleanup));
+
+  if (isArrange && layout === 'keep' && $('ab-layout')) {
+    $('ab-layout').value = 'grid';
+    layout = 'grid';
+  }
+  if ($('ab-layout-keep')) {
+    $('ab-layout-keep').classList.toggle('hidden', !isConvert);
+    $('ab-layout-keep').disabled = !isConvert;
+  }
+
+  const showOverflow = onAb && ((isConvert && sizeMode === 'inherit') || (isCleanup && cleanOp === 'inherit'));
+  const showBg = onAb && isConvert;
+  const showCols = onAb && !isCleanup && (layout === 'grid' || layout === 'custom');
+  const showGaps = onAb && !isCleanup && layout !== 'keep';
+  const showGapX = showGaps && layout !== 'col';
+  const showGapY = showGaps && layout !== 'row';
+  const showAlign = showGaps && !(isConvert && sizeMode === 'inherit');
+  const showCustom = onAb && !isCleanup && layout === 'custom';
+  const showManual = showCustom && originMode === 'manual';
+
+  if ($('ab-align') && $('ab-align').options.length >= 3) {
+    const aOpts = $('ab-align').options;
+    if (layout === 'col') {
+      aOpts[0].text = '左对齐';
+      aOpts[1].text = '水平居中';
+      aOpts[2].text = '右对齐';
+    } else {
+      aOpts[0].text = '顶对齐';
+      aOpts[1].text = '垂直居中';
+      aOpts[2].text = '底对齐';
+    }
+  }
+
+  // 严格保证每排最多 2 列（左 .wide 1.35fr | 右 1fr），消除三列错位
+  const sizeRow = $('ab-size-row');
+  const layoutRow = $('ab-layout-row');
+  const gapsRow = $('ab-gaps-row');
+  const customRow = $('ab-custom-row');
+  const bgNode = $('ab-bg-row');
+  const alignNode = $('ab-align-row');
+
+  if (bgNode) {
+    bgNode.classList.toggle('hidden', !showBg);
+    if (isConvert && sizeMode === 'base_layer' && sizeRow) sizeRow.appendChild(bgNode);
+    else if (isConvert && sizeMode === 'inherit' && !showCols && layoutRow) layoutRow.appendChild(bgNode);
+    else if (customRow) customRow.appendChild(bgNode);
+  }
+  if (alignNode) {
+    alignNode.classList.toggle('hidden', !showAlign);
+    if (!showCols && showAlign && layoutRow) layoutRow.appendChild(alignNode);
+    else if (customRow) customRow.appendChild(alignNode);
+  }
+
+  if (sizeRow) sizeRow.classList.toggle('hidden', !(onAb && (isConvert || (isCleanup && cleanOp === 'inherit'))));
+  if ($('ab-size-mode-row')) $('ab-size-mode-row').classList.toggle('hidden', !isConvert);
+  if ($('ab-overflow-row')) $('ab-overflow-row').classList.toggle('hidden', !showOverflow);
+
+  if (layoutRow) layoutRow.classList.toggle('hidden', !(onAb && !isCleanup));
+  if ($('ab-cols-row')) $('ab-cols-row').classList.toggle('hidden', !showCols);
+
+  if (gapsRow) gapsRow.classList.toggle('hidden', !(showGapX || showGapY));
+  if ($('ab-gap-x-row')) $('ab-gap-x-row').classList.toggle('hidden', !showGapX);
+  if ($('ab-gap-y-row')) $('ab-gap-y-row').classList.toggle('hidden', !showGapY);
+
+  const row5HasBg = bgNode && bgNode.parentNode === customRow && showBg;
+  const row5HasAlign = alignNode && alignNode.parentNode === customRow && showAlign;
+  if ($('ab-origin-row')) $('ab-origin-row').classList.toggle('hidden', !showCustom);
+  if (customRow) customRow.classList.toggle('hidden', !(showCustom || row5HasBg || row5HasAlign));
+
+  if ($('ab-manual-row')) $('ab-manual-row').classList.toggle('hidden', !showManual);
+  if ($('ab-ox-row')) $('ab-ox-row').classList.toggle('hidden', !showManual);
+  if ($('ab-oy-row')) $('ab-oy-row').classList.toggle('hidden', !showManual);
+
+  syncParamRowPacking();
+  hideEmptyParamRow();
+  updateRunButton();
+  if (onAb && typeof StudioMotion !== 'undefined' && StudioMotion.syncSelect) {
+    StudioMotion.syncSelect($('ab-scope'));
+    StudioMotion.syncSelect($('ab-layout'));
+    StudioMotion.syncSelect($('ab-align'));
+    StudioMotion.syncSelect($('ab-bg'));
+  }
+}
+if ($('artboard-action-seg')) {
+  $('artboard-action-seg').addEventListener('click', (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('.seg[data-artboard-action]') : null;
+    if (!btn || !$('artboard-action-seg').contains(btn)) return;
+    const rawAct = btn.getAttribute('data-artboard-action');
+    const next = ['convert', 'arrange', 'cleanup'].includes(rawAct) ? rawAct : 'convert';
+    if (next === artboardAction) return;
+    artboardAction = next;
+    syncArtboardControls();
+  });
+}
+if ($('ab-clean-op')) $('ab-clean-op').addEventListener('change', syncArtboardControls);
+if ($('ab-size-mode')) $('ab-size-mode').addEventListener('change', syncArtboardControls);
+if ($('ab-layout')) $('ab-layout').addEventListener('change', syncArtboardControls);
+if ($('ab-origin-mode')) $('ab-origin-mode').addEventListener('change', syncArtboardControls);
 function syncGroupRenameControls() {
   const cleanOnly = groupAction === 'clean';
   const prefixOnly = groupAction === 'prefix';

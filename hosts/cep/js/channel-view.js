@@ -14,7 +14,7 @@
   //   + .model-pick-track 模型点亮轨 + 自定义模型 ID + 删除渠道。
 
   var CONTROLS = ['base-url', 'openai-key', 'channel-name', 'new-model-id', 'add-model-btn', 'delete-channel-btn', 'bfl-key', 'bfl-base-url', 'bfl-name', 'save-channel'];
-  var PANEL_VERSION = '1.27.1';
+  var PANEL_VERSION = '1.28.0';
   var DEFAULT_CHANNEL_NAME = 'Gemini';
   var DEFAULT_BFL_NAME = 'FLUX';
   var LARGE_EXPAND_PIXELS = 3 * 1048576;
@@ -639,6 +639,18 @@
         + '<span class="route-readout-tag">免服务 · 零扣费</span></div>';
       return;
     }
+    if (mode === 'artboard') {
+      container.innerHTML = '<div class="route-readout ok is-static" title="纯本地 Photoshop 画板批处理，无需本地服务与云端额度">'
+        + '<span class="route-readout-name">本地脚本 · 画板批处理</span>'
+        + '<span class="route-readout-tag">免服务 · 零扣费</span></div>';
+      return;
+    }
+    if (mode === 'layerCopy') {
+      container.innerHTML = '<div class="route-readout ok is-static" title="纯本地 Photoshop 图层定点复制，无需本地服务与云端额度">'
+        + '<span class="route-readout-name">本地脚本 · 定点复制</span>'
+        + '<span class="route-readout-tag">免服务 · 零扣费</span></div>';
+      return;
+    }
     var cb = callbacks || {};
     var onSelect = typeof cb.onSelect === 'function' ? cb.onSelect : function () {};
     var onOpenSettings = typeof cb.onOpenSettings === 'function' ? cb.onOpenSettings : function () {};
@@ -815,7 +827,7 @@
   // 返回空串表示可执行；非空字符串可直接作为置灰主按钮的明确提示。
   var NATIVE_ONLY_TOOLS = { remove: '消除', text: '换字', translate: '翻译' };
   function operationBlockReason(view, mode, presetTool, layerDepth) {
-    if (mode === 'groupRename') return '';
+    if (mode === 'groupRename' || mode === 'artboard' || mode === 'layerCopy') return '';
     if (!view || !view.gemini) return '';
     var caps = view.gemini.caps;
     var proto = String(view.gemini.protocol || '').toLowerCase();

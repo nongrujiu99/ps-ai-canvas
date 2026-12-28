@@ -278,10 +278,10 @@ test('前后端与两端清单版本号五处完全一致', () => {
   assert.equal(PANEL_VERSION, rootPkg, 'channel-view.js 的 PANEL_VERSION 与根 package.json 版本不一致');
 });
 
-test('顶部功能入口为 4×2 独立图标按键（18 项一级直达 + 自动更多折叠），无二级 #edit-submode 条', () => {
+test('顶部功能入口为 4×2 独立图标按键（20 项一级直达 + 自动更多折叠），无二级 #edit-submode 条', () => {
   const expectedTools = [
     'edit', 'retouch', 'portrait', 'blend', 'expand', 'upscale', 'cutout', 'decompose',
-    'remove', 'scene', 'grade', 'relight', 'restore', 'text', 'translate', 'extractText', 'variation', 'groupRename'
+    'remove', 'scene', 'grade', 'relight', 'restore', 'text', 'translate', 'extractText', 'variation', 'groupRename', 'artboard', 'layerCopy'
   ];
   assert.match(css, /\.modes\{[^}]*grid-template-columns:repeat\(4,1fr\)/, '.modes 应为 4 列独立按钮网格');
   for (const host of ['cep', 'uxp']) {
@@ -289,7 +289,7 @@ test('顶部功能入口为 4×2 独立图标按键（18 项一级直达 + 自�
     const nav = html.match(/<nav class="modes"[^>]*>([\s\S]*?)<\/nav>/);
     assert.ok(nav, host + ' 缺少 .modes 导航区');
     const ids = [...nav[1].matchAll(/data-tool-id="([^"]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(ids, expectedTools, host + ' 的 18 个独立功能入口顺序或 ID 不匹配');
+    assert.deepEqual(ids, expectedTools, host + ' 的 19 个独立功能入口顺序或 ID 不匹配');
     assert.equal(html.includes('id="edit-submode"'), false, host + ' 不应保留已合并升级的二级 #edit-submode');
   }
 });
@@ -546,5 +546,88 @@ test('图层组批处理模式 groupRename 控件与预览区在两端及模板�
       label + ' 的 syncGroupRenameControls 必须在「批量加序号」下隐藏 #group-clean-row，仅在「批量去前后缀」显示');
     assert.match(src, /groupStripCopy:\s*groupAction === 'clean'/,
       label + ' 的 values() 仅在「批量去前后缀」开启 groupStripCopy，不在「批量加序号」重复清理拷贝后缀');
+  }
+});
+
+test('画板批处理模式 artboard 控件与预览区在两端及模板中完整一致，且保持默认 100px 间距与无效项隐藏联动', () => {
+  const artboardIds = [
+    'artboard-note', 'artboard-action-seg', 'ab-scope-row', 'ab-scope', 'ab-naming-row', 'ab-naming',
+    'ab-sort-row', 'ab-sort', 'ab-clean-op-row', 'ab-clean-op', 'ab-clean-scope-row', 'ab-clean-scope',
+    'ab-size-row', 'ab-size-mode-row', 'ab-size-mode', 'ab-overflow-row', 'ab-overflow',
+    'ab-layout-row', 'ab-layout-wrap', 'ab-layout', 'ab-layout-keep', 'ab-cols-row', 'ab-cols', 'ab-bg-row', 'ab-bg',
+    'ab-gaps-row', 'ab-gap-x-row', 'ab-gap-x', 'ab-gap-y-row', 'ab-gap-y', 'ab-align-row', 'ab-align',
+    'ab-custom-row', 'ab-origin-row', 'ab-origin-mode', 'ab-manual-row', 'ab-ox-row', 'ab-ox', 'ab-oy-row', 'ab-oy',
+    'artboard-preview-btn', 'artboard-preview'
+  ];
+  for (const [name, fp] of [
+    ['CEP', path.join(root, 'cep', 'index.html')],
+    ['UXP', path.join(root, 'uxp', 'index.html')],
+    ['骨架', path.join(root, '..', 'docs', 'ui-template', 'skeleton.html')],
+    ['live.html', path.join(root, '..', 'preview', 'live.html')]
+  ]) {
+    const html = fs.readFileSync(fp, 'utf8');
+    for (const id of artboardIds) {
+      assert.ok(html.includes('id="' + id + '"'), name + ' 缺少 #' + id);
+    }
+    assert.match(html, /id="artboard-action-seg"[^>]*data-count="3"/, name + ' 的 #artboard-action-seg 必须为 3 段操作');
+    assert.match(html, /id="ab-gap-x"[^>]*value="100"/, name + ' 的 #ab-gap-x 默认间距应为 100px');
+    assert.match(html, /id="ab-gap-y"[^>]*value="100"/, name + ' 的 #ab-gap-y 默认间距应为 100px');
+    assert.equal(html.includes('ab-padding'), false, name + ' 不应包含已移除的边距留白控件');
+    for (const wideId of ['ab-scope-row', 'ab-clean-op-row', 'ab-size-mode-row', 'ab-layout-wrap', 'ab-gap-x-row', 'ab-origin-row', 'ab-ox-row']) {
+      assert.match(html, new RegExp('id="' + wideId + '"[^>]*class="wide\\b'),
+        name + ' 的 #' + wideId + ' 必须带 .wide 与左列中缝对齐');
+    }
+  }
+  const cepMain = fs.readFileSync(path.join(root, 'cep', 'js', 'main.js'), 'utf8');
+  const uxpMain = fs.readFileSync(path.join(root, 'uxp', 'src', 'main.js'), 'utf8');
+  for (const [label, src] of [['CEP', cepMain], ['UXP', uxpMain]]) {
+    assert.match(src, /const showAlign = showGaps && !\(isConvert && sizeMode === 'inherit'\)|var showAlign = showGaps && !\(isConvert && sizeMode === 'inherit'\)/,
+      label + ' 的 syncArtboardControls 必须在「继承文档/首画板」时隐藏对齐基准');
+    assert.match(src, /layout === 'col'[\s\S]*左对齐/,
+      label + ' 的 syncArtboardControls 在纵向单列时应切为左/中/右对齐文案');
+    assert.match(src, /#ab-bg-row[\s\S]*#ab-align-row|ab-bg-row[\s\S]*ab-align-row/,
+      label + ' 的 syncArtboardControls 必须动态重排 #ab-bg-row 与 #ab-align-row 维持两列中缝对齐');
+  }
+});
+
+test('定点复制模式 layerCopy 控件与预览区在两端及模板中完整一致，且保持两列中缝对齐与选项规范', () => {
+  const lcIds = [
+    'layer-copy-note', 'lc-source-strip', 'lc-src-label', 'lc-src-hint', 'lc-pick-btn',
+    'lc-tgt-label', 'lc-tgt-hint', 'lc-scan-btn', 'lc-place-row', 'lc-place', 'lc-so-mode-row', 'lc-so-mode',
+    'lc-target-row', 'lc-ref-layer-row', 'lc-ref-layer', 'lc-ref-keyword-row', 'lc-ref-keyword',
+    'lc-ref-index-row', 'lc-ref-index-label', 'lc-ref-index', 'lc-match-row', 'lc-match',
+    'lc-more', 'lc-scope-row', 'lc-scope', 'lc-missing-row', 'lc-missing', 'lc-missing-index-opt',
+    'lc-name-rule-row', 'lc-name-rule', 'lc-ref-kind-row', 'lc-ref-kind', 'lc-ref-depth-row', 'lc-ref-depth',
+    'lc-coord-mode-row', 'lc-coord-mode', 'lc-strip-copy-row', 'lc-strip-copy', 'lc-skip-home-row', 'lc-skip-home',
+    'layer-copy-preview-btn', 'layer-copy-preview'
+  ];
+  for (const [name, fp] of [
+    ['CEP', path.join(root, 'cep', 'index.html')],
+    ['UXP', path.join(root, 'uxp', 'index.html')],
+    ['骨架', path.join(root, '..', 'docs', 'ui-template', 'skeleton.html')],
+    ['live.html', path.join(root, '..', 'preview', 'live.html')]
+  ]) {
+    const html = fs.readFileSync(fp, 'utf8');
+    for (const id of lcIds) {
+      assert.ok(html.includes('id="' + id + '"'), name + ' 缺少 #' + id);
+    }
+    for (const wideId of ['lc-place-row', 'lc-ref-layer-row', 'lc-ref-keyword-row', 'lc-ref-index-row']) {
+      assert.match(html, new RegExp('id="' + wideId + '"[^>]*class="[^"]*\\bwide\\b'),
+        name + ' 的 #' + wideId + ' 必须带 .wide 与左列中缝对齐');
+    }
+    assert.match(html, /<details id="lc-more"[^>]*>\s*<summary>[^<]+<\/summary>\s*<div class="advanced-fields">/,
+      name + ' 必须将低频定点复制参数收进默认折叠的 #lc-more .advanced-fields');
+  }
+  assert.match(css, /\.advanced-fields \.ui-select\{flex:none;width:136px\}/,
+    'panel.css 的 .advanced-fields .ui-select 必须锁定固定右列宽，防止撑满整行把左侧标签挤成竖排');
+  assert.match(css, /\.advanced-fields label>span\{[^}]*white-space:nowrap/,
+    'panel.css 的 .advanced-fields label>span 必须禁止折行，避免标签竖排重叠');
+  const cepMain = fs.readFileSync(path.join(root, 'cep', 'js', 'main.js'), 'utf8');
+  const uxpMain = fs.readFileSync(path.join(root, 'uxp', 'src', 'main.js'), 'utf8');
+  for (const [label, src] of [['CEP', cepMain], ['UXP', uxpMain]]) {
+    assert.match(src, /function syncLayerCopyControls\(\)/, label + ' 缺少 syncLayerCopyControls');
+    assert.match(src, /function pickLayerCopySources\(\)/, label + ' 缺少 pickLayerCopySources');
+    assert.match(src, /function scanLayerCopyTargets\(/, label + ' 缺少 scanLayerCopyTargets');
+    assert.match(src, /lc-missing-index-opt/, label + ' 必须在从上/下数层序模式下隐藏无效的「按同层序兜底」选项');
   }
 });

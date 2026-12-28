@@ -165,6 +165,7 @@
 
     for (var i = 0; i < sel.options.length; i++) {
       (function (opt, idx) {
+        if (opt.hidden || (opt.classList && opt.classList.contains('hidden'))) return;
         var btn = document.createElement('button');
         btn.type = 'button';
         var isAction = opt.value === '__save__' || opt.value === '__delete__';

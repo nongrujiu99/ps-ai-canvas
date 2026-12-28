@@ -367,11 +367,21 @@ test('operationBlockReason blocks cutout/decompose without transparent cap and u
   assert.match(operationBlockReason(flashNative, 'extractText', '', 'bg_subject_text'), /香蕉 3/, '含主体分层需要透明底能力');
   assert.equal(operationBlockReason(nb3Native, 'extractText', '', 'bg_subject_text'), '');
   assert.equal(operationBlockReason(gptOpenAi, 'groupRename'), '', '纯本地组序号模式不受云端渠道协议限制');
+  assert.equal(operationBlockReason(gptOpenAi, 'artboard'), '', '纯本地画板模式不受云端渠道协议限制');
+  assert.equal(operationBlockReason(gptOpenAi, 'layerCopy'), '', '纯本地定点复制模式不受云端渠道协议限制');
 });
 
-test('renderRouteSwitcher renders local script readout for groupRename even when service is offline', () => {
+test('renderRouteSwitcher renders local script readout for groupRename, artboard and layerCopy even when service is offline', () => {
   const container = { innerHTML: '', querySelector() { return null; }, querySelectorAll() { return []; } };
   renderRouteSwitcher(container, null, 'groupRename', null, {});
   assert.match(container.innerHTML, /本地脚本 · 图层组批处理/);
+  assert.match(container.innerHTML, /免服务 · 零扣费/);
+
+  renderRouteSwitcher(container, null, 'artboard', null, {});
+  assert.match(container.innerHTML, /本地脚本 · 画板批处理/);
+  assert.match(container.innerHTML, /免服务 · 零扣费/);
+
+  renderRouteSwitcher(container, null, 'layerCopy', null, {});
+  assert.match(container.innerHTML, /本地脚本 · 定点复制/);
   assert.match(container.innerHTML, /免服务 · 零扣费/);
 });

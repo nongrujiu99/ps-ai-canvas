@@ -6,7 +6,7 @@
   'use strict';
 
   function scriptCall(name, args) {
-    if (!/^(inspect|capture|captureLayerRef|apply|applyLayers|applyTextLayers|openSeparate|renameLayerGroups)$/.test(name)) throw new Error('Invalid bridge method');
+    if (!/^(inspect|capture|captureLayerRef|apply|applyLayers|applyTextLayers|openSeparate|renameLayerGroups|batchArtboards|pickLayerCopySources|scanLayerCopyTargets|copyLayersToTargets)$/.test(name)) throw new Error('Invalid bridge method');
     return 'Studio.' + name + '(' + args.map(function (arg) { return JSON.stringify(arg); }).join(',') + ')';
   }
   function hashText(str) {
@@ -239,6 +239,18 @@
       },
       renameLayerGroups: function (options) {
         return invoke('renameLayerGroups', [options || {}], 180000);
+      },
+      batchArtboards: function (options) {
+        return invoke('batchArtboards', [options || {}], 180000);
+      },
+      pickLayerCopySources: function () {
+        return invoke('pickLayerCopySources', [], 60000);
+      },
+      scanLayerCopyTargets: function (options) {
+        return invoke('scanLayerCopyTargets', [options || {}], 60000);
+      },
+      copyLayersToTargets: function (options) {
+        return invoke('copyLayersToTargets', [options || {}], 180000);
       }
     };
   }

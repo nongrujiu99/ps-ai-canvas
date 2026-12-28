@@ -313,3 +313,307 @@ test('UXP renameLayerGroups handles top/nested/active, skips locked groups, work
   assert.equal(artChild.name, '图层 2');
   assert.equal(bgLayer.name, '背景');
 });
+
+test('UXP batchArtboards supports multi-selection convert by base layer, grid arrange, ungroup cleanup, and single modal', async () => {
+  const s = scene({ mode: 'RGB', depth: 'EIGHT' });
+  let modals = 0;
+  s.core.executeAsModal = async (fn) => { modals++; return fn(); };
+  s.constants.LayerKind = { GROUP: 'GROUP' };
+
+  const mkGroup = (id, name, children, locked) => ({
+    id,
+    name,
+    kind: 'GROUP',
+    allLocked: !!locked,
+    isArtboard: false,
+    layers: children,
+    get bounds() {
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      for (const c of this.layers) {
+        left = Math.min(left, c.bounds.left);
+        top = Math.min(top, c.bounds.top);
+        right = Math.max(right, c.bounds.right);
+        bottom = Math.max(bottom, c.bounds.bottom);
+      }
+      return { left, top, right, bottom };
+    },
+    translate(dx, dy) {
+      for (const c of this.layers) {
+        c.bounds = { left: c.bounds.left + dx, top: c.bounds.top + dy, right: c.bounds.right + dx, bottom: c.bounds.bottom + dy };
+      }
+      if (this.artboardRect) {
+        this.artboardRect = {
+          left: this.artboardRect.left + dx,
+          top: this.artboardRect.top + dy,
+          right: this.artboardRect.right + dx,
+          bottom: this.artboardRect.bottom + dy
+        };
+      }
+    }
+  });
+
+  const g1 = mkGroup(1, '主图_A', [
+    { id: 11, name: '外溢装饰', visible: true, bounds: { left: 0, top: 0, right: 900, bottom: 860 } },
+    { id: 12, name: '底图', visible: true, bounds: { left: 0, top: 0, right: 800, bottom: 800 } }
+  ], false);
+  const g2 = mkGroup(2, '主图_B', [
+    { id: 21, name: '内容', visible: true, bounds: { left: 1000, top: 0, right: 1600, bottom: 600 } }
+  ], false);
+  const g3 = mkGroup(3, '锁定组', [
+    { id: 31, name: '锁', visible: true, bounds: { left: 0, top: 900, right: 300, bottom: 1200 } }
+  ], true);
+
+  s.doc.layers = [g1, g2, g3];
+  s.doc.activeLayers = [g1, g2, g3];
+  // 测试无 action.batchPlay 时的降级分支（直接验证几何规划、单 modal 与状态更新）
+  const host = createHost({ app: s.app, imaging: s.imaging, core: s.core, constants: s.constants });
+
+  const dry = await host.batchArtboards({ action: 'convert', scope: 'selected', sizeMode: 'base_layer', layout: 'grid', cols: 2, gapX: 100, gapY: 100, dryRun: true });
+  assert.equal(dry.applied, 2);
+  assert.equal(dry.skippedLocked, 1);
+  assert.equal(modals, 0);
+
+  const applied = await host.batchArtboards({ action: 'convert', scope: 'selected', sizeMode: 'base_layer', layout: 'grid', cols: 2, gapX: 100, gapY: 100, dryRun: false });
+  assert.equal(applied.applied, 2);
+  assert.equal(modals, 1);
+  assert.equal(g1.isArtboard, true);
+  assert.equal(g2.isArtboard, true);
+  assert.equal(g3.isArtboard, false);
+  assert.deepEqual(g1.artboardRect, { left: 0, top: 0, right: 800, bottom: 800 });
+  assert.deepEqual(g2.artboardRect, { left: 900, top: 0, right: 1500, bottom: 600 });
+
+  const ungroup = await host.batchArtboards({ action: 'cleanup', cleanOp: 'ungroup', scope: 'all', dryRun: false });
+  assert.equal(ungroup.applied, 2);
+  assert.equal(g1.isArtboard, false);
+  assert.equal(g2.isArtboard, false);
+});
+
+test('UXP batchArtboards collapses converted artboards via layerSectionExpanded and keeps selection on containers', async () => {
+  const s = scene({ mode: 'RGB', depth: 'EIGHT' });
+  s.constants.LayerKind = { GROUP: 'GROUP' };
+  s.constants.ElementPlacement = { PLACEINSIDE: 'PLACEINSIDE' };
+  const batchCalls = [];
+  let nextAbId = 201;
+  const g1 = {
+    id: 1,
+    name: 'F3白',
+    kind: 'GROUP',
+    allLocked: false,
+    layers: [{ id: 11, name: '底图', visible: true, bounds: { left: 0, top: 0, right: 600, bottom: 600 }, async move(dest) { dest.layers.push(this); } }],
+    get bounds() { return { left: 0, top: 0, right: 600, bottom: 600 }; },
+    async translate() {},
+    async delete() { s.doc.layers = s.doc.layers.filter((x) => x !== g1); }
+  };
+  s.doc.layers = [g1];
+  s.doc.activeLayers = [g1];
+  const action = {
+    async batchPlay(commands) {
+      batchCalls.push(commands);
+      for (const cmd of commands) {
+        if (cmd._obj === 'make' && cmd._target && cmd._target[0] && cmd._target[0]._ref === 'artboardSection') {
+          const ab = { id: nextAbId++, name: cmd.using.name, kind: 'GROUP', isArtboard: true, layers: [], async move() {} };
+          s.doc.layers.push(ab);
+          s.doc.activeLayers = [ab];
+        }
+      }
+      return [];
+    }
+  };
+  const host = createHost({ app: s.app, imaging: s.imaging, core: s.core, constants: s.constants, action });
+  const res = await host.batchArtboards({ action: 'convert', scope: 'selected', sizeMode: 'base_layer', layout: 'grid', cols: 2, gapX: 100, gapY: 100, dryRun: false });
+  assert.equal(res.applied, 1);
+  const flat = batchCalls.flat();
+  const collapseCmd = flat.find((c) => c._obj === 'set' && c._target && c._target[0] && c._target[0]._property === 'layerSectionExpanded');
+  assert.ok(collapseCmd, '转换完成后应向画板发送 layerSectionExpanded=false 折叠指令');
+  assert.equal(collapseCmd.to, false);
+  assert.equal(collapseCmd._target[1]._id, 201);
+  assert.equal(flat[flat.length - 1]._obj, 'select');
+  assert.equal(flat[flat.length - 1]._target[0]._id, 201);
+});
+
+test('UXP pickLayerCopySources / scanLayerCopyTargets / copyLayersToTargets supports relative coords and independent SO', async () => {
+  const s = scene({ mode: 'RGB', depth: 'EIGHT' });
+  s.constants.LayerKind = { GROUP: 'GROUP', SMARTOBJECT: 'SMARTOBJECT', TEXT: 'TEXT' };
+  s.constants.ElementPlacement = { PLACEBEFORE: 'before', PLACEAFTER: 'after', PLACEINSIDE: 'inside' };
+  let nextId = 800;
+  let modals = 0;
+  let suspended = 0;
+
+  function mkUxpLayer(id, name, kind, parent, pos) {
+    const lyr = {
+      id,
+      name,
+      kind,
+      isArtboard: kind === 'ARTBOARD',
+      allLocked: false,
+      parent,
+      layers: (kind === 'GROUP' || kind === 'ARTBOARD') ? [] : undefined,
+      _x: pos.x,
+      _y: pos.y,
+      _w: pos.w,
+      _h: pos.h,
+      get bounds() { return { left: this._x, top: this._y, right: this._x + this._w, bottom: this._y + this._h }; },
+      async translate(dx, dy) { this._x += dx; this._y += dy; },
+      async duplicate() {
+        const copy = mkUxpLayer(nextId++, this.name + ' 拷贝', this.kind, this.parent, { x: this._x, y: this._y, w: this._w, h: this._h });
+        copy._independent = false;
+        if (this.parent && this.parent.layers) {
+          const idx = this.parent.layers.indexOf(this);
+          this.parent.layers.splice(Math.max(0, idx), 0, copy);
+        }
+        return copy;
+      },
+      async move(anchor, placement) {
+        if (this.parent && this.parent.layers) {
+          this.parent.layers = this.parent.layers.filter((x) => x !== this);
+        }
+        if (placement === 'inside' && anchor && anchor.layers) {
+          anchor.layers.unshift(this);
+          this.parent = anchor;
+        } else if (anchor && anchor.parent && anchor.parent.layers) {
+          const arr = anchor.parent.layers;
+          const idx = arr.indexOf(anchor);
+          if (idx >= 0) {
+            arr.splice(placement === 'after' ? idx + 1 : idx, 0, this);
+            this.parent = anchor.parent;
+          }
+        }
+      },
+      async delete() {
+        if (this.parent && this.parent.layers) {
+          this.parent.layers = this.parent.layers.filter((x) => x !== this);
+        }
+      }
+    };
+    return lyr;
+  }
+
+  const ab1 = mkUxpLayer(10, '画板 1', 'ARTBOARD', s.doc, { x: 0, y: 0, w: 800, h: 800 });
+  ab1.kind = 'GROUP';
+  const ab2 = mkUxpLayer(20, '画板 2', 'ARTBOARD', s.doc, { x: 900, y: 0, w: 800, h: 800 });
+  ab2.kind = 'GROUP';
+  const srcGrp = mkUxpLayer(101, '角标组', 'GROUP', ab1, { x: 30, y: 40, w: 100, h: 100 });
+  const srcSo = mkUxpLayer(102, '活动Logo', 'SMARTOBJECT', ab1, { x: 50, y: 60, w: 80, h: 80 });
+  const ab1Bg = mkUxpLayer(103, '底图', 'NORMAL', ab1, { x: 0, y: 0, w: 800, h: 800 });
+  ab1.layers = [srcGrp, srcSo, ab1Bg];
+  const ab2Title = mkUxpLayer(201, '标题', 'TEXT', ab2, { x: 920, y: 20, w: 200, h: 40 });
+  const ab2Bg = mkUxpLayer(202, '底图', 'NORMAL', ab2, { x: 900, y: 0, w: 800, h: 800 });
+  ab2.layers = [ab2Title, ab2Bg];
+  s.doc.layers = [ab1, ab2];
+  s.doc.activeLayers = [srcGrp, srcSo];
+
+  function findById(container, id) {
+    for (const l of (container.layers || [])) {
+      if (l.id === id) return l;
+      if (l.layers) { const f = findById(l, id); if (f) return f; }
+    }
+    return null;
+  }
+  const core = {
+    async executeAsModal(fn) {
+      modals++;
+      return fn({
+        hostControl: {
+          async suspendHistory() { suspended++; return 1; },
+          async resumeHistory() {}
+        }
+      });
+    }
+  };
+  const uxpExpanded = { 10: true, 20: false, 101: true };
+  const uxpCollapsedOrder = [];
+  const action = {
+    async batchPlay(commands) {
+      const out = [];
+      for (const cmd of commands) {
+        if (cmd._obj === 'get' && cmd._target && cmd._target[0] && cmd._target[0]._property === 'layerSectionExpanded' && cmd._target[1] && cmd._target[1]._id !== undefined) {
+          const lid = cmd._target[1]._id;
+          out.push({ layerSectionExpanded: uxpExpanded[lid] !== undefined ? uxpExpanded[lid] : false });
+        } else if (cmd._obj === 'select' && cmd._target && cmd._target[0] && cmd._target[0]._id !== undefined) {
+          const hit = findById(s.doc, cmd._target[0]._id);
+          if (hit) {
+            if (cmd.selectionModifier && cmd.selectionModifier._value === 'addToSelection') s.doc.activeLayers.push(hit);
+            else s.doc.activeLayers = [hit];
+          }
+        } else if (cmd._obj === 'set' && cmd._target && cmd._target[0] && cmd._target[0]._property === 'layerSectionExpanded' && cmd._target[1] && cmd._target[1]._id !== undefined) {
+          const lid = cmd._target[1]._id;
+          uxpExpanded[lid] = !!cmd.to;
+          uxpCollapsedOrder.push(lid);
+        } else if (cmd._obj === 'selectNoLayers') {
+          s.doc.activeLayers = [];
+        } else if (cmd._obj === 'placedLayerMakeCopy') {
+          const cur = s.doc.activeLayers[0];
+          const copy = await cur.duplicate();
+          copy._independent = true;
+          s.doc.activeLayers = [copy];
+        }
+      }
+      return out;
+    }
+  };
+  const host = createHost({ app: s.app, imaging: s.imaging, core, constants: s.constants, action });
+
+  const pick = await host.pickLayerCopySources();
+  assert.deepEqual(pick.sources.map((x) => x.name), ['角标组', '活动Logo']);
+
+  // 不选目标直接扫描（保持原选区），默认落到全部画板并识别出画板 1/2
+  const scan = await host.scanLayerCopyTargets({ sourceIds: [101, 102], scope: 'auto' });
+  assert.equal(scan.targetCount, 2);
+  assert.equal(scan.hasExplicitSelected, false);
+
+  // 不选目标执行：自动跳过源所在的画板 1，复制到画板 2 的底图上方（默认共享源 + 相对坐标 + 去拷贝）
+  const dry = await host.copyLayersToTargets({
+    sourceIds: [101, 102],
+    scope: 'auto',
+    place: 'above',
+    refLayer: { id: 103, name: '底图', depth: 0, indexPath: [2], flatIndex: 2, containerId: 10 },
+    coordMode: 'artboard_rel',
+    independentSO: false,
+    stripCopy: true,
+    skipSourceHome: true,
+    dryRun: true
+  });
+  assert.equal(dry.appliedTargets, 1);
+  assert.equal(modals, 0);
+
+  const applied = await host.copyLayersToTargets({
+    sourceIds: [101, 102],
+    scope: 'auto',
+    place: 'above',
+    refLayer: { id: 103, name: '底图', depth: 0, indexPath: [2], flatIndex: 2, containerId: 10 },
+    coordMode: 'artboard_rel',
+    independentSO: false,
+    stripCopy: true,
+    skipSourceHome: true,
+    dryRun: false
+  });
+  assert.equal(applied.appliedTargets, 1);
+  assert.equal(applied.copiedCount, 2);
+  assert.equal(modals, 1);
+  assert.equal(suspended, 1);
+  assert.deepEqual(ab2.layers.map((l) => l.name), ['标题', '角标组', '活动Logo', '底图']);
+  assert.equal(ab2.layers[1]._x, 930);
+  assert.equal(ab2.layers[2]._x, 950);
+  assert.equal(ab2.layers[2]._independent, false);
+  const copiedUxpGroup = ab2.layers.find((l) => l.name === '角标组');
+  assert.ok(copiedUxpGroup && uxpExpanded[copiedUxpGroup.id] === false, 'UXP 复制进去的图层组必须保持收起');
+  assert.equal(uxpExpanded[20], false, 'UXP 目标画板保持收起');
+  assert.ok(uxpCollapsedOrder.indexOf(copiedUxpGroup.id) < uxpCollapsedOrder.indexOf(20), 'UXP 也必须先收起内部复制出来的分组，再收起外层画板');
+  assert.deepEqual(s.doc.activeLayers, [], 'UXP 执行完后不得批量选中全部画板或复制图层');
+
+  // v1.27.4：跨画板聚合扫描汇总命中数 + 缺层默认跳过不瞎插
+  const agg = await host.scanLayerCopyTargets({ sourceIds: [101], scope: 'artboards' });
+  const titleCand = agg.refCandidates.find((c) => c.baseName === '标题');
+  assert.ok(titleCand && titleCand.hitCount === 1 && titleCand.totalTargets === 2, '仅在第二画板存在的「标题」应聚合显示为 1/2');
+  const strictDry = await host.copyLayersToTargets({
+    sourceIds: [101],
+    scope: 'artboards',
+    place: 'above',
+    matchMode: 'contains',
+    missingPolicy: 'skip',
+    refKeyword: '标题',
+    skipSourceHome: false,
+    dryRun: true
+  });
+  assert.equal(strictDry.appliedTargets, 1, '缺少「标题」的画板 1 默认跳过，只写入画板 2');
+});

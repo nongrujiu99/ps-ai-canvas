@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createController, planGroupRenames, stripCopySuffix, stripGroupPrefix } = require('../js/panel');
+const { createController, planGroupRenames, planArtboards, planLayerCopies, stripCopySuffix, stripGroupPrefix } = require('../js/panel');
 
 function fake() {
   const calls = [];
@@ -1010,4 +1010,411 @@ test('groupRename 批量重命名支持「统一改名（后置/前置/无序号
   assert.equal(received[0].action, 'rename');
   assert.equal(received[0].customName, '主图');
   assert.match(c.state().message, /已重命名 2 项/);
+});
+
+test('planArtboards 支持按底图尺寸、继承文档/首画板（含居中裁切/等比缩入/左上裁切）、网格/单行/单列/自定义排列与常规整理', () => {
+  const docInfo = {
+    width: 800,
+    height: 800,
+    firstArtboard: null,
+    items: [
+      { id: 1, name: '主图_01', kind: 'group', selected: true, locked: false, bounds: { left: 80, top: 90, right: 880, bottom: 890 }, baseBounds: { left: 80, top: 90, right: 880, bottom: 890 } },
+      { id: 2, name: '主图_02_含溢出', kind: 'group', selected: true, locked: false, bounds: { left: 960, top: 110, right: 1960, bottom: 1010 }, baseBounds: { left: 960, top: 110, right: 1760, bottom: 910 } },
+      { id: 3, name: '细节_03', kind: 'group', selected: true, locked: false, bounds: { left: 120, top: 1020, right: 720, bottom: 1520 }, baseBounds: { left: 120, top: 1020, right: 720, bottom: 1520 } },
+      { id: 4, name: '锁定组', kind: 'group', selected: true, locked: true, bounds: { left: 900, top: 1020, right: 1400, bottom: 1520 }, baseBounds: { left: 900, top: 1020, right: 1400, bottom: 1520 } }
+    ]
+  };
+
+  // 1. 按组内底图 + 自动网格 2 列（默认 100px 间距），忽略组 2 外溢尺寸，跳过锁定组
+  const baseGrid = planArtboards(docInfo, { action: 'convert', scope: 'selected', sizeMode: 'base_layer', layout: 'grid', cols: 2 });
+  assert.equal(baseGrid.total, 4);
+  assert.equal(baseGrid.applied, 3);
+  assert.equal(baseGrid.skippedLocked, 1);
+  assert.equal(baseGrid.items[1].width, 800, '应读取组 2 的底图宽 800 而非溢出宽 1000');
+  assert.equal(baseGrid.items[1].height, 800);
+  assert.deepEqual(baseGrid.items[0].targetRect, { left: 80, top: 90, right: 880, bottom: 890 });
+  assert.deepEqual(baseGrid.items[1].targetRect, { left: 980, top: 90, right: 1780, bottom: 890 }, '默认水平间距 100px');
+  assert.deepEqual(baseGrid.items[2].targetRect, { left: 80, top: 990, right: 680, bottom: 1490 }, '第二行默认垂直间距 100px');
+
+  // 2. 继承文档/首画板 + 超框等比缩入 + 前缀命名
+  const docWithAb = {
+    width: 1000,
+    height: 1000,
+    firstArtboard: { id: 99, name: 'Banner', bounds: { left: 0, top: 0, right: 800, bottom: 500 } },
+    items: [docInfo.items[1]]
+  };
+  const inheritShrink = planArtboards(docWithAb, {
+    action: 'convert', scope: 'selected', naming: 'prefix', sizeMode: 'inherit', overflowMode: 'fit_shrink', layout: 'keep'
+  });
+  assert.equal(inheritShrink.items[0].newName, '01_主图_02_含溢出');
+  assert.equal(inheritShrink.items[0].width, 800, '继承首画板宽 800');
+  assert.equal(inheritShrink.items[0].height, 500, '继承首画板高 500');
+  assert.ok(Math.abs(inheritShrink.items[0].scale - (500 / 900)) < 0.001, '1000×900 内容缩入 800×500 画板');
+
+  // 3. 画板排列（纵向单列 + 右对齐）
+  const abDoc = {
+    width: 2000,
+    height: 2000,
+    items: [
+      { id: 10, name: 'B画板', kind: 'artboard', selected: true, locked: false, bounds: { left: 100, top: 100, right: 700, bottom: 500 }, baseBounds: { left: 100, top: 100, right: 700, bottom: 500 } },
+      { id: 11, name: 'A画板', kind: 'artboard', selected: true, locked: false, bounds: { left: 900, top: 200, right: 1700, bottom: 600 }, baseBounds: { left: 900, top: 200, right: 1700, bottom: 600 } }
+    ]
+  };
+  const colRight = planArtboards(abDoc, { action: 'arrange', scope: 'selected', sortBy: 'by_name', layout: 'col', gapY: 100, align: 'bottom' });
+  assert.equal(colRight.items[0].oldName, 'A画板');
+  assert.deepEqual(colRight.items[0].targetRect, { left: 100, top: 100, right: 900, bottom: 500 });
+  assert.deepEqual(colRight.items[1].targetRect, { left: 300, top: 600, right: 900, bottom: 1000 }, '窄画板右对齐 x=300');
+
+  // 4. 常规整理（贴合底图 & 转回分组）
+  const fitClean = planArtboards({
+    width: 2000,
+    height: 2000,
+    items: [
+      { id: 20, name: '画板1', kind: 'artboard', selected: true, locked: false, bounds: { left: 0, top: 0, right: 1000, bottom: 1000 }, baseBounds: { left: 100, top: 100, right: 900, bottom: 900 } }
+    ]
+  }, { action: 'cleanup', cleanOp: 'fit', scope: 'selected' });
+  assert.deepEqual(fitClean.items[0].targetRect, { left: 100, top: 100, right: 900, bottom: 900 });
+  assert.deepEqual(fitClean.items[0].contentOffset, { dx: 0, dy: 0 });
+});
+
+test('artboard 模式纯本地调用 host.batchArtboards，不触发 service 与 capture', async () => {
+  const calls = [];
+  const host = {
+    capture: async () => { calls.push('capture'); return {}; },
+    batchArtboards: async (opts) => {
+      calls.push(['artboard', opts]);
+      return {
+        total: 2,
+        applied: 2,
+        skippedLocked: 0,
+        skippedEmpty: 0,
+        dryRun: opts.dryRun,
+        items: [
+          { id: 1, oldName: '主图_01', newName: '主图_01', width: 800, height: 800, scale: 1, targetRect: { left: 0, top: 0, right: 800, bottom: 800 }, changed: true, skipped: false, op: 'convert' },
+          { id: 2, oldName: '主图_02', newName: '主图_02', width: 800, height: 800, scale: 1, targetRect: { left: 900, top: 0, right: 1700, bottom: 800 }, changed: true, skipped: false, op: 'convert' }
+        ]
+      };
+    }
+  };
+  const service = {
+    start: async () => { calls.push('service.start'); return {}; },
+    inspect: async () => { calls.push('service.inspect'); return {}; }
+  };
+  const c = createController({ host, service, wait: async () => {} });
+  c.setMode('artboard');
+  await c.run({ mode: 'artboard', artboardAction: 'convert', artboardScope: 'selected', artboardGapX: 100, artboardGapY: 100, dryRun: true });
+  assert.equal(c.state().status, 'idle');
+  assert.equal(c.state().artboardDryRun, true);
+  assert.equal(c.state().artboardItems.length, 2);
+
+  await c.run({ mode: 'artboard', artboardAction: 'convert', artboardScope: 'selected' });
+  assert.equal(c.state().status, 'applied');
+  assert.equal(c.state().artboardDryRun, false);
+  assert.match(c.state().message, /已将 2 个分组转为画板/);
+  assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
+  assert.equal(calls.filter((x) => x === 'capture' || String(x).startsWith('service.')).length, 0);
+});
+
+test('planLayerCopies 支持画板相对坐标、不选目标默认全部画板/分组、同名优先匹配、智能对象开关与背景保护', () => {
+  const docInfo = {
+    sources: [
+      {
+        id: 101, name: '角标组', kind: 'group',
+        parentContainerId: 10, parentArtboardId: 10,
+        parentArtboardBounds: { left: 0, top: 0, right: 800, bottom: 800 },
+        parentContainerBounds: { left: 0, top: 0, right: 800, bottom: 800 },
+        bounds: { left: 20, top: 20, right: 120, bottom: 120 },
+        descendantIds: [102]
+      },
+      {
+        id: 103, name: '活动Logo', kind: 'smartObject',
+        parentContainerId: 10, parentArtboardId: 10,
+        parentArtboardBounds: { left: 0, top: 0, right: 800, bottom: 800 },
+        parentContainerBounds: { left: 0, top: 0, right: 800, bottom: 800 },
+        bounds: { left: 30, top: 30, right: 130, bottom: 130 },
+        descendantIds: []
+      }
+    ],
+    targets: [
+      {
+        id: 10, name: '画板 1', kind: 'artboard', topLevel: true, selected: false, locked: false,
+        artboardRect: { left: 0, top: 0, right: 800, bottom: 800 },
+        children: [
+          { id: 11, name: '标题', kind: 'text', depth: 0, indexPath: [0], flatIndex: 0, isBackground: false },
+          { id: 12, name: '底图', kind: 'smartObject', depth: 0, indexPath: [1], flatIndex: 1, isBackground: false }
+        ]
+      },
+      {
+        id: 20, name: '画板 2', kind: 'artboard', topLevel: true, selected: false, locked: false,
+        artboardRect: { left: 900, top: 100, right: 1700, bottom: 900 },
+        children: [
+          { id: 21, name: '标题', kind: 'text', depth: 0, indexPath: [0], flatIndex: 0, isBackground: false },
+          { id: 22, name: '底图', kind: 'smartObject', depth: 0, indexPath: [1], flatIndex: 1, isBackground: false }
+        ]
+      },
+      {
+        id: 30, name: '画板 3（已锁）', kind: 'artboard', topLevel: true, selected: false, locked: true,
+        artboardRect: { left: 1800, top: 100, right: 2600, bottom: 900 },
+        children: [
+          { id: 31, name: '底图', kind: 'smartObject', depth: 0, indexPath: [0], flatIndex: 0, isBackground: false }
+        ]
+      }
+    ]
+  };
+
+  // 1. 不选目标时默认全部画板，自动跳过源所在容器（画板 1）和锁定画板（画板 3），并按画板相对坐标偏移 (+900, +100)
+  const autoPlan = planLayerCopies(docInfo, {
+    scope: 'auto',
+    place: 'above',
+    refLayer: { id: 12, name: '底图', depth: 0, indexPath: [1], flatIndex: 1, containerId: 10 },
+    matchMode: 'name_then_index',
+    coordMode: 'artboard_rel',
+    independentSO: false,
+    stripCopy: true,
+    skipSourceHome: true
+  });
+  assert.equal(autoPlan.totalTargets, 3);
+  assert.equal(autoPlan.appliedTargets, 1);
+  assert.equal(autoPlan.copiedCount, 2);
+  assert.equal(autoPlan.skippedCount, 2);
+  assert.equal(autoPlan.items[0].reason, 'source_home');
+  assert.equal(autoPlan.items[2].reason, 'locked');
+  assert.equal(autoPlan.items[1].placement, 'before');
+  assert.equal(autoPlan.items[1].anchorId, 22);
+  assert.equal(autoPlan.items[1].copies[0].dx, 900);
+  assert.equal(autoPlan.items[1].copies[0].dy, 100);
+  assert.equal(autoPlan.items[1].copies[0].independentNestedSO, false);
+  assert.equal(autoPlan.items[1].copies[1].independentSO, false, '默认共享智能对象（改一处全变）');
+  assert.equal(autoPlan.items[1].copies[1].targetName, '活动Logo');
+
+  // 2. 开启独立智能对象 + 显式选中画板 1 & 2
+  const explicitDoc = {
+    sources: docInfo.sources,
+    targets: [
+      Object.assign({}, docInfo.targets[0], { selected: true }),
+      Object.assign({}, docInfo.targets[1], { selected: true })
+    ]
+  };
+  const indepPlan = planLayerCopies(explicitDoc, {
+    scope: 'auto',
+    place: 'below',
+    refLayer: { id: 11, name: '标题', depth: 0, indexPath: [0], flatIndex: 0, containerId: 10 },
+    independentSO: true,
+    stripCopy: false
+  });
+  assert.equal(indepPlan.appliedTargets, 2, '显式选中画板 1 时不跳过源所在容器');
+  assert.equal(indepPlan.items[1].placement, 'after');
+  assert.equal(indepPlan.items[1].copies[0].independentNestedSO, true);
+  assert.equal(indepPlan.items[1].copies[1].independentSO, true);
+  assert.equal(indepPlan.items[1].copies[1].targetName, '', '关闭去拷贝时保留 PS 默认拷贝名');
+
+  // 3. 无画板时自动兜底全部顶层分组 + 禁止放到背景层下方
+  const groupDoc = {
+    sources: [{ id: 201, name: '贴纸', kind: 'smartObject', parentContainerId: null, parentArtboardId: null, parentArtboardBounds: null, bounds: { left: 0, top: 0, right: 50, bottom: 50 }, descendantIds: [] }],
+    targets: [
+      { id: 301, name: '分组 A', kind: 'group', topLevel: true, selected: false, locked: false, children: [{ id: 311, name: '背景', kind: 'layer', depth: 0, indexPath: [0], flatIndex: 0, isBackground: true }] },
+      { id: 302, name: '分组 B', kind: 'group', topLevel: true, selected: false, locked: false, children: [] }
+    ]
+  };
+  const bgBlocked = planLayerCopies(groupDoc, {
+    scope: 'auto', place: 'below', refLayer: { name: '背景', depth: 0, flatIndex: 0 }, matchMode: 'name'
+  });
+  assert.equal(bgBlocked.items[0].skipped, true);
+  assert.equal(bgBlocked.items[0].reason, 'below_background');
+  assert.equal(bgBlocked.items[1].skipped, true);
+  assert.equal(bgBlocked.items[1].reason, 'no_ref');
+
+  const topIntoEmpty = planLayerCopies(groupDoc, { scope: 'auto', place: 'top' });
+  assert.equal(topIntoEmpty.appliedTargets, 2);
+  assert.equal(topIntoEmpty.items[0].placement, 'before');
+  assert.equal(topIntoEmpty.items[1].placement, 'inside');
+
+  // 4. 实机回归（坑 #39）：首画板参考层带「拷贝 20」后缀且只有 2 层，其余画板有 3 层且参考层为「拷贝 23 / 拷贝 19」
+  const realPsdLike = {
+    sources: [{ id: 901, name: '图层 1', kind: 'smartObject', parentContainerId: 50, parentArtboardId: 50, parentArtboardBounds: { left: 0, top: 0, right: 800, bottom: 800 }, descendantIds: [] }],
+    targets: [
+      {
+        id: 50, name: 'F3橙支架', kind: 'artboard', topLevel: true, selected: false, locked: false,
+        artboardRect: { left: 0, top: 0, right: 800, bottom: 800 },
+        children: [
+          { id: 51, name: 'FG_橙支架', kind: 'smartObject', depth: 0, indexPath: [0], flatIndex: 0, reverseIndex: 1, isBackground: false },
+          { id: 52, name: '组 21 拷贝 20', kind: 'smartObject', depth: 0, indexPath: [1], flatIndex: 1, reverseIndex: 0, isBackground: false }
+        ]
+      },
+      {
+        id: 51, name: 'F3明黄', kind: 'artboard', topLevel: true, selected: false, locked: false,
+        artboardRect: { left: 900, top: 0, right: 1700, bottom: 800 },
+        children: [
+          { id: 511, name: 'FG_黄 拷贝 2', kind: 'smartObject', depth: 0, indexPath: [0], flatIndex: 0, reverseIndex: 2, isBackground: false },
+          { id: 512, name: 'F3明黄', kind: 'smartObject', depth: 0, indexPath: [1], flatIndex: 1, reverseIndex: 1, isBackground: false },
+          { id: 513, name: '组 21 拷贝 23', kind: 'smartObject', depth: 0, indexPath: [2], flatIndex: 2, reverseIndex: 0, isBackground: false }
+        ]
+      },
+      {
+        id: 52, name: 'F3紫', kind: 'artboard', topLevel: true, selected: false, locked: false,
+        artboardRect: { left: 1800, top: 0, right: 2600, bottom: 800 },
+        children: [
+          { id: 521, name: 'FG_紫 拷贝 2', kind: 'smartObject', depth: 0, indexPath: [0], flatIndex: 0, reverseIndex: 2, isBackground: false },
+          { id: 522, name: 'F3紫', kind: 'smartObject', depth: 0, indexPath: [1], flatIndex: 1, reverseIndex: 1, isBackground: false },
+          { id: 523, name: '组 21 拷贝 19', kind: 'smartObject', depth: 0, indexPath: [2], flatIndex: 2, reverseIndex: 0, isBackground: false }
+        ]
+      }
+    ]
+  };
+  const copySuffixMatched = planLayerCopies(realPsdLike, {
+    scope: 'artboards',
+    place: 'above',
+    refLayer: { id: 52, name: '组 21 拷贝 20', depth: 0, indexPath: [1], flatIndex: 1, reverseIndex: 0, containerId: 50 },
+    matchMode: 'name_then_index'
+  });
+  assert.equal(copySuffixMatched.items[1].anchorId, 513, 'F3明黄 应去拷贝后缀匹配「组 21 拷贝 23」而非退回 flatIndex=1 误插在 F3明黄 上方（坑 #39）');
+  assert.equal(copySuffixMatched.items[2].anchorId, 523, 'F3紫 应去拷贝后缀匹配「组 21 拷贝 19」');
+
+  const reverseMatched = planLayerCopies(realPsdLike, {
+    scope: 'artboards',
+    place: 'above',
+    refLayer: { id: 52, name: '完全不同名字', depth: 0, indexPath: [1], flatIndex: 1, reverseIndex: 0, containerId: 50 },
+    matchMode: 'reverse_index'
+  });
+  assert.equal(reverseMatched.items[1].anchorId, 513, 'reverse_index 应按倒数第 1 层稳定落到各画板最底层');
+  assert.equal(reverseMatched.items[2].anchorId, 523);
+
+  // 5. v1.27.4 严谨匹配：缺层默认跳过、显式兜底策略、严格同名、关键词+类型、从上/下数第 N 层
+  const heterogenousDoc = {
+    sources: [{ id: 901, name: '图层 1', kind: 'smartObject', parentContainerId: 50, parentArtboardId: 50, parentArtboardBounds: { left: 0, top: 0, right: 800, bottom: 800 }, descendantIds: [] }],
+    targets: [
+      {
+        id: 50, name: '画板 A', kind: 'artboard', topLevel: true, selected: true, locked: false,
+        artboardRect: { left: 0, top: 0, right: 800, bottom: 800 },
+        children: [
+          { id: 51, name: 'FG_橙', kind: 'smartObject', depth: 0, indexPath: [0], flatIndex: 0, reverseFlatIndex: 1, isBackground: false },
+          { id: 52, name: '组 21 拷贝 20', kind: 'smartObject', depth: 0, indexPath: [1], flatIndex: 1, reverseFlatIndex: 0, isBackground: false }
+        ]
+      },
+      {
+        id: 51, name: '画板 B（缺少组 21）', kind: 'artboard', topLevel: true, selected: true, locked: false,
+        artboardRect: { left: 900, top: 0, right: 1700, bottom: 800 },
+        children: [
+          { id: 511, name: 'FG_紫', kind: 'group', depth: 0, indexPath: [0], flatIndex: 0, reverseFlatIndex: 1, isBackground: false },
+          { id: 512, name: 'F3紫', kind: 'smartObject', depth: 0, indexPath: [1], flatIndex: 1, reverseFlatIndex: 0, isBackground: false }
+        ]
+      }
+    ]
+  };
+  const strictSkip = planLayerCopies(heterogenousDoc, {
+    scope: 'auto',
+    place: 'above',
+    matchMode: 'name',
+    nameRule: 'base',
+    missingPolicy: 'skip',
+    refLayer: { id: 52, name: '组 21 拷贝 20', baseName: '组 21', depth: 0, flatIndex: 1, containerId: 50 }
+  });
+  assert.equal(strictSkip.items[0].skipped, false);
+  assert.equal(strictSkip.items[1].skipped, true, '默认按名称匹配且缺层时不瞎插，必须跳过并提示');
+  assert.equal(strictSkip.items[1].reason, 'no_ref');
+
+  const fbTop = planLayerCopies(heterogenousDoc, {
+    scope: 'auto', place: 'above', matchMode: 'name', missingPolicy: 'top',
+    refLayer: { id: 52, name: '组 21 拷贝 20', baseName: '组 21', depth: 0, flatIndex: 1, containerId: 50 }
+  });
+  assert.equal(fbTop.items[1].skipped, false);
+  assert.equal(fbTop.items[1].anchorId, 511);
+  assert.equal(fbTop.items[1].placement, 'before');
+
+  const fbBot = planLayerCopies(heterogenousDoc, {
+    scope: 'auto', place: 'above', matchMode: 'name', missingPolicy: 'bottom',
+    refLayer: { id: 52, name: '组 21 拷贝 20', baseName: '组 21', depth: 0, flatIndex: 1, containerId: 50 }
+  });
+  assert.equal(fbBot.items[1].skipped, false);
+  assert.equal(fbBot.items[1].anchorId, 512);
+  assert.equal(fbBot.items[1].placement, 'after');
+
+  const exactOnly = planLayerCopies(realPsdLike, {
+    scope: 'artboards', place: 'above', matchMode: 'name', nameRule: 'exact', missingPolicy: 'skip',
+    refLayer: { id: 52, name: '组 21 拷贝 20', depth: 0, flatIndex: 1, containerId: 50 }
+  });
+  assert.equal(exactOnly.items[1].skipped, true, '严格完全同名模式下「组 21 拷贝 23」不得匹配「组 21 拷贝 20」');
+
+  const kwMatched = planLayerCopies(heterogenousDoc, {
+    scope: 'auto', place: 'below', matchMode: 'contains', refKeyword: 'FG_', refKind: 'smartObject', missingPolicy: 'skip'
+  });
+  assert.equal(kwMatched.items[0].anchorId, 51);
+  assert.equal(kwMatched.items[1].skipped, true, '画板 B 的 FG_紫 是组而不是智能对象，仅智能对象过滤时应跳过');
+
+  const idxMatched = planLayerCopies(realPsdLike, {
+    scope: 'artboards', place: 'above', matchMode: 'index', refIndex: 2, refDepth: 'direct', missingPolicy: 'skip'
+  });
+  assert.equal(idxMatched.items[1].anchorId, 512, 'index=2 应定位到第 2 个直接子层 F3明黄');
+  const revExplicit = planLayerCopies(realPsdLike, {
+    scope: 'artboards', place: 'above', matchMode: 'reverse_index', refIndex: 1, refDepth: 'direct', missingPolicy: 'skip'
+  });
+  assert.equal(revExplicit.items[1].anchorId, 513, 'reverse_index=1 应定位到倒数第 1 层 组 21 拷贝 23');
+
+  // 6. 代码审核防回归：在 name 模式下即使残留 refKeyword，选中 refLayer 也必须优先生效；contains 下 index_fallback 不乱插
+  const staleKwSafe = planLayerCopies(realPsdLike, {
+    scope: 'artboards', place: 'above', matchMode: 'name', refKeyword: '已切换走但残留的关键词',
+    refLayer: { id: 52, name: '组 21 拷贝 20', depth: 0, flatIndex: 1, containerId: 50 }
+  });
+  assert.equal(staleKwSafe.items[1].anchorId, 513, 'name 模式下残留 refKeyword 不得覆盖选中的 refLayer');
+});
+
+test('layerCopy 模式纯本地调用 host.copyLayersToTargets，不触发 service 与 capture', async () => {
+  const calls = [];
+  const host = {
+    capture: async () => { calls.push('capture'); return {}; },
+    copyLayersToTargets: async (opts) => {
+      calls.push(['copy', opts]);
+      return {
+        totalTargets: 2,
+        appliedTargets: 2,
+        copiedCount: 2,
+        skippedCount: 0,
+        dryRun: opts.dryRun,
+        items: [
+          { targetId: 20, targetName: '画板 2', skipped: false, note: '插在「底图」上方 · 偏移(+900,0)' },
+          { targetId: 30, targetName: '画板 3', skipped: false, note: '插在「底图」上方 · 偏移(+1800,0)' }
+        ]
+      };
+    }
+  };
+  const service = {
+    start: async () => { calls.push('service.start'); return {}; },
+    inspect: async () => { calls.push('service.inspect'); return {}; }
+  };
+  const c = createController({ host, service, wait: async () => {} });
+  c.setMode('layerCopy');
+  await assert.rejects(() => c.run({ mode: 'layerCopy', sourceIds: [] }), { code: 'NO_SOURCE' });
+  await assert.rejects(() => c.run({ mode: 'layerCopy', sourceIds: [101], place: 'above', matchMode: 'name', refLayer: null }), { code: 'NO_REF_LAYER' });
+  await assert.rejects(() => c.run({ mode: 'layerCopy', sourceIds: [101], place: 'above', matchMode: 'contains', refKeyword: '  ' }), { code: 'NO_REF_LAYER' });
+  await assert.rejects(() => c.run({ mode: 'layerCopy', sourceIds: [101], place: 'above', matchMode: 'index', refIndex: 0 }), { code: 'NO_REF_LAYER' });
+
+  await c.run({
+    mode: 'layerCopy',
+    sourceIds: [101],
+    scope: 'auto',
+    place: 'above',
+    matchMode: 'name',
+    nameRule: 'exact',
+    missingPolicy: 'bottom',
+    refLayer: { id: 12, name: '底图', depth: 0, flatIndex: 1 },
+    dryRun: true
+  });
+  assert.equal(calls[0][1].nameRule, 'exact');
+  assert.equal(calls[0][1].missingPolicy, 'bottom');
+  assert.equal(c.state().status, 'idle');
+  assert.equal(c.state().layerCopyDryRun, true);
+  assert.equal(c.state().layerCopyItems.length, 2);
+
+  await c.run({
+    mode: 'layerCopy',
+    sourceIds: [101],
+    scope: 'auto',
+    place: 'above',
+    refLayer: { id: 12, name: '底图', depth: 0, flatIndex: 1 },
+    dryRun: false
+  });
+  assert.equal(c.state().status, 'applied');
+  assert.equal(c.state().layerCopyDryRun, false);
+  assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
+  assert.equal(calls.filter((x) => x === 'capture' || String(x).startsWith('service.')).length, 0);
 });

@@ -199,3 +199,21 @@ test('UXP groupRename 模式纯本地重命名图层组，不调用 service', as
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], 'rename');
 });
+
+test('UXP artboard 模式纯本地批处理画板，不调用 service', async () => {
+  const calls = [];
+  const host = {
+    capture: async () => { calls.push('capture'); return {}; },
+    batchArtboards: async (opts) => {
+      calls.push(['artboard', opts]);
+      return { total: 1, applied: 1, skippedLocked: 0, skippedEmpty: 0, dryRun: opts.dryRun, items: [{ id: 1, oldName: '主图', newName: '主图', width: 800, height: 800, scale: 1, targetRect: { left: 0, top: 0, right: 800, bottom: 800 }, changed: true, skipped: false, op: 'convert' }] };
+    }
+  };
+  const service = { start: async () => { calls.push('start'); return {}; } };
+  const controller = createController({ host, service, wait: async () => {} });
+  controller.setMode('artboard');
+  await controller.run({ mode: 'artboard', artboardAction: 'convert', dryRun: false });
+  assert.equal(controller.state().status, 'applied');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'artboard');
+});

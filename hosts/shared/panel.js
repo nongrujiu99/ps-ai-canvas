@@ -213,12 +213,455 @@
     };
   }
 
+  function normalizeRect(r) {
+    if (!r) return null;
+    var left = Number(r.left);
+    var top = Number(r.top);
+    var right = Number(r.right);
+    var bottom = Number(r.bottom);
+    if (!isFinite(left) || !isFinite(top) || !isFinite(right) || !isFinite(bottom)) return null;
+    if (right <= left || bottom <= top) return null;
+    return {
+      left: Math.round(left),
+      top: Math.round(top),
+      right: Math.round(right),
+      bottom: Math.round(bottom)
+    };
+  }
+
+  function rectEqual(a, b) {
+    if (!a || !b) return false;
+    return a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
+  }
+
+  function formatArtboardName(baseName, index, total, naming) {
+    var name = String(baseName || '画板');
+    var width = Math.max(2, String(Math.max(1, total)).length);
+    var token = padGroupNum(index + 1, width);
+    if (naming === 'prefix') return token + '_' + name;
+    if (naming === 'suffix') return name + '_' + token;
+    return name;
+  }
+
+  function computeOverflowFit(fullRect, baseRect, targetW, targetH, overflowMode) {
+    var full = fullRect || baseRect;
+    var anchor = baseRect || full;
+    var fw = full.right - full.left;
+    var fh = full.bottom - full.top;
+    var aw = anchor.right - anchor.left;
+    var ah = anchor.bottom - anchor.top;
+    if (overflowMode === 'fit_shrink') {
+      var scale = (fw > targetW || fh > targetH) ? Math.min(targetW / fw, targetH / fh) : 1;
+      return { scale: scale, align: 'center', anchorRect: full };
+    }
+    if (overflowMode === 'crop_top_left') {
+      return { scale: 1, align: 'top_left', anchorRect: anchor };
+    }
+    return { scale: 1, align: 'center', anchorRect: (aw > 0 && ah > 0) ? anchor : full };
+  }
+
+  function applyArtboardPositions(drafts, layout, cols, gapX, gapY, align, originMode, originX, originY) {
+    if (!drafts.length || layout === 'keep') return;
+    var startX;
+    var startY;
+    if (layout === 'custom') {
+      if (originMode === 'zero') {
+        startX = 0;
+        startY = 0;
+      } else if (originMode === 'manual') {
+        startX = isFinite(originX) ? Math.round(originX) : 0;
+        startY = isFinite(originY) ? Math.round(originY) : 0;
+      } else {
+        startX = drafts[0].baseX;
+        startY = drafts[0].baseY;
+      }
+    } else {
+      startX = drafts[0].baseX;
+      startY = drafts[0].baseY;
+      for (var s = 1; s < drafts.length; s++) {
+        if (drafts[s].baseX < startX) startX = drafts[s].baseX;
+        if (drafts[s].baseY < startY) startY = drafts[s].baseY;
+      }
+    }
+
+    if (layout === 'row') {
+      var maxH = 0;
+      for (var ri = 0; ri < drafts.length; ri++) {
+        if (drafts[ri].height > maxH) maxH = drafts[ri].height;
+      }
+      var curX = startX;
+      for (var rj = 0; rj < drafts.length; rj++) {
+        var rowItem = drafts[rj];
+        var ry = align === 'center'
+          ? Math.round(startY + (maxH - rowItem.height) / 2)
+          : align === 'bottom'
+            ? startY + (maxH - rowItem.height)
+            : startY;
+        rowItem.targetX = curX;
+        rowItem.targetY = ry;
+        curX += rowItem.width + gapX;
+      }
+      return;
+    }
+
+    if (layout === 'col') {
+      var maxW = 0;
+      for (var ci = 0; ci < drafts.length; ci++) {
+        if (drafts[ci].width > maxW) maxW = drafts[ci].width;
+      }
+      var curY = startY;
+      for (var cj = 0; cj < drafts.length; cj++) {
+        var colItem = drafts[cj];
+        var cx = align === 'center'
+          ? Math.round(startX + (maxW - colItem.width) / 2)
+          : align === 'bottom'
+            ? startX + (maxW - colItem.width)
+            : startX;
+        colItem.targetX = cx;
+        colItem.targetY = curY;
+        curY += colItem.height + gapY;
+      }
+      return;
+    }
+
+    // grid or custom
+    var effectiveCols = Math.max(1, cols);
+    var rowY = startY;
+    for (var start = 0; start < drafts.length; start += effectiveCols) {
+      var end = Math.min(drafts.length, start + effectiveCols);
+      var rowMaxH = 0;
+      var k;
+      for (k = start; k < end; k++) {
+        if (drafts[k].height > rowMaxH) rowMaxH = drafts[k].height;
+      }
+      var rx = startX;
+      for (k = start; k < end; k++) {
+        var item = drafts[k];
+        item.targetX = rx;
+        item.targetY = align === 'center'
+          ? Math.round(rowY + (rowMaxH - item.height) / 2)
+          : align === 'bottom'
+            ? rowY + (rowMaxH - item.height)
+            : rowY;
+        rx += item.width + gapX;
+      }
+      rowY += rowMaxH + gapY;
+    }
+  }
+
+  function finalizeArtboardDraft(draft) {
+    var tx = draft.targetX;
+    var ty = draft.targetY;
+    var tw = draft.width;
+    var th = draft.height;
+    var targetRect = { left: tx, top: ty, right: tx + tw, bottom: ty + th };
+    var anchor = draft.anchorRect || draft.baseRect || draft.srcRect;
+    var scale = draft.scale || 1;
+    var dx = 0;
+    var dy = 0;
+    if (draft.op === 'convert' || draft.op === 'fit' || draft.op === 'inherit') {
+      if (draft.contentAlign === 'top_left') {
+        dx = Math.round(tx - anchor.left);
+        dy = Math.round(ty - anchor.top);
+      } else if (draft.contentAlign === 'center') {
+        var acx = (anchor.left + anchor.right) / 2;
+        var acy = (anchor.top + anchor.bottom) / 2;
+        dx = Math.round((tx + tw / 2) - acx);
+        dy = Math.round((ty + th / 2) - acy);
+      } else {
+        dx = Math.round(tx - anchor.left);
+        dy = Math.round(ty - anchor.top);
+      }
+    } else if (draft.op === 'arrange') {
+      dx = Math.round(tx - draft.srcRect.left);
+      dy = Math.round(ty - draft.srcRect.top);
+    }
+    var changed = draft.op === 'convert'
+      || draft.op === 'ungroup'
+      || !rectEqual(draft.srcRect, targetRect)
+      || dx !== 0
+      || dy !== 0
+      || scale < 0.9999;
+    return {
+      id: draft.id,
+      oldName: draft.oldName,
+      newName: draft.newName,
+      changed: changed,
+      skipped: false,
+      reason: '',
+      srcRect: draft.srcRect,
+      baseRect: draft.baseRect,
+      targetRect: targetRect,
+      width: tw,
+      height: th,
+      scale: scale,
+      contentOffset: { dx: dx, dy: dy },
+      bg: draft.bg,
+      op: draft.op
+    };
+  }
+
+  function planArtboards(docInfo, options) {
+    var doc = docInfo || {};
+    var opts = options || {};
+    var action = ['convert', 'arrange', 'cleanup'].indexOf(opts.action) >= 0 ? opts.action : 'convert';
+    var scope = opts.scope || 'selected';
+    var naming = ['prefix', 'suffix'].indexOf(opts.naming) >= 0 ? opts.naming : 'keep';
+    var sortBy = ['bottom_up', 'by_name'].indexOf(opts.sortBy) >= 0 ? opts.sortBy : 'top_down';
+    var sizeMode = opts.sizeMode === 'inherit' ? 'inherit' : 'base_layer';
+    var overflowMode = ['fit_shrink', 'crop_top_left'].indexOf(opts.overflowMode) >= 0 ? opts.overflowMode : 'crop_center';
+    var layout = ['grid', 'row', 'col', 'custom', 'keep'].indexOf(opts.layout) >= 0 ? opts.layout : 'grid';
+    var colsRaw = Number(opts.cols);
+    var cols = isFinite(colsRaw) ? Math.max(1, Math.min(12, Math.floor(colsRaw))) : 3;
+    var gapXRaw = Number(opts.gapX);
+    var gapX = isFinite(gapXRaw) ? Math.max(0, Math.min(10000, Math.round(gapXRaw))) : 100;
+    var gapYRaw = Number(opts.gapY);
+    var gapY = isFinite(gapYRaw) ? Math.max(0, Math.min(10000, Math.round(gapYRaw))) : 100;
+    var align = ['center', 'bottom'].indexOf(opts.align) >= 0 ? opts.align : 'top';
+    var originMode = ['zero', 'manual'].indexOf(opts.originMode) >= 0 ? opts.originMode : 'first';
+    var originX = Number(opts.originX);
+    var originY = Number(opts.originY);
+    var bg = ['transparent', 'black'].indexOf(opts.bg) >= 0 ? opts.bg : 'white';
+    var cleanOp = ['fit', 'inherit', 'ungroup'].indexOf(opts.cleanOp) >= 0 ? opts.cleanOp : 'fit';
+
+    var firstAbRect = doc.firstArtboard ? normalizeRect(doc.firstArtboard.bounds) : null;
+    var inheritW = firstAbRect ? (firstAbRect.right - firstAbRect.left) : Math.max(1, Math.round(Number(doc.width) || 800));
+    var inheritH = firstAbRect ? (firstAbRect.bottom - firstAbRect.top) : Math.max(1, Math.round(Number(doc.height) || 800));
+
+    var rawList = Array.isArray(doc.items) ? doc.items : [];
+    var wantedKind = action === 'convert' ? 'group' : 'artboard';
+    var selectAll = action === 'cleanup' ? (scope === 'all') : (scope === 'all_top' || scope === 'all');
+
+    var filtered = [];
+    var i;
+    for (i = 0; i < rawList.length; i++) {
+      var candidate = rawList[i];
+      if (!candidate || candidate.kind !== wantedKind) continue;
+      if (!selectAll && !candidate.selected) continue;
+      filtered.push(candidate);
+    }
+
+    if (action === 'arrange') {
+      if (sortBy === 'bottom_up') filtered.reverse();
+      else if (sortBy === 'by_name') {
+        filtered.sort(function (a, b) {
+          return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+        });
+      }
+    }
+
+    var skippedItems = [];
+    var usable = [];
+    var skippedLocked = 0;
+    var skippedEmpty = 0;
+
+    for (i = 0; i < filtered.length; i++) {
+      var it = filtered[i];
+      var srcRect = normalizeRect(it.bounds);
+      var baseRect = normalizeRect(it.baseBounds) || srcRect;
+      if (it.locked) {
+        skippedLocked++;
+        skippedItems.push({
+          id: it.id,
+          oldName: String(it.name || ''),
+          newName: String(it.name || ''),
+          changed: false,
+          skipped: true,
+          reason: 'locked',
+          srcRect: srcRect,
+          baseRect: baseRect,
+          targetRect: srcRect,
+          width: srcRect ? (srcRect.right - srcRect.left) : 0,
+          height: srcRect ? (srcRect.bottom - srcRect.top) : 0,
+          scale: 1,
+          contentOffset: { dx: 0, dy: 0 },
+          bg: bg,
+          op: action === 'cleanup' ? cleanOp : action
+        });
+        continue;
+      }
+      if (!srcRect && !(action === 'cleanup' && cleanOp === 'ungroup')) {
+        skippedEmpty++;
+        skippedItems.push({
+          id: it.id,
+          oldName: String(it.name || ''),
+          newName: String(it.name || ''),
+          changed: false,
+          skipped: true,
+          reason: 'empty',
+          srcRect: null,
+          baseRect: null,
+          targetRect: null,
+          width: 0,
+          height: 0,
+          scale: 1,
+          contentOffset: { dx: 0, dy: 0 },
+          bg: bg,
+          op: action === 'cleanup' ? cleanOp : action
+        });
+        continue;
+      }
+      usable.push({ item: it, srcRect: srcRect, baseRect: baseRect });
+    }
+
+    var drafts = [];
+    for (i = 0; i < usable.length; i++) {
+      var entry = usable[i];
+      var u = entry.item;
+      var sRect = entry.srcRect;
+      var bRect = entry.baseRect || sRect;
+      if (action === 'convert') {
+        var tw = sizeMode === 'inherit' ? inheritW : (bRect.right - bRect.left);
+        var th = sizeMode === 'inherit' ? inheritH : (bRect.bottom - bRect.top);
+        var fit = sizeMode === 'inherit'
+          ? computeOverflowFit(sRect, bRect, tw, th, overflowMode)
+          : { scale: 1, align: 'base_pin', anchorRect: bRect };
+        var kx = sizeMode === 'inherit' ? Math.round(bRect.left + ((bRect.right - bRect.left) - tw) / 2) : bRect.left;
+        var ky = sizeMode === 'inherit' ? Math.round(bRect.top + ((bRect.bottom - bRect.top) - th) / 2) : bRect.top;
+        drafts.push({
+          id: u.id,
+          oldName: String(u.name || ''),
+          newName: formatArtboardName(u.name, i, usable.length, naming),
+          srcRect: sRect,
+          baseRect: bRect,
+          anchorRect: fit.anchorRect,
+          baseX: kx,
+          baseY: ky,
+          targetX: kx,
+          targetY: ky,
+          width: tw,
+          height: th,
+          scale: fit.scale,
+          contentAlign: fit.align,
+          bg: bg,
+          op: 'convert'
+        });
+      } else if (action === 'arrange') {
+        var aw = sRect.right - sRect.left;
+        var ah = sRect.bottom - sRect.top;
+        drafts.push({
+          id: u.id,
+          oldName: String(u.name || ''),
+          newName: String(u.name || ''),
+          srcRect: sRect,
+          baseRect: bRect,
+          anchorRect: sRect,
+          baseX: sRect.left,
+          baseY: sRect.top,
+          targetX: sRect.left,
+          targetY: sRect.top,
+          width: aw,
+          height: ah,
+          scale: 1,
+          contentAlign: 'base_pin',
+          bg: u.bg || bg,
+          op: 'arrange'
+        });
+      } else {
+        // cleanup
+        if (cleanOp === 'ungroup') {
+          var uw = sRect ? (sRect.right - sRect.left) : 0;
+          var uh = sRect ? (sRect.bottom - sRect.top) : 0;
+          var ux = sRect ? sRect.left : 0;
+          var uy = sRect ? sRect.top : 0;
+          drafts.push({
+            id: u.id,
+            oldName: String(u.name || ''),
+            newName: String(u.name || ''),
+            srcRect: sRect,
+            baseRect: bRect,
+            anchorRect: sRect,
+            baseX: ux,
+            baseY: uy,
+            targetX: ux,
+            targetY: uy,
+            width: uw,
+            height: uh,
+            scale: 1,
+            contentAlign: 'base_pin',
+            bg: u.bg || bg,
+            op: 'ungroup'
+          });
+        } else if (cleanOp === 'inherit') {
+          var cFit = computeOverflowFit(sRect, bRect, inheritW, inheritH, overflowMode);
+          var cx = Math.round((sRect.left + sRect.right - inheritW) / 2);
+          var cy = Math.round((sRect.top + sRect.bottom - inheritH) / 2);
+          drafts.push({
+            id: u.id,
+            oldName: String(u.name || ''),
+            newName: String(u.name || ''),
+            srcRect: sRect,
+            baseRect: bRect,
+            anchorRect: cFit.anchorRect,
+            baseX: cx,
+            baseY: cy,
+            targetX: cx,
+            targetY: cy,
+            width: inheritW,
+            height: inheritH,
+            scale: cFit.scale,
+            contentAlign: cFit.align,
+            bg: u.bg || bg,
+            op: 'inherit'
+          });
+        } else {
+          // fit
+          var fw = bRect.right - bRect.left;
+          var fh = bRect.bottom - bRect.top;
+          drafts.push({
+            id: u.id,
+            oldName: String(u.name || ''),
+            newName: String(u.name || ''),
+            srcRect: sRect,
+            baseRect: bRect,
+            anchorRect: bRect,
+            baseX: bRect.left,
+            baseY: bRect.top,
+            targetX: bRect.left,
+            targetY: bRect.top,
+            width: fw,
+            height: fh,
+            scale: 1,
+            contentAlign: 'base_pin',
+            bg: u.bg || bg,
+            op: 'fit'
+          });
+        }
+      }
+    }
+
+    if (action === 'convert' && layout !== 'keep') {
+      applyArtboardPositions(drafts, layout, cols, gapX, gapY, align, originMode, originX, originY);
+    } else if (action === 'arrange') {
+      var arrangeLayout = layout === 'keep' ? 'grid' : layout;
+      applyArtboardPositions(drafts, arrangeLayout, cols, gapX, gapY, align, originMode, originX, originY);
+    }
+
+    var finalItems = [];
+    var applied = 0;
+    for (i = 0; i < drafts.length; i++) {
+      var finalized = finalizeArtboardDraft(drafts[i]);
+      if (finalized.changed) applied++;
+      finalItems.push(finalized);
+    }
+    for (i = 0; i < skippedItems.length; i++) finalItems.push(skippedItems[i]);
+
+    return {
+      items: finalItems,
+      total: finalItems.length,
+      applied: applied,
+      skippedLocked: skippedLocked,
+      skippedEmpty: skippedEmpty,
+      inheritSize: { width: inheritW, height: inheritH }
+    };
+  }
+
   function createController(options) {
     var host = options.host, service = options.service;
     var wait = options.wait || function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
     var confirmCost = options.confirmCost || function () { return true; };
     var notify = options.notify || function () {};
-    var state = { mode: 'edit', status: 'idle', message: '', previews: [], origin: null, textLayers: null, groupRenameItems: [], groupRenameDryRun: false, jobId: null, capture: null, errorCode: '', historyCount: 0, historyIndex: -1 };
+    var state = { mode: 'edit', status: 'idle', message: '', previews: [], origin: null, textLayers: null, groupRenameItems: [], groupRenameDryRun: false, artboardItems: [], artboardDryRun: false, layerCopyItems: [], layerCopyDryRun: false, jobId: null, capture: null, errorCode: '', historyCount: 0, historyIndex: -1 };
     var historyList = [];
     var historyIndex = -1;
     function change(patch) {
@@ -394,8 +837,18 @@
       try {
         // 白名单：文生图（generate）已下线，旧面板副本或旧调用再传过来必须当场拒绝，
         // 不能悄悄按「选区编辑」跑一遍——那会拿用户的钱画一张他没要求的图。
-        if (['edit', 'blend', 'expand', 'upscale', 'cutout', 'decompose', 'extractText', 'groupRename'].indexOf(mode) < 0) {
+        if (['edit', 'blend', 'expand', 'upscale', 'cutout', 'decompose', 'extractText', 'groupRename', 'artboard', 'layerCopy'].indexOf(mode) < 0) {
           throw issue('INVALID_MODE', '这个操作模式已经下线，请重新打开面板。');
+        }
+        if (mode === 'layerCopy') {
+          if (!host || typeof host.copyLayersToTargets !== 'function') {
+            throw issue('HOST_TOO_OLD', '当前 Photoshop 端的插件还不支持定点复制，请更新插件后重试。');
+          }
+        }
+        if (mode === 'artboard') {
+          if (!host || typeof host.batchArtboards !== 'function') {
+            throw issue('HOST_TOO_OLD', '当前 Photoshop 端的插件还不支持画板批处理，请更新插件后重试。');
+          }
         }
         if (mode === 'groupRename') {
           if (!host || typeof host.renameLayerGroups !== 'function') {
@@ -418,13 +871,167 @@
             throw issue('INVALID_GROUP_START', '起始编号需为 0 到 9999 之间的整数。');
           }
         }
-        if (mode !== 'groupRename' && (whole || presetRequired)) ensurePrompt(prompt);
+        if (mode !== 'groupRename' && mode !== 'artboard' && mode !== 'layerCopy' && (whole || presetRequired)) ensurePrompt(prompt);
         // 溶图支持留空（2026-12-15）：服务端已内置中性溶图保真底线（softMask=true），
         // 留空时模型会自动匹配周围环境光与接触阴影；手写则在此基础上定向加强。
         // 每个操作都只出 1 张（模型一次也只回一个候选），「再来一批」是重新提交，
         // 不是多候选——所以这里只剩「已经有结果、还要再跑一次」这一种收费确认。
-        if (mode !== 'groupRename' && state.status === 'preview' && !confirmCost()) throw issue('COST_DECLINED', '已取消额外生成请求。');
+        if (mode !== 'groupRename' && mode !== 'artboard' && mode !== 'layerCopy' && state.status === 'preview' && !confirmCost()) throw issue('COST_DECLINED', '已取消额外生成请求。');
       } catch (error) { return Promise.reject(error); }
+      if (mode === 'layerCopy') {
+        var lcDryRun = !!input.dryRun;
+        var lcSourceIds = Array.isArray(input.sourceIds) ? input.sourceIds.filter(function (id) { return id !== undefined && id !== null && id !== ''; }) : [];
+        if (!lcSourceIds.length) {
+          return Promise.reject(issue('NO_SOURCE', '请先选中要复制的图层组或智能对象，并点击「拾取源」。'));
+        }
+        var lcOpts = {
+          sourceIds: lcSourceIds,
+          scope: ['artboards', 'groups'].indexOf(input.scope) >= 0 ? input.scope : 'auto',
+          place: ['below', 'top', 'bottom'].indexOf(input.place) >= 0 ? input.place : 'above',
+          refLayer: input.refLayer && typeof input.refLayer === 'object' ? input.refLayer : null,
+          matchMode: ['name', 'contains', 'index', 'reverse_index', 'name_then_index'].indexOf(input.matchMode) >= 0 ? input.matchMode : 'name',
+          nameRule: input.nameRule === 'exact' ? 'exact' : 'base',
+          missingPolicy: ['skip', 'top', 'bottom', 'index_fallback'].indexOf(input.missingPolicy) >= 0 ? input.missingPolicy : 'skip',
+          refKeyword: String(input.refKeyword === undefined ? '' : input.refKeyword),
+          refKind: ['group', 'smartObject', 'normal'].indexOf(input.refKind) >= 0 ? input.refKind : 'any',
+          refIndex: input.refIndex !== undefined ? Number(input.refIndex) : undefined,
+          refDepth: input.refDepth === 'any' ? 'any' : 'direct',
+          coordMode: ['container_rel', 'keep'].indexOf(input.coordMode) >= 0 ? input.coordMode : 'artboard_rel',
+          independentSO: !!input.independentSO,
+          stripCopy: input.stripCopy !== false,
+          skipSourceHome: input.skipSourceHome !== false,
+          dryRun: lcDryRun
+        };
+        if (lcOpts.place === 'above' || lcOpts.place === 'below') {
+          var hasKw = !!String(lcOpts.refKeyword || '').trim();
+          var hasRefObj = !!(lcOpts.refLayer && (lcOpts.refLayer.name || lcOpts.refLayer.flatIndex !== undefined || lcOpts.refLayer.id !== undefined));
+          var hasExplicitIdx = (lcOpts.matchMode === 'index' || lcOpts.matchMode === 'reverse_index') && ((lcOpts.refIndex !== undefined && Number(lcOpts.refIndex) >= 1) || hasRefObj);
+          if (lcOpts.matchMode === 'contains' && !hasKw) {
+            return Promise.reject(issue('NO_REF_LAYER', '请输入要匹配的图层名称关键词。'));
+          }
+          if ((lcOpts.matchMode === 'index' || lcOpts.matchMode === 'reverse_index') && !hasExplicitIdx) {
+            return Promise.reject(issue('NO_REF_LAYER', '请填写有效的层号（从 1 开始）。'));
+          }
+          if ((lcOpts.matchMode === 'name' || lcOpts.matchMode === 'name_then_index') && !hasKw && !hasRefObj) {
+            return Promise.reject(issue('NO_REF_LAYER', '请先点「扫目标」选择参考层，或手动输入参考层名称。'));
+          }
+        }
+        change({
+          mode: 'layerCopy',
+          status: 'preparing',
+          message: lcDryRun ? '正在扫描 Photoshop 目标容器与参考层…' : '正在批量复制图层到目标位置…',
+          previews: [],
+          origin: null,
+          textLayers: null,
+          groupRenameItems: [],
+          groupRenameDryRun: false,
+          artboardItems: [],
+          artboardDryRun: false,
+          layerCopyItems: [],
+          layerCopyDryRun: lcDryRun,
+          errorCode: ''
+        });
+        return host.copyLayersToTargets(lcOpts).then(function (res) {
+          var out = res || { items: [], totalTargets: 0, appliedTargets: 0, copiedCount: 0, skippedCount: 0 };
+          var items = Array.isArray(out.items) ? out.items : [];
+          var totalTargets = typeof out.totalTargets === 'number' ? out.totalTargets : items.length;
+          var appliedTargets = typeof out.appliedTargets === 'number' ? out.appliedTargets : 0;
+          var copiedCount = typeof out.copiedCount === 'number' ? out.copiedCount : 0;
+          var skippedCount = typeof out.skippedCount === 'number' ? out.skippedCount : 0;
+          var skipText = skippedCount ? ('（跳过 ' + skippedCount + ' 个容器）') : '';
+          var msg = totalTargets === 0
+            ? '当前范围内没有找到可用的目标分组或画板。'
+            : lcDryRun
+              ? ('已预览 ' + totalTargets + ' 个目标容器，预计写入 ' + appliedTargets + ' 个容器（共 ' + copiedCount + ' 份副本）' + skipText + '；确认后点击「一键复制」。')
+              : copiedCount === 0
+                ? ('未复制任何图层' + skipText + '，请检查参考层或锁定状态。')
+                : ('已将 ' + lcSourceIds.length + ' 项源图层复制到 ' + appliedTargets + ' 个目标容器（共 ' + copiedCount + ' 份）' + skipText + '（按 Ctrl+Z 可一步撤销）。');
+          change({
+            status: lcDryRun || copiedCount === 0 ? 'idle' : 'applied',
+            message: msg,
+            layerCopyItems: items,
+            layerCopyDryRun: lcDryRun,
+            errorCode: ''
+          });
+          return out;
+        }).catch(function (error) {
+          change({ status: 'error', message: error.message || '定点复制失败。', errorCode: (error && error.code) || '' });
+          throw error;
+        });
+      }
+      if (mode === 'artboard') {
+        var abDryRun = !!input.dryRun;
+        var abAction = ['convert', 'arrange', 'cleanup'].indexOf(input.artboardAction) >= 0 ? input.artboardAction : 'convert';
+        var abOpts = {
+          action: abAction,
+          scope: input.artboardScope || (abAction === 'cleanup' ? 'selected' : 'selected'),
+          naming: ['prefix', 'suffix'].indexOf(input.artboardNaming) >= 0 ? input.artboardNaming : 'keep',
+          sortBy: ['bottom_up', 'by_name'].indexOf(input.artboardSort) >= 0 ? input.artboardSort : 'top_down',
+          sizeMode: input.artboardSizeMode === 'inherit' ? 'inherit' : 'base_layer',
+          overflowMode: ['fit_shrink', 'crop_top_left'].indexOf(input.artboardOverflow) >= 0 ? input.artboardOverflow : 'crop_center',
+          layout: ['grid', 'row', 'col', 'custom', 'keep'].indexOf(input.artboardLayout) >= 0 ? input.artboardLayout : 'grid',
+          cols: Number(input.artboardCols || 3),
+          gapX: input.artboardGapX === undefined ? 100 : Number(input.artboardGapX),
+          gapY: input.artboardGapY === undefined ? 100 : Number(input.artboardGapY),
+          align: ['center', 'bottom'].indexOf(input.artboardAlign) >= 0 ? input.artboardAlign : 'top',
+          originMode: ['zero', 'manual'].indexOf(input.artboardOriginMode) >= 0 ? input.artboardOriginMode : 'first',
+          originX: input.artboardOriginX === undefined ? 100 : Number(input.artboardOriginX),
+          originY: input.artboardOriginY === undefined ? 100 : Number(input.artboardOriginY),
+          bg: ['transparent', 'black'].indexOf(input.artboardBg) >= 0 ? input.artboardBg : 'white',
+          cleanOp: ['fit', 'inherit', 'ungroup'].indexOf(input.artboardCleanOp) >= 0 ? input.artboardCleanOp : 'fit',
+          dryRun: abDryRun
+        };
+        change({
+          mode: 'artboard',
+          status: 'preparing',
+          message: abDryRun ? '正在扫描 Photoshop 分组与画板…' : '正在批量处理画板…',
+          previews: [],
+          origin: null,
+          textLayers: null,
+          groupRenameItems: [],
+          groupRenameDryRun: false,
+          artboardItems: [],
+          artboardDryRun: abDryRun,
+          layerCopyItems: [],
+          layerCopyDryRun: false,
+          errorCode: ''
+        });
+        return host.batchArtboards(abOpts).then(function (res) {
+          var out = res || { items: [], total: 0, applied: 0, skippedLocked: 0, skippedEmpty: 0 };
+          var items = Array.isArray(out.items) ? out.items : [];
+          var total = typeof out.total === 'number' ? out.total : items.length;
+          var applied = typeof out.applied === 'number' ? out.applied : 0;
+          var skippedLocked = typeof out.skippedLocked === 'number' ? out.skippedLocked : 0;
+          var skippedEmpty = typeof out.skippedEmpty === 'number' ? out.skippedEmpty : 0;
+          var skipNotes = [];
+          if (skippedLocked) skipNotes.push('跳过 ' + skippedLocked + ' 项锁定');
+          if (skippedEmpty) skipNotes.push('跳过 ' + skippedEmpty + ' 项空组');
+          var skipText = skipNotes.length ? ('（' + skipNotes.join('、') + '）') : '';
+          var noun = abAction === 'convert' ? '分组' : '画板';
+          var msg = total === 0
+            ? ('当前范围内没有找到可处理的' + noun + '。')
+            : abDryRun
+              ? ('已预览 ' + total + ' 项，预计处理 ' + applied + ' 项' + skipText + '；确认后点击主按钮执行。')
+              : applied === 0
+                ? ('所选' + noun + '无需调整或均被跳过' + skipText + '。')
+                : abAction === 'convert'
+                  ? ('已将 ' + applied + ' 个分组转为画板' + skipText + '（按 Ctrl+Z 可一步撤销）。')
+                  : abAction === 'arrange'
+                    ? ('已重新排列 ' + applied + ' 个画板' + skipText + '（按 Ctrl+Z 可一步撤销）。')
+                    : ('已完成 ' + applied + ' 个画板整理' + skipText + '（按 Ctrl+Z 可一步撤销）。');
+          change({
+            status: abDryRun || total === 0 ? 'idle' : 'applied',
+            message: msg,
+            artboardItems: items,
+            artboardDryRun: abDryRun,
+            errorCode: ''
+          });
+          return out;
+        }).catch(function (error) {
+          change({ status: 'error', message: error.message || '画板批处理失败。', errorCode: (error && error.code) || '' });
+          throw error;
+        });
+      }
       if (mode === 'groupRename') {
         var dryRun = !!input.dryRun;
         var gFmt = ['underscore', 'dash', 'dot', 'bracket', 'none'].indexOf(input.groupFormat) >= 0 ? input.groupFormat : 'underscore';
@@ -456,6 +1063,10 @@
           textLayers: null,
           groupRenameItems: [],
           groupRenameDryRun: dryRun,
+          artboardItems: [],
+          artboardDryRun: false,
+          layerCopyItems: [],
+          layerCopyDryRun: false,
           errorCode: ''
         });
         return host.renameLayerGroups(renameOpts).then(function (res) {
@@ -495,7 +1106,7 @@
       }
       if (state.capture && host.dispose) host.dispose(state.capture);
       lastRunSnapshot = buildSnapshot(input);
-      change({ mode: mode, retouch: retouch, portrait: portrait, status: 'preparing', message: '正在检查 Photoshop 画面…', previews: [], origin: null, textLayers: null, groupRenameItems: [], groupRenameDryRun: false, capture: null, jobId: null });
+      change({ mode: mode, retouch: retouch, portrait: portrait, status: 'preparing', message: '正在检查 Photoshop 画面…', previews: [], origin: null, textLayers: null, groupRenameItems: [], groupRenameDryRun: false, artboardItems: [], artboardDryRun: false, layerCopyItems: [], layerCopyDryRun: false, capture: null, jobId: null });
       var activeCapture = null;
       // 溶图不再有自己的 operation（v1.17）：它和选区编辑走**完全相同**的链路，
       // 抓「选区 + 一圈上下文」、提交 editMasked、按选区贴回。区别只有提示词，
@@ -803,7 +1414,398 @@
       return cur && cur.snapshot ? Object.assign({}, cur.snapshot) : null;
     }
     function dispose() { if (state.capture && host.dispose) host.dispose(state.capture); change({ capture: null }); }
-    return { state: function () { return Object.assign({}, state); }, setMode: function (mode) { change({ mode: mode, scalesDerived: false, groupRenameItems: [], groupRenameDryRun: false }); }, run: run, accept: accept, cancel: cancel, dispose: dispose, navHistory: navHistory, historySnapshot: historySnapshot };
+    return { state: function () { return Object.assign({}, state); }, setMode: function (mode) { change({ mode: mode, scalesDerived: false, groupRenameItems: [], groupRenameDryRun: false, artboardItems: [], artboardDryRun: false, layerCopyItems: [], layerCopyDryRun: false }); }, run: run, accept: accept, cancel: cancel, dispose: dispose, navHistory: navHistory, historySnapshot: historySnapshot };
+  }
+
+  function planLayerCopies(docInfo, options) {
+    var opts = options || {};
+    var sources = Array.isArray(docInfo && docInfo.sources) ? docInfo.sources : [];
+    var targets = Array.isArray(docInfo && docInfo.targets) ? docInfo.targets : [];
+    if (!sources.length) {
+      throw issue('NO_SOURCE', '已拾取的源图层不存在或未选中，请重新拾取。');
+    }
+    var scope = ['artboards', 'groups'].indexOf(opts.scope) >= 0 ? opts.scope : 'auto';
+    var place = ['below', 'top', 'bottom'].indexOf(opts.place) >= 0 ? opts.place : 'above';
+    var refLayer = opts.refLayer && typeof opts.refLayer === 'object' ? opts.refLayer : null;
+    var matchMode = ['name', 'contains', 'index', 'reverse_index', 'name_then_index'].indexOf(opts.matchMode) >= 0 ? opts.matchMode : 'name_then_index';
+    var nameRule = opts.nameRule === 'exact' ? 'exact' : 'base';
+    var missingPolicy = ['skip', 'top', 'bottom', 'index_fallback'].indexOf(opts.missingPolicy) >= 0
+      ? opts.missingPolicy
+      : (matchMode === 'name_then_index' ? 'index_fallback' : 'skip');
+    var refKeyword = String(opts.refKeyword === undefined ? '' : opts.refKeyword).replace(/^\s+|\s+$/g, '');
+    var refKind = ['group', 'smartObject', 'normal'].indexOf(opts.refKind) >= 0 ? opts.refKind : 'any';
+    var refIndex = opts.refIndex !== undefined ? Math.max(1, Math.floor(Number(opts.refIndex) || 1)) : null;
+    var refDepth = opts.refDepth === 'any' ? 'any' : 'direct';
+    var coordMode = ['container_rel', 'keep'].indexOf(opts.coordMode) >= 0 ? opts.coordMode : 'artboard_rel';
+    var independentSO = !!opts.independentSO;
+    var stripCopy = opts.stripCopy !== false;
+    var skipSourceHome = opts.skipSourceHome !== false;
+
+    var sourceIdSet = {};
+    var sourceDescendantSet = {};
+    var sourceHomeSet = {};
+    var i, j, k;
+    for (i = 0; i < sources.length; i++) {
+      var s = sources[i];
+      if (!s) continue;
+      sourceIdSet[String(s.id)] = true;
+      if (s.parentContainerId !== undefined && s.parentContainerId !== null) sourceHomeSet[String(s.parentContainerId)] = true;
+      if (s.parentArtboardId !== undefined && s.parentArtboardId !== null) sourceHomeSet[String(s.parentArtboardId)] = true;
+      if (Array.isArray(s.descendantIds)) {
+        for (j = 0; j < s.descendantIds.length; j++) {
+          sourceDescendantSet[String(s.descendantIds[j])] = true;
+        }
+      }
+    }
+
+    var docArtboards = [];
+    var hasExplicitSelected = false;
+    var hasAnyArtboard = false;
+    for (i = 0; i < targets.length; i++) {
+      var tg = targets[i];
+      if (!tg) continue;
+      if (tg.kind === 'artboard') {
+        hasAnyArtboard = true;
+        if (tg.artboardRect || tg.bounds) docArtboards.push({ id: tg.id, rect: tg.artboardRect || tg.bounds });
+      }
+      if (tg.selected && !sourceIdSet[String(tg.id)] && !sourceDescendantSet[String(tg.id)]) {
+        hasExplicitSelected = true;
+      }
+    }
+
+    var selectedTargets = [];
+    var usedAutoFallback = false;
+    for (i = 0; i < targets.length; i++) {
+      var t = targets[i];
+      if (!t) continue;
+      if (scope === 'artboards') {
+        if (t.kind === 'artboard') selectedTargets.push(t);
+      } else if (scope === 'groups') {
+        if (t.kind === 'group' && t.topLevel !== false) selectedTargets.push(t);
+      } else if (hasExplicitSelected) {
+        if (t.selected) selectedTargets.push(t);
+      } else {
+        usedAutoFallback = true;
+        if (hasAnyArtboard) {
+          if (t.kind === 'artboard') selectedTargets.push(t);
+        } else if (t.kind === 'group' && t.topLevel !== false) {
+          selectedTargets.push(t);
+        }
+      }
+    }
+
+    function matchesRefKind(ch) {
+      if (refKind === 'any') return true;
+      if (refKind === 'group') return ch.kind === 'group';
+      if (refKind === 'smartObject') return ch.kind === 'smartObject';
+      return ch.kind !== 'group' && ch.kind !== 'smartObject';
+    }
+
+    function containerEdgeAnchor(target, directChildren, edge) {
+      if (edge === 'top') {
+        if (directChildren.length > 0) return { placement: 'before', anchorId: directChildren[0].id, anchorName: directChildren[0].name };
+        return { placement: 'inside', anchorId: target.id, anchorName: target.name };
+      }
+      if (directChildren.length > 0) {
+        var lastD = directChildren[directChildren.length - 1];
+        if (lastD.isBackground) return { placement: 'before', anchorId: lastD.id, anchorName: lastD.name };
+        return { placement: 'after', anchorId: lastD.id, anchorName: lastD.name };
+      }
+      return { placement: 'inside', anchorId: target.id, anchorName: target.name };
+    }
+
+    function findIndexAnchor(children, directChildren) {
+      if (matchMode === 'reverse_index') {
+        var poolR = refDepth === 'any' ? children : directChildren;
+        if (refIndex !== null) {
+          var posR = poolR.length - refIndex;
+          if (posR >= 0 && posR < poolR.length) return { child: poolR[posR], matchedBy: 'reverse_index' };
+          return { error: 'no_ref', note: '倒数第 ' + refIndex + ' 层超出（仅 ' + poolR.length + ' 层）' };
+        }
+        if (refLayer && (refLayer.depth || 0) === 0 && refLayer.reverseIndex !== undefined && refLayer.reverseIndex >= 0 && directChildren.length) {
+          var rPos = directChildren.length - 1 - Math.floor(Number(refLayer.reverseIndex));
+          if (rPos >= 0 && rPos < directChildren.length) return { child: directChildren[rPos], matchedBy: 'reverse_index' };
+          return { error: 'no_ref', note: '倒数层序超出（仅 ' + directChildren.length + ' 层）' };
+        }
+        var revFlat = refLayer && refLayer.reverseFlatIndex !== undefined ? Math.max(0, Math.floor(Number(refLayer.reverseFlatIndex))) : 0;
+        var fPos = children.length - 1 - revFlat;
+        if (fPos >= 0 && fPos < children.length) return { child: children[fPos], matchedBy: 'reverse_index' };
+        return { error: 'no_ref', note: '倒数层序超出（仅 ' + children.length + ' 层）' };
+      }
+      if (refIndex !== null && matchMode === 'index') {
+        var poolT = refDepth === 'any' ? children : directChildren;
+        var posT = refIndex - 1;
+        if (posT >= 0 && posT < poolT.length) return { child: poolT[posT], matchedBy: 'index' };
+        return { error: 'no_ref', note: '第 ' + refIndex + ' 层超出（仅 ' + poolT.length + ' 层）' };
+      }
+      if (refLayer && (refLayer.depth || 0) === 0 && refLayer.reverseIndex === 0 && matchMode !== 'index') {
+        if (directChildren.length) return { child: directChildren[directChildren.length - 1], matchedBy: 'reverse_index' };
+      }
+      if (refLayer && Array.isArray(refLayer.indexPath) && refLayer.indexPath.length) {
+        var pathKey = refLayer.indexPath.join('.');
+        for (var c = 0; c < children.length; c++) {
+          if (Array.isArray(children[c].indexPath) && children[c].indexPath.join('.') === pathKey) {
+            return { child: children[c], matchedBy: 'index' };
+          }
+        }
+      }
+      var fi = refLayer && refLayer.flatIndex !== undefined ? Math.max(0, Math.floor(Number(refLayer.flatIndex || 0))) : 0;
+      if (fi < children.length) return { child: children[fi], matchedBy: 'index' };
+      if (missingPolicy === 'index_fallback' && children.length) return { child: children[children.length - 1], matchedBy: 'index' };
+      return { error: 'no_ref', note: '层序超出（仅 ' + children.length + ' 层）' };
+    }
+
+    function findRefChild(target) {
+      var children = Array.isArray(target.children) ? target.children : [];
+      var directChildren = [];
+      for (var dc = 0; dc < children.length; dc++) {
+        if ((children[dc].depth || 0) === 0) directChildren.push(children[dc]);
+      }
+      if (!children.length) return { error: 'no_ref', note: '目标为空容器', missingTerm: refKeyword || (refLayer && refLayer.name) || '参考层' };
+
+      if (matchMode === 'index' || matchMode === 'reverse_index') {
+        var idxRes = findIndexAnchor(children, directChildren);
+        if (idxRes.child) return idxRes;
+        return { error: idxRes.error || 'no_ref', note: idxRes.note || '层序超出', missingTerm: idxRes.note || '指定层序' };
+      }
+
+      if (matchMode === 'contains') {
+        if (!refKeyword) return { error: 'no_ref', note: '未填写关键词', missingTerm: '关键词' };
+        var kwLower = refKeyword.toLowerCase();
+        var bestKw = null;
+        var bestKwScore = Infinity;
+        for (var k1 = 0; k1 < children.length; k1++) {
+          var ck = children[k1];
+          if (!matchesRefKind(ck)) continue;
+          if (String(ck.name || '').toLowerCase().indexOf(kwLower) < 0) continue;
+          var scoreKw = (ck.depth || 0) * 10000 + k1;
+          if (scoreKw < bestKwScore) { bestKwScore = scoreKw; bestKw = ck; }
+        }
+        if (bestKw) return { child: bestKw, matchedBy: 'contains' };
+        return { error: 'no_ref', note: '未含「' + refKeyword + '」', missingTerm: refKeyword };
+      }
+
+      var targetName = (refLayer && refLayer.name ? refLayer.name : '') || refKeyword;
+      if (!targetName && (!refLayer || (refLayer.flatIndex === undefined && refLayer.id === undefined))) {
+        return { error: 'no_ref', note: '未指定参考层', missingTerm: '参考层' };
+      }
+      if (refLayer && refLayer.id !== undefined && refLayer.id !== null && String(target.id) === String(refLayer.containerId)) {
+        for (var a = 0; a < children.length; a++) {
+          if (String(children[a].id) === String(refLayer.id)) return { child: children[a], matchedBy: 'id' };
+        }
+      }
+      if (targetName) {
+        var best = null;
+        var bestScore = Infinity;
+        for (var b = 0; b < children.length; b++) {
+          var ch = children[b];
+          if (ch.name !== targetName) continue;
+          var depthDiff = (!refKeyword && refLayer && refLayer.depth !== undefined) ? Math.abs((ch.depth || 0) - refLayer.depth) : (ch.depth || 0);
+          var idxDiff = (!refKeyword && refLayer && refLayer.flatIndex !== undefined) ? Math.abs(b - refLayer.flatIndex) : b;
+          var score = depthDiff * 10000 + idxDiff;
+          if (score < bestScore) { bestScore = score; best = ch; }
+        }
+        if (best) return { child: best, matchedBy: 'name' };
+        if (nameRule !== 'exact') {
+          var baseRef = stripCopySuffix(targetName);
+          var bestBase = null;
+          var bestBaseScore = Infinity;
+          for (var b2 = 0; b2 < children.length; b2++) {
+            var ch2 = children[b2];
+            if (stripCopySuffix(ch2.name) !== baseRef) continue;
+            var dDiff2 = (!refKeyword && refLayer && refLayer.depth !== undefined) ? Math.abs((ch2.depth || 0) - refLayer.depth) : (ch2.depth || 0);
+            var iDiff2 = (!refKeyword && refLayer && refLayer.flatIndex !== undefined) ? Math.abs(b2 - refLayer.flatIndex) : b2;
+            var s2 = dDiff2 * 10000 + iDiff2;
+            if (s2 < bestBaseScore) { bestBaseScore = s2; bestBase = ch2; }
+          }
+          if (bestBase) return { child: bestBase, matchedBy: 'base_name' };
+        }
+      }
+      return { error: 'no_ref', note: '未找到「' + (nameRule === 'exact' ? targetName : (stripCopySuffix(targetName) || targetName)) + '」', missingTerm: targetName };
+    }
+
+    function srcArtboardOrigin(src) {
+      if (src.parentArtboardBounds) return { x: src.parentArtboardBounds.left, y: src.parentArtboardBounds.top, hasAb: true };
+      if (src.bounds && docArtboards.length) {
+        var cx = (src.bounds.left + src.bounds.right) / 2;
+        var cy = (src.bounds.top + src.bounds.bottom) / 2;
+        for (var m = 0; m < docArtboards.length; m++) {
+          var r = docArtboards[m].rect;
+          if (cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) {
+            return { x: r.left, y: r.top, hasAb: true };
+          }
+        }
+      }
+      return { x: 0, y: 0, hasAb: false };
+    }
+
+    function computeOffset(src, target) {
+      if (coordMode === 'keep') return { dx: 0, dy: 0 };
+      if (coordMode === 'container_rel') {
+        var sr = src.parentContainerBounds || src.bounds;
+        var tr = target.artboardRect || target.bounds;
+        if (!sr || !tr) return { dx: 0, dy: 0 };
+        return { dx: Math.round(tr.left - sr.left), dy: Math.round(tr.top - sr.top) };
+      }
+      var sOrigin = srcArtboardOrigin(src);
+      var tOrigin = (target.kind === 'artboard' && target.artboardRect)
+        ? { x: target.artboardRect.left, y: target.artboardRect.top, hasAb: true }
+        : (target.parentArtboardRect
+          ? { x: target.parentArtboardRect.left, y: target.parentArtboardRect.top, hasAb: true }
+          : { x: 0, y: 0, hasAb: false });
+      if (!sOrigin.hasAb && !tOrigin.hasAb) return { dx: 0, dy: 0 };
+      return { dx: Math.round(tOrigin.x - sOrigin.x), dy: Math.round(tOrigin.y - sOrigin.y) };
+    }
+
+    var items = [];
+    var appliedTargets = 0;
+    var copiedCount = 0;
+    var skippedCount = 0;
+
+    for (i = 0; i < selectedTargets.length; i++) {
+      var target = selectedTargets[i];
+      var tidStr = String(target.id);
+      if (sourceIdSet[tidStr] || sourceDescendantSet[tidStr]) {
+        skippedCount++;
+        items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: 'is_source', note: '源图层本身（跳过）', copies: [] });
+        continue;
+      }
+      if (target.locked) {
+        skippedCount++;
+        items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: 'locked', note: '已锁定（跳过）', copies: [] });
+        continue;
+      }
+      if (usedAutoFallback && skipSourceHome && sourceHomeSet[tidStr]) {
+        skippedCount++;
+        items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: 'source_home', note: '源所在容器（跳过）', copies: [] });
+        continue;
+      }
+
+      var children = Array.isArray(target.children) ? target.children : [];
+      var directChildren = [];
+      for (k = 0; k < children.length; k++) {
+        if ((children[k].depth || 0) === 0) directChildren.push(children[k]);
+      }
+      var anchorId = null;
+      var anchorName = '';
+      var placement = 'inside';
+      var matchedBy = '';
+
+      var fallbackNote = '';
+      if (place === 'top') {
+        var topEdge = containerEdgeAnchor(target, directChildren, 'top');
+        placement = topEdge.placement;
+        anchorId = topEdge.anchorId;
+        anchorName = topEdge.anchorName;
+      } else if (place === 'bottom') {
+        var botEdge = containerEdgeAnchor(target, directChildren, 'bottom');
+        placement = botEdge.placement;
+        anchorId = botEdge.anchorId;
+        anchorName = botEdge.anchorName;
+      } else {
+        var foundRef = findRefChild(target);
+        if (!foundRef.child) {
+          if (missingPolicy === 'top') {
+            var fbTop = containerEdgeAnchor(target, directChildren, 'top');
+            placement = fbTop.placement;
+            anchorId = fbTop.anchorId;
+            anchorName = fbTop.anchorName;
+            matchedBy = 'fallback_top';
+            fallbackNote = '缺层→放最顶部';
+          } else if (missingPolicy === 'bottom') {
+            var fbBot = containerEdgeAnchor(target, directChildren, 'bottom');
+            placement = fbBot.placement;
+            anchorId = fbBot.anchorId;
+            anchorName = fbBot.anchorName;
+            matchedBy = 'fallback_bottom';
+            fallbackNote = '缺层→放最底部';
+          } else if (missingPolicy === 'index_fallback' && (matchMode === 'name' || matchMode === 'name_then_index') && children.length > 0 && refLayer) {
+            var fbIdx = findIndexAnchor(children, directChildren);
+            if (fbIdx.child) {
+              if (place === 'below' && fbIdx.child.isBackground) {
+                skippedCount++;
+                items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: 'below_background', note: '不能放到背景层下方', copies: [] });
+                continue;
+              }
+              placement = place === 'below' ? 'after' : 'before';
+              anchorId = fbIdx.child.id;
+              anchorName = fbIdx.child.name;
+              matchedBy = 'fallback_index';
+              fallbackNote = '按序兜底→' + (placement === 'before' ? '插在「' : '插在「') + anchorName + (placement === 'before' ? '」上方' : '」下方');
+            } else {
+              skippedCount++;
+              items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: foundRef.error || 'no_ref', note: (foundRef.note || '未找到参考层') + '（跳过）', copies: [] });
+              continue;
+            }
+          } else {
+            skippedCount++;
+            var skipNote = foundRef.note || '未找到参考层';
+            if (skipNote.indexOf('跳过') < 0) skipNote += '（跳过）';
+            items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: foundRef.error || 'no_ref', note: skipNote, copies: [] });
+            continue;
+          }
+        } else {
+          if (place === 'below' && foundRef.child.isBackground) {
+            skippedCount++;
+            items.push({ targetId: target.id, targetName: String(target.name || ''), targetKind: target.kind, skipped: true, reason: 'below_background', note: '不能放到背景层下方', copies: [] });
+            continue;
+          }
+          placement = place === 'below' ? 'after' : 'before';
+          anchorId = foundRef.child.id;
+          anchorName = foundRef.child.name;
+          matchedBy = foundRef.matchedBy || '';
+        }
+      }
+
+      var copies = [];
+      for (j = 0; j < sources.length; j++) {
+        var src = sources[j];
+        var delta = computeOffset(src, target);
+        copies.push({
+          sourceId: src.id,
+          sourceName: String(src.name || ''),
+          sourceKind: src.kind,
+          dx: delta.dx,
+          dy: delta.dy,
+          independentSO: independentSO && src.kind === 'smartObject',
+          independentNestedSO: independentSO && src.kind === 'group',
+          targetName: stripCopy ? String(src.name || '') : ''
+        });
+        copiedCount++;
+      }
+      appliedTargets++;
+      var posDesc = fallbackNote
+        ? fallbackNote
+        : (placement === 'inside'
+          ? '放入空容器内'
+          : (placement === 'before' ? ('插在「' + anchorName + '」上方') : ('插在「' + anchorName + '」下方')));
+      var firstDelta = copies.length ? copies[0] : { dx: 0, dy: 0 };
+      var deltaDesc = (firstDelta.dx !== 0 || firstDelta.dy !== 0)
+        ? (' · 偏移(' + (firstDelta.dx >= 0 ? '+' : '') + firstDelta.dx + ',' + (firstDelta.dy >= 0 ? '+' : '') + firstDelta.dy + ')')
+        : '';
+      items.push({
+        targetId: target.id,
+        targetName: String(target.name || ''),
+        targetKind: target.kind,
+        skipped: false,
+        reason: '',
+        placement: placement,
+        anchorId: anchorId,
+        anchorName: anchorName,
+        matchedBy: matchedBy,
+        note: posDesc + deltaDesc,
+        copies: copies
+      });
+    }
+
+    return {
+      items: items,
+      totalTargets: items.length,
+      appliedTargets: appliedTargets,
+      copiedCount: copiedCount,
+      skippedCount: skippedCount,
+      usedAutoFallback: usedAutoFallback
+    };
   }
 
   return {
@@ -811,6 +1813,8 @@
     stripCopySuffix: stripCopySuffix,
     stripGroupPrefix: stripGroupPrefix,
     formatGroupPrefix: formatGroupPrefix,
-    planGroupRenames: planGroupRenames
+    planGroupRenames: planGroupRenames,
+    planArtboards: planArtboards,
+    planLayerCopies: planLayerCopies
   };
 }));
