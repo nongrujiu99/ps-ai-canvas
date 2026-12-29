@@ -198,6 +198,31 @@ test('UXP groupRename 模式纯本地重命名图层组，不调用 service', as
   assert.equal(controller.state().status, 'applied');
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], 'rename');
+
+  await controller.run({
+    mode: 'groupRename',
+    groupAction: 'wrap',
+    groupWrapScope: 'selected',
+    groupWrapGroup: 'skip',
+    groupWrapStripCopy: false,
+    groupWrapCollapse: true,
+    dryRun: false
+  });
+  assert.equal(controller.state().status, 'applied');
+  assert.equal(calls[1][1].action, 'wrap');
+  assert.match(controller.state().message, /分别打组/);
+
+  await controller.run({
+    mode: 'groupRename',
+    groupAction: 'smart',
+    groupSmartScope: 'selected',
+    groupSmartExisting: 'skip',
+    groupSmartStripCopy: false,
+    dryRun: false
+  });
+  assert.equal(controller.state().status, 'applied');
+  assert.equal(calls[2][1].action, 'smart');
+  assert.match(controller.state().message, /转为智能对象/);
 });
 
 test('UXP artboard 模式纯本地批处理画板，不调用 service', async () => {

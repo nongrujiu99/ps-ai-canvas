@@ -3,7 +3,7 @@
 const { toBase64, readFull, readBounds } = require('./imaging-adapter');
 const { workArea } = require('./work-area');
 const { expansionLayout, borderMask } = require('./expansion-layout');
-const { planGroupRenames, planArtboards, planLayerCopies, stripCopySuffix } = require('./panel');
+const { planGroupRenames, planWrapLayerGroups, planSmartObjects, planArtboards, planLayerCopies, stripCopySuffix } = require('./panel');
 
 function problem(code, message) { const error = new Error(message); error.code = code; return error; }
 
@@ -462,9 +462,295 @@ function context(doc) {
     }
     return nodes;
   }
+  async function wrapLayersInGroups(doc, options = {}) {
+    const scope = options.scope === 'top' ? 'top' : 'selected';
+    const wrapGroup = options.wrapGroup === 'wrap' ? 'wrap' : 'skip';
+    const collapse = options.collapse !== false;
+    const refMap = new Map();
+    const nodes = [];
+
+    if (scope === 'selected') {
+      const activeList = Array.isArray(doc.activeLayers) ? doc.activeLayers : [];
+      if (!activeList.length) throw problem('NO_SELECTED_LAYERS', '请先选中一个或多个需要打组的图层。');
+      const selectedIds = new Set(activeList.map((l) => l && l.id).filter((id) => id !== undefined && id !== null));
+      const selectedRefs = new Set(activeList);
+
+      function walkSelected(layers, depth, parentLocked, hasSelAncestor) {
+        if (!layers) return;
+        for (let i = 0; i < layers.length; i++) {
+          const lyr = layers[i];
+          if (!lyr) continue;
+          const isGrp = isGroupLayer(lyr);
+          const isAb = isGrp && Boolean(lyr.isArtboard || lyr.artboardEnabled);
+          let isBg = false;
+          if (!isGrp) {
+            try { isBg = !!lyr.isBackgroundLayer; } catch (_) { isBg = false; }
+          }
+          let locked = !!parentLocked;
+          if (!locked) {
+            try { locked = !!(lyr.allLocked || lyr.locked); } catch (_) { locked = false; }
+          }
+          const id = lyr.id !== undefined ? lyr.id : ('w-' + refMap.size);
+          const isSel = selectedIds.has(lyr.id) || selectedRefs.has(lyr);
+          const willWrap = isSel && !isBg && !isAb && !locked && (!isGrp || wrapGroup === 'wrap') && !hasSelAncestor;
+          if (isSel) {
+            refMap.set(id, lyr);
+            nodes.push({
+              id,
+              name: String(lyr.name || ''),
+              isGroup: isGrp,
+              isArtboard: isAb,
+              isBackground: isBg,
+              locked,
+              depth,
+              hasSelectedAncestor: !!hasSelAncestor
+            });
+          }
+          if (isGrp && lyr.layers && lyr.layers.length) {
+            walkSelected(lyr.layers, depth + 1, locked, hasSelAncestor || willWrap);
+          }
+        }
+      }
+      walkSelected(doc.layers, 0, false, false);
+    } else {
+      const topList = doc.layers || [];
+      for (let i = 0; i < topList.length; i++) {
+        const lyr = topList[i];
+        if (!lyr) continue;
+        const isGrp = isGroupLayer(lyr);
+        const isAb = isGrp && Boolean(lyr.isArtboard || lyr.artboardEnabled);
+        let isBg = false;
+        if (!isGrp) {
+          try { isBg = !!lyr.isBackgroundLayer; } catch (_) { isBg = false; }
+        }
+        let locked = false;
+        try { locked = !!(lyr.allLocked || lyr.locked); } catch (_) { locked = false; }
+        const id = lyr.id !== undefined ? lyr.id : ('w-' + refMap.size);
+        refMap.set(id, lyr);
+        nodes.push({
+          id,
+          name: String(lyr.name || ''),
+          isGroup: isGrp,
+          isArtboard: isAb,
+          isBackground: isBg,
+          locked,
+          depth: 0,
+          hasSelectedAncestor: false
+        });
+      }
+    }
+
+    const plan = planWrapLayerGroups(nodes, options);
+    if (!options.dryRun && plan.wrapped > 0) {
+      await core.executeAsModal(async () => {
+        const createdGroupIds = [];
+        for (const item of plan.items) {
+          if (!item.changed || item.skipped) continue;
+          const layer = refMap.get(item.id);
+          if (!layer) continue;
+          if (typeof doc.createLayerGroup === 'function') {
+            const grp = await doc.createLayerGroup({ name: item.newName, fromLayers: [layer] });
+            if (grp && grp.id !== undefined && grp.id !== null) createdGroupIds.push(grp.id);
+          } else if (action && typeof action.batchPlay === 'function') {
+            await action.batchPlay([
+              { _obj: 'select', _target: [{ _ref: 'layer', _id: layer.id }], makeVisible: false },
+              { _obj: 'make', _target: [{ _ref: 'layerSection' }], from: { _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' } },
+              { _obj: 'set', _target: [{ _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }], to: { _obj: 'layer', name: item.newName } }
+            ], {});
+            const activeGrp = doc.activeLayers && doc.activeLayers[0];
+            if (activeGrp && activeGrp.id !== undefined && activeGrp.id !== null) createdGroupIds.push(activeGrp.id);
+          }
+        }
+
+        if (createdGroupIds.length > 0 && action && typeof action.batchPlay === 'function') {
+          if (collapse) {
+            const collapseCmds = [];
+            for (const id of createdGroupIds) {
+              collapseCmds.push(
+                { _obj: 'select', _target: [{ _ref: 'layer', _id: id }], makeVisible: false },
+                {
+                  _obj: 'set',
+                  _target: [
+                    { _ref: 'property', _property: 'layerSectionExpanded' },
+                    { _ref: 'layer', _id: id }
+                  ],
+                  to: false
+                }
+              );
+            }
+            try {
+              await action.batchPlay(collapseCmds, {});
+            } catch (_) {
+              try {
+                await action.batchPlay([{ _obj: 'collapseAllGroupsEvent' }], {});
+              } catch (_) {}
+            }
+          }
+          try {
+            await action.batchPlay([
+              { _obj: 'selectNoLayers', _target: [{ _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }] }
+            ], {});
+          } catch (_) {}
+        }
+      }, { commandName: '批量分别打组' });
+    }
+
+    return {
+      documentId: doc.id,
+      items: plan.items,
+      total: plan.total,
+      wrapped: plan.wrapped,
+      renamed: plan.wrapped,
+      skippedLocked: plan.skippedLocked,
+      skippedGroup: plan.skippedGroup,
+      skippedOther: plan.skippedOther,
+      unchanged: 0,
+      dryRun: !!options.dryRun
+    };
+  }
+  async function convertLayersToSmartObjects(doc, options = {}) {
+    const scope = ['active_children', 'top_layers', 'top_groups'].includes(options.scope) ? options.scope : 'selected';
+    const existingSmart = options.existingSmart === 'wrap' ? 'wrap' : 'skip';
+    const refMap = new Map();
+    const nodes = [];
+
+    function pushCandidate(lyr, depth, parentLocked, hasSelAncestor) {
+      const isGrp = isGroupLayer(lyr);
+      const isEmptyGrp = isGrp && (!lyr.layers || !lyr.layers.length);
+      const isAb = isGrp && Boolean(lyr.isArtboard || lyr.artboardEnabled);
+      let isBg = false;
+      if (!isGrp) {
+        try { isBg = !!lyr.isBackgroundLayer; } catch (_) { isBg = false; }
+      }
+      const isSo = !isGrp && isSmartObjectLayer(lyr);
+      let locked = !!parentLocked;
+      if (!locked) {
+        try { locked = !!(lyr.allLocked || lyr.locked); } catch (_) { locked = false; }
+      }
+      const id = lyr.id !== undefined ? lyr.id : ('s-' + refMap.size);
+      refMap.set(id, lyr);
+      nodes.push({
+        id,
+        name: String(lyr.name || ''),
+        isGroup: isGrp,
+        isEmptyGroup: isEmptyGrp,
+        isArtboard: isAb,
+        isBackground: isBg,
+        isSmartObject: isSo,
+        locked,
+        depth,
+        hasSelectedAncestor: !!hasSelAncestor
+      });
+      return !isBg && !isAb && !locked && !isEmptyGrp && (!isSo || existingSmart === 'wrap') && !hasSelAncestor;
+    }
+
+    if (scope === 'selected') {
+      const activeList = Array.isArray(doc.activeLayers) ? doc.activeLayers : [];
+      if (!activeList.length) throw problem('NO_SELECTED_LAYERS', '请先选中一个或多个需要转为智能对象的图层或分组。');
+      const selectedIds = new Set(activeList.map((l) => l && l.id).filter((id) => id !== undefined && id !== null));
+      const selectedRefs = new Set(activeList);
+
+      function walkSelected(layers, depth, parentLocked, hasSelAncestor) {
+        if (!layers) return;
+        for (let i = 0; i < layers.length; i++) {
+          const lyr = layers[i];
+          if (!lyr) continue;
+          const isGrp = isGroupLayer(lyr);
+          let locked = !!parentLocked;
+          if (!locked) {
+            try { locked = !!(lyr.allLocked || lyr.locked); } catch (_) { locked = false; }
+          }
+          const isSel = selectedIds.has(lyr.id) || selectedRefs.has(lyr);
+          let willConvert = false;
+          if (isSel) {
+            willConvert = pushCandidate(lyr, depth, parentLocked, hasSelAncestor);
+          }
+          if (isGrp && lyr.layers && lyr.layers.length) {
+            walkSelected(lyr.layers, depth + 1, locked, hasSelAncestor || willConvert);
+          }
+        }
+      }
+      walkSelected(doc.layers, 0, false, false);
+    } else if (scope === 'active_children') {
+      const active = doc.activeLayers && doc.activeLayers[0];
+      if (!active) throw problem('NO_ACTIVE_GROUP', '请先选中一个图层组，或选中某个图层组内的图层。');
+      let targetGroup = isGroupLayer(active) ? active : null;
+      if (!targetGroup) {
+        let cur = active.parent;
+        while (cur && cur !== doc) {
+          if (isGroupLayer(cur)) { targetGroup = cur; break; }
+          cur = cur.parent;
+        }
+      }
+      if (!targetGroup) throw problem('NO_ACTIVE_GROUP', '请先选中一个图层组，或选中某个图层组内的图层。');
+      let grpLocked = false;
+      try { grpLocked = !!(targetGroup.allLocked || targetGroup.locked); } catch (_) { grpLocked = false; }
+      const chList = targetGroup.layers || [];
+      for (let ci = 0; ci < chList.length; ci++) {
+        if (chList[ci]) pushCandidate(chList[ci], 0, grpLocked, false);
+      }
+    } else {
+      const topList = doc.layers || [];
+      for (let i = 0; i < topList.length; i++) {
+        const lyr = topList[i];
+        if (!lyr) continue;
+        const isGrp = isGroupLayer(lyr);
+        if (scope === 'top_layers' && isGrp) continue;
+        if (scope === 'top_groups' && (!isGrp || Boolean(lyr.isArtboard || lyr.artboardEnabled))) continue;
+        pushCandidate(lyr, 0, false, false);
+      }
+    }
+
+    const plan = planSmartObjects(nodes, options);
+    if (!options.dryRun && plan.converted > 0) {
+      await core.executeAsModal(async () => {
+        for (const item of plan.items) {
+          if (!item.changed || item.skipped) continue;
+          const layer = refMap.get(item.id);
+          if (!layer) continue;
+          if (action && typeof action.batchPlay === 'function') {
+            await action.batchPlay([
+              { _obj: 'select', _target: [{ _ref: 'layer', _id: layer.id }], makeVisible: false },
+              { _obj: 'newPlacedLayer' }
+            ], {});
+            if (item.newName !== item.oldName) {
+              const newSo = doc.activeLayers && doc.activeLayers[0];
+              if (newSo) newSo.name = item.newName;
+            }
+          } else {
+            if (typeof layer.convertToSmartObject === 'function') await layer.convertToSmartObject();
+            else layer.kind = (constants && constants.LayerKind && constants.LayerKind.SMARTOBJECT) || 'SMARTOBJECT';
+            if (item.newName !== item.oldName) layer.name = item.newName;
+          }
+        }
+        if (action && typeof action.batchPlay === 'function') {
+          try {
+            await action.batchPlay([
+              { _obj: 'selectNoLayers', _target: [{ _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }] }
+            ], {});
+          } catch (_) {}
+        }
+      }, { commandName: '批量转为智能对象' });
+    }
+
+    return {
+      documentId: doc.id,
+      items: plan.items,
+      total: plan.total,
+      converted: plan.converted,
+      renamed: plan.converted,
+      skippedLocked: plan.skippedLocked,
+      skippedSmart: plan.skippedSmart,
+      skippedOther: plan.skippedOther,
+      unchanged: 0,
+      dryRun: !!options.dryRun
+    };
+  }
   async function renameLayerGroups(options = {}) {
     const doc = app.activeDocument;
     if (!doc) throw problem('NO_DOCUMENT', '请先打开 Photoshop 文档。');
+    if (options.action === 'wrap') return wrapLayersInGroups(doc, options);
+    if (options.action === 'smart') return convertLayersToSmartObjects(doc, options);
     const scope = ['nested', 'active', 'all_layers'].includes(options.scope) ? options.scope : 'top';
     let rootLayers = doc.layers;
     if (scope === 'active') {
@@ -493,6 +779,13 @@ function context(doc) {
           if (!item.changed || item.skipped) continue;
           const layer = refMap.get(item.id);
           if (layer) layer.name = item.newName;
+        }
+        if (action && typeof action.batchPlay === 'function') {
+          try {
+            await action.batchPlay([
+              { _obj: 'selectNoLayers', _target: [{ _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }] }
+            ], {});
+          } catch (_) {}
         }
       }, { commandName: modalTitle });
     }
@@ -779,33 +1072,36 @@ function context(doc) {
           }
         }
 
-        // 转完或整理容器后保持收起折叠（不打开画板/分组），并将选区留在容器本身而非子图层
-        if (resultContainerIds.length > 0 && action && typeof action.batchPlay === 'function') {
-          const buildSelectCmds = () => resultContainerIds.map((id, idx) => ({
-            _obj: 'select',
-            _target: [{ _ref: 'layer', _id: id }],
-            ...(idx > 0 ? { selectionModifier: { _enum: 'selectionModifierType', _value: 'addToSelection' } } : {}),
-            makeVisible: false
-          }));
-          const collapseCmds = [
-            ...buildSelectCmds(),
-            ...resultContainerIds.map((id) => ({
-              _obj: 'set',
-              _target: [
-                { _ref: 'property', _property: 'layerSectionExpanded' },
-                { _ref: 'layer', _id: id }
-              ],
-              to: false
-            })),
-            ...buildSelectCmds()
-          ];
-          try {
-            await action.batchPlay(collapseCmds, {});
-          } catch (_) {
+        // 转完或整理容器后保持收起折叠（不打开画板/分组），且执行完取消全部图层选中
+        if (action && typeof action.batchPlay === 'function') {
+          if (resultContainerIds.length > 0) {
+            const collapseCmds = [];
+            for (const id of resultContainerIds) {
+              collapseCmds.push(
+                { _obj: 'select', _target: [{ _ref: 'layer', _id: id }], makeVisible: false },
+                {
+                  _obj: 'set',
+                  _target: [
+                    { _ref: 'property', _property: 'layerSectionExpanded' },
+                    { _ref: 'layer', _id: id }
+                  ],
+                  to: false
+                }
+              );
+            }
             try {
-              await action.batchPlay([{ _obj: 'collapseAllGroupsEvent' }, ...buildSelectCmds()], {});
-            } catch (_) {}
+              await action.batchPlay(collapseCmds, {});
+            } catch (_) {
+              try {
+                await action.batchPlay([{ _obj: 'collapseAllGroupsEvent' }], {});
+              } catch (_) {}
+            }
           }
+          try {
+            await action.batchPlay([
+              { _obj: 'selectNoLayers', _target: [{ _ref: 'layer', _enum: 'ordinal', _value: 'targetEnum' }] }
+            ], {});
+          } catch (_) {}
         }
       }, { commandName: modalTitle });
     }

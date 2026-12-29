@@ -956,7 +956,7 @@ Studio.applyTextLayers = function (resultPaths, textLayers, snapshot) {
                 var imgLayer = source.activeLayer.duplicate(target, ElementPlacement.PLACEATBEGINNING);
                 app.activeDocument = target;
                 imgLayer.name = i === 0 ? '无字底图' : (i === 1 ? '前景主体' : '图像层 ' + (i + 1));
-                imgLayer.move(group, ElementPlacement.INSIDE);
+                Studio._moveLayerIntoContainerTop(group, imgLayer);
                 created.push(imgLayer);
                 try { source.close(SaveOptions.DONOTSAVECHANGES); } catch (_) {}
                 app.activeDocument = target;
@@ -1213,6 +1213,487 @@ Studio._applyPendingGroupRenames = function () {
     for (var i = 0; i < list.length; i++) {
         Studio._renameLayerItem(list[i]);
     }
+    if (list.length > 0) {
+        var doc = null;
+        try { doc = app.activeDocument; } catch (_) { doc = null; }
+        Studio._deselectAllLayers(doc);
+    }
+};
+
+Studio._planWrapLayerGroupsInJsx = function (nodes, opts) {
+    var wrapGroup = opts && opts.wrapGroup === 'wrap' ? 'wrap' : 'skip';
+    var stripCopy = !!(opts && opts.stripCopy);
+    var list = nodes || [];
+    var items = [];
+    var changes = [];
+    var wrapped = 0;
+    var skippedLocked = 0;
+    var skippedGroup = 0;
+    var skippedOther = 0;
+
+    for (var i = 0; i < list.length; i++) {
+        var node = list[i];
+        if (!node) continue;
+        var oldName = String(node.name || '');
+        var reason = '';
+        if (node.isBackground) {
+            reason = 'background';
+            skippedOther++;
+        } else if (node.isArtboard) {
+            reason = 'artboard';
+            skippedOther++;
+        } else if (node.locked) {
+            reason = 'locked';
+            skippedLocked++;
+        } else if (node.isGroup && wrapGroup !== 'wrap') {
+            reason = 'group';
+            skippedGroup++;
+        } else if (node.hasSelectedAncestor) {
+            reason = 'ancestor';
+            skippedOther++;
+        }
+
+        if (reason) {
+            items.push({
+                id: node.id,
+                oldName: oldName,
+                newName: oldName,
+                depth: node.depth || 0,
+                changed: false,
+                skipped: true,
+                reason: reason,
+                op: 'wrap'
+            });
+            continue;
+        }
+
+        var base = stripCopy ? Studio.stripCopySuffix(oldName) : oldName;
+        var groupName = base.replace(/^\s+|\s+$/g, '') ? base : (oldName || '图层组');
+        wrapped++;
+        changes.push({ id: node.id, ref: node.ref, parentRef: node.parentRef, groupName: groupName });
+        items.push({
+            id: node.id,
+            oldName: oldName,
+            newName: groupName,
+            depth: node.depth || 0,
+            changed: true,
+            skipped: false,
+            reason: '',
+            op: 'wrap'
+        });
+    }
+
+    return {
+        items: items,
+        changes: changes,
+        total: items.length,
+        wrapped: wrapped,
+        renamed: wrapped,
+        skippedLocked: skippedLocked,
+        skippedGroup: skippedGroup,
+        skippedOther: skippedOther
+    };
+};
+
+Studio._applyPendingWrapGroups = function () {
+    var payload = Studio._pendingWrapGroups;
+    if (!payload || !payload.items || !payload.items.length) return;
+    var doc = payload.doc;
+    var list = payload.items;
+    var placeBefore = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEBEFORE) ? ElementPlacement.PLACEBEFORE : 'before';
+    var placeInside = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEATBEGINNING) ? ElementPlacement.PLACEATBEGINNING : 'beginning';
+    var createdIds = [];
+
+    for (var i = 0; i < list.length; i++) {
+        var it = list[i];
+        var lyr = it.ref;
+        if (!lyr) continue;
+        var container = it.parentRef || doc;
+        var grp = null;
+        if (container && container.layerSets && typeof container.layerSets.add === 'function') {
+            grp = container.layerSets.add();
+        } else if (doc && doc.layerSets && typeof doc.layerSets.add === 'function') {
+            grp = doc.layerSets.add();
+        }
+        if (!grp) continue;
+        if (typeof grp.move === 'function') {
+            try { grp.move(lyr, placeBefore); } catch (_) {}
+        }
+        if (grp.artLayers && typeof grp.artLayers.add === 'function' && typeof lyr.move === 'function') {
+            var dummy = null;
+            try { dummy = grp.artLayers.add(); } catch (_) { dummy = null; }
+            if (dummy && typeof dummy.remove === 'function') {
+                try { lyr.move(dummy, placeBefore); }
+                finally { try { dummy.remove(); } catch (_) {} }
+            } else {
+                lyr.move(grp, placeInside);
+            }
+        } else if (typeof lyr.move === 'function') {
+            lyr.move(grp, placeInside);
+        }
+        Studio._renameLayerItem({ id: grp.id, ref: grp, name: it.groupName });
+        if (grp.id !== undefined && grp.id !== null) createdIds.push(grp.id);
+    }
+
+    if (createdIds.length > 0) {
+        if (payload.collapse !== false) {
+            Studio._collapseLayerContainers(doc, createdIds, false);
+        } else {
+            Studio._deselectAllLayers(doc);
+        }
+    }
+};
+
+Studio._wrapLayersInGroups = function (doc, opts) {
+    var scope = opts && opts.scope === 'top' ? 'top' : 'selected';
+    var wrapGroup = opts && opts.wrapGroup === 'wrap' ? 'wrap' : 'skip';
+    var dryRun = !!(opts && opts.dryRun);
+    var collapse = !(opts && opts.collapse === false);
+    var candidates = [];
+
+    if (scope === 'selected') {
+        var selectedIds = Studio._selectedLayerIds(doc);
+        var hasAnySelected = false;
+        for (var k in selectedIds) {
+            if (Object.prototype.hasOwnProperty.call(selectedIds, k)) { hasAnySelected = true; break; }
+        }
+        if (!hasAnySelected) Studio.fail('NO_SELECTED_LAYERS', '请先选中一个或多个需要打组的图层。');
+
+        function walkSelected(container, depth, parentLocked, hasSelAncestor) {
+            var list = container && container.layers ? container.layers : [];
+            for (var i = 0; i < list.length; i++) {
+                var lyr = list[i];
+                if (!lyr) continue;
+                var isGrp = lyr.typename === 'LayerSet';
+                var isAb = isGrp ? Studio._isArtboardLayer(lyr) : false;
+                var isBg = false;
+                if (!isGrp) {
+                    try { isBg = !!lyr.isBackgroundLayer; } catch (_) { isBg = false; }
+                }
+                var locked = !!parentLocked;
+                if (!locked) {
+                    try { locked = !!lyr.allLocked; } catch (_) { locked = false; }
+                }
+                var isSel = lyr.id !== undefined && lyr.id !== null && !!selectedIds[lyr.id];
+                var willWrap = isSel && !isBg && !isAb && !locked && (!isGrp || wrapGroup === 'wrap') && !hasSelAncestor;
+                if (isSel) {
+                    candidates.push({
+                        id: lyr.id,
+                        ref: lyr,
+                        parentRef: container,
+                        name: String(lyr.name || ''),
+                        isGroup: isGrp,
+                        isArtboard: isAb,
+                        isBackground: isBg,
+                        locked: locked,
+                        depth: depth,
+                        hasSelectedAncestor: !!hasSelAncestor
+                    });
+                }
+                if (isGrp && lyr.layers && lyr.layers.length) {
+                    walkSelected(lyr, depth + 1, locked, hasSelAncestor || willWrap);
+                }
+            }
+        }
+        walkSelected(doc, 0, false, false);
+    } else {
+        var topList = doc && doc.layers ? doc.layers : [];
+        for (var j = 0; j < topList.length; j++) {
+            var topLyr = topList[j];
+            if (!topLyr) continue;
+            var topIsGrp = topLyr.typename === 'LayerSet';
+            var topIsAb = topIsGrp ? Studio._isArtboardLayer(topLyr) : false;
+            var topIsBg = false;
+            if (!topIsGrp) {
+                try { topIsBg = !!topLyr.isBackgroundLayer; } catch (_) { topIsBg = false; }
+            }
+            var topLocked = false;
+            try { topLocked = !!topLyr.allLocked; } catch (_) { topLocked = false; }
+            candidates.push({
+                id: topLyr.id,
+                ref: topLyr,
+                parentRef: doc,
+                name: String(topLyr.name || ''),
+                isGroup: topIsGrp,
+                isArtboard: topIsAb,
+                isBackground: topIsBg,
+                locked: topLocked,
+                depth: 0,
+                hasSelectedAncestor: false
+            });
+        }
+    }
+
+    var plan = Studio._planWrapLayerGroupsInJsx(candidates, opts);
+    if (!dryRun && plan.changes.length > 0) {
+        Studio._pendingWrapGroups = { doc: doc, items: plan.changes, collapse: collapse };
+        var prevDialogs = null;
+        var hasDialogs = typeof DialogModes !== 'undefined' && typeof app.displayDialogs !== 'undefined';
+        if (hasDialogs) {
+            try { prevDialogs = app.displayDialogs; app.displayDialogs = DialogModes.NO; } catch (_) { hasDialogs = false; }
+        }
+        try {
+            if (typeof doc.suspendHistory === 'function') {
+                doc.suspendHistory('批量分别打组', 'Studio._applyPendingWrapGroups()');
+            } else {
+                Studio._applyPendingWrapGroups();
+            }
+        } finally {
+            Studio._pendingWrapGroups = null;
+            if (hasDialogs) {
+                try { app.displayDialogs = prevDialogs; } catch (_) {}
+            }
+        }
+    }
+
+    return {
+        documentId: doc.id,
+        items: plan.items,
+        total: plan.total,
+        wrapped: plan.wrapped,
+        renamed: plan.wrapped,
+        skippedLocked: plan.skippedLocked,
+        skippedGroup: plan.skippedGroup,
+        skippedOther: plan.skippedOther,
+        unchanged: 0,
+        dryRun: dryRun
+    };
+};
+
+Studio._planSmartObjectsInJsx = function (nodes, opts) {
+    var existingSmart = opts && opts.existingSmart === 'wrap' ? 'wrap' : 'skip';
+    var stripCopy = !!(opts && opts.stripCopy);
+    var list = nodes || [];
+    var items = [];
+    var changes = [];
+    var converted = 0;
+    var skippedLocked = 0;
+    var skippedSmart = 0;
+    var skippedOther = 0;
+
+    for (var i = 0; i < list.length; i++) {
+        var node = list[i];
+        if (!node) continue;
+        var oldName = String(node.name || '');
+        var reason = '';
+        if (node.isBackground) {
+            reason = 'background';
+            skippedOther++;
+        } else if (node.isArtboard) {
+            reason = 'artboard';
+            skippedOther++;
+        } else if (node.locked) {
+            reason = 'locked';
+            skippedLocked++;
+        } else if (node.isGroup && node.isEmptyGroup) {
+            reason = 'empty';
+            skippedOther++;
+        } else if (node.isSmartObject && existingSmart !== 'wrap') {
+            reason = 'smart';
+            skippedSmart++;
+        } else if (node.hasSelectedAncestor) {
+            reason = 'ancestor';
+            skippedOther++;
+        }
+
+        if (reason) {
+            items.push({
+                id: node.id,
+                oldName: oldName,
+                newName: oldName,
+                depth: node.depth || 0,
+                changed: false,
+                skipped: true,
+                reason: reason,
+                op: 'smart'
+            });
+            continue;
+        }
+
+        var base = stripCopy ? Studio.stripCopySuffix(oldName) : oldName;
+        var targetName = base.replace(/^\s+|\s+$/g, '') ? base : (oldName || '智能对象');
+        converted++;
+        changes.push({ id: node.id, ref: node.ref, oldName: oldName, targetName: targetName });
+        items.push({
+            id: node.id,
+            oldName: oldName,
+            newName: targetName,
+            depth: node.depth || 0,
+            changed: true,
+            skipped: false,
+            reason: '',
+            op: 'smart'
+        });
+    }
+
+    return {
+        items: items,
+        changes: changes,
+        total: items.length,
+        converted: converted,
+        renamed: converted,
+        skippedLocked: skippedLocked,
+        skippedSmart: skippedSmart,
+        skippedOther: skippedOther
+    };
+};
+
+Studio._applyPendingSmartObjects = function () {
+    var payload = Studio._pendingSmartObjects;
+    if (!payload || !payload.items || !payload.items.length) return;
+    var doc = payload.doc;
+    var list = payload.items;
+    var hasAm = typeof executeAction === 'function' && typeof stringIDToTypeID === 'function' && typeof ActionDescriptor === 'function';
+
+    for (var i = 0; i < list.length; i++) {
+        var it = list[i];
+        if (hasAm) {
+            Studio._selectLayerById(doc, it.id);
+            executeAction(stringIDToTypeID('newPlacedLayer'), new ActionDescriptor(), DialogModes.NO);
+            if (it.targetName !== it.oldName) {
+                var active = null;
+                try { active = doc.activeLayer; } catch (_) { active = null; }
+                if (active) {
+                    Studio._renameLayerItem({ id: active.id, ref: active, name: it.targetName });
+                }
+            }
+        } else if (it.ref) {
+            if (typeof it.ref.convertToSmartObject === 'function') {
+                it.ref.convertToSmartObject();
+            } else {
+                it.ref.kind = (typeof LayerKind !== 'undefined' && LayerKind.SMARTOBJECT !== undefined) ? LayerKind.SMARTOBJECT : 'SMARTOBJECT';
+            }
+            if (it.targetName !== it.oldName) {
+                it.ref.name = it.targetName;
+            }
+        }
+    }
+
+    Studio._deselectAllLayers(doc);
+};
+
+Studio._convertLayersToSmartObjects = function (doc, opts) {
+    var scope = opts && (opts.scope === 'active_children' || opts.scope === 'top_layers' || opts.scope === 'top_groups') ? opts.scope : 'selected';
+    var existingSmart = opts && opts.existingSmart === 'wrap' ? 'wrap' : 'skip';
+    var dryRun = !!(opts && opts.dryRun);
+    var candidates = [];
+
+    function pushLayerCandidate(lyr, depth, parentLocked, hasSelAncestor) {
+        var isGrp = lyr.typename === 'LayerSet';
+        var isEmptyGrp = isGrp && (!lyr.layers || !lyr.layers.length);
+        var isAb = isGrp ? Studio._isArtboardLayer(lyr) : false;
+        var isBg = false;
+        if (!isGrp) {
+            try { isBg = !!lyr.isBackgroundLayer; } catch (_) { isBg = false; }
+        }
+        var isSo = !isGrp && Studio._isSmartObjectLayer(lyr);
+        var locked = !!parentLocked;
+        if (!locked) {
+            try { locked = !!lyr.allLocked; } catch (_) { locked = false; }
+        }
+        candidates.push({
+            id: lyr.id,
+            ref: lyr,
+            name: String(lyr.name || ''),
+            isGroup: isGrp,
+            isEmptyGroup: isEmptyGrp,
+            isArtboard: isAb,
+            isBackground: isBg,
+            isSmartObject: isSo,
+            locked: locked,
+            depth: depth,
+            hasSelectedAncestor: !!hasSelAncestor
+        });
+        return !isBg && !isAb && !locked && !isEmptyGrp && (!isSo || existingSmart === 'wrap') && !hasSelAncestor;
+    }
+
+    if (scope === 'selected') {
+        var selectedIds = Studio._selectedLayerIds(doc);
+        var hasAnySelected = false;
+        for (var k in selectedIds) {
+            if (Object.prototype.hasOwnProperty.call(selectedIds, k)) { hasAnySelected = true; break; }
+        }
+        if (!hasAnySelected) Studio.fail('NO_SELECTED_LAYERS', '请先选中一个或多个需要转为智能对象的图层或分组。');
+
+        function walkSelected(container, depth, parentLocked, hasSelAncestor) {
+            var list = container && container.layers ? container.layers : [];
+            for (var i = 0; i < list.length; i++) {
+                var lyr = list[i];
+                if (!lyr) continue;
+                var isGrp = lyr.typename === 'LayerSet';
+                var locked = !!parentLocked;
+                if (!locked) {
+                    try { locked = !!lyr.allLocked; } catch (_) { locked = false; }
+                }
+                var isSel = lyr.id !== undefined && lyr.id !== null && !!selectedIds[lyr.id];
+                var willConvert = false;
+                if (isSel) {
+                    willConvert = pushLayerCandidate(lyr, depth, parentLocked, hasSelAncestor);
+                }
+                if (isGrp && lyr.layers && lyr.layers.length) {
+                    walkSelected(lyr, depth + 1, locked, hasSelAncestor || willConvert);
+                }
+            }
+        }
+        walkSelected(doc, 0, false, false);
+    } else if (scope === 'active_children') {
+        var active = null;
+        try { active = doc.activeLayer; } catch (_) { active = null; }
+        if (!active) Studio.fail('NO_ACTIVE_GROUP', '请先选中一个图层组，或选中某个图层组内的图层。');
+        var groupRef = active.typename === 'LayerSet' ? active : (active.parent && active.parent.typename === 'LayerSet' ? active.parent : null);
+        if (!groupRef) Studio.fail('NO_ACTIVE_GROUP', '请先选中一个图层组，或选中某个图层组内的图层。');
+        var grpLocked = false;
+        try { grpLocked = !!groupRef.allLocked; } catch (_) { grpLocked = false; }
+        var chList = groupRef.layers || [];
+        for (var ci = 0; ci < chList.length; ci++) {
+            if (chList[ci]) pushLayerCandidate(chList[ci], 0, grpLocked, false);
+        }
+    } else {
+        var topList = doc && doc.layers ? doc.layers : [];
+        for (var j = 0; j < topList.length; j++) {
+            var topLyr = topList[j];
+            if (!topLyr) continue;
+            var topIsGrp = topLyr.typename === 'LayerSet';
+            if (scope === 'top_layers' && topIsGrp) continue;
+            if (scope === 'top_groups' && (!topIsGrp || Studio._isArtboardLayer(topLyr))) continue;
+            pushLayerCandidate(topLyr, 0, false, false);
+        }
+    }
+
+    var plan = Studio._planSmartObjectsInJsx(candidates, opts);
+    if (!dryRun && plan.changes.length > 0) {
+        Studio._pendingSmartObjects = { doc: doc, items: plan.changes };
+        var prevDialogs = null;
+        var hasDialogs = typeof DialogModes !== 'undefined' && typeof app.displayDialogs !== 'undefined';
+        if (hasDialogs) {
+            try { prevDialogs = app.displayDialogs; app.displayDialogs = DialogModes.NO; } catch (_) { hasDialogs = false; }
+        }
+        try {
+            if (typeof doc.suspendHistory === 'function') {
+                doc.suspendHistory('批量转为智能对象', 'Studio._applyPendingSmartObjects()');
+            } else {
+                Studio._applyPendingSmartObjects();
+            }
+        } finally {
+            Studio._pendingSmartObjects = null;
+            if (hasDialogs) {
+                try { app.displayDialogs = prevDialogs; } catch (_) {}
+            }
+        }
+    }
+
+    return {
+        documentId: doc.id,
+        items: plan.items,
+        total: plan.total,
+        converted: plan.converted,
+        renamed: plan.converted,
+        skippedLocked: plan.skippedLocked,
+        skippedSmart: plan.skippedSmart,
+        skippedOther: plan.skippedOther,
+        unchanged: 0,
+        dryRun: dryRun
+    };
 };
 
 Studio.renameLayerGroups = function (options) {
@@ -1220,6 +1701,12 @@ Studio.renameLayerGroups = function (options) {
         if (!app.documents.length) Studio.fail('NO_DOCUMENT', '请先打开 Photoshop 文档。');
         var doc = app.activeDocument;
         var opts = options || {};
+        if (opts.action === 'wrap') {
+            return Studio._wrapLayersInGroups(doc, opts);
+        }
+        if (opts.action === 'smart') {
+            return Studio._convertLayersToSmartObjects(doc, opts);
+        }
         var scope = opts.scope === 'nested' || opts.scope === 'active' || opts.scope === 'all_layers' ? opts.scope : 'top';
         var reverse = opts.direction === 'bottom_up';
         var format = opts.format || 'underscore';
@@ -1638,6 +2125,14 @@ Studio._editArtboardProps = function (rect, bg, withBg) {
     }
     if (withBg) {
         abDesc.putInteger(stringIDToTypeID('artboardBackgroundType'), Studio._artboardBgCode(bg));
+        if (bg !== 'transparent') {
+            var cDesc = new ActionDescriptor();
+            var ch = bg === 'black' ? 0 : 255;
+            cDesc.putDouble(stringIDToTypeID('red'), ch);
+            cDesc.putDouble(stringIDToTypeID('grain'), ch);
+            cDesc.putDouble(stringIDToTypeID('blue'), ch);
+            abDesc.putObject(stringIDToTypeID('color'), stringIDToTypeID('RGBColor'), cDesc);
+        }
         editDesc.putInteger(stringIDToTypeID('changeBackground'), 1);
     }
     editDesc.putObject(stringIDToTypeID('artboard'), stringIDToTypeID('artboard'), abDesc);
@@ -1651,10 +2146,87 @@ Studio._translateLayerPx = function (layer, dx, dy) {
     }
 };
 
+Studio._translateLayerExactPx = function (layer, dx, dy) {
+    if (!layer || (dx === 0 && dy === 0)) return;
+    var before = Studio._boundsRectOf(layer);
+    Studio._translateLayerPx(layer, dx, dy);
+    if (!before) return;
+    var expL = before.left + dx;
+    var expT = before.top + dy;
+    var attempt;
+    for (attempt = 0; attempt < 2; attempt++) {
+        var after = Studio._boundsRectOf(layer);
+        if (!after) break;
+        var errX = expL - after.left;
+        var errY = expT - after.top;
+        if (Math.abs(errX) <= 1 && Math.abs(errY) <= 1) break;
+        var actualDx = after.left - before.left;
+        var actualDy = after.top - before.top;
+        if ((dx !== 0 && actualDx === 0) || (dy !== 0 && actualDy === 0)) break;
+        var fixX = (dx !== 0 && actualDx !== 0) ? Math.round(errX * (dx / actualDx) * 100) / 100 : errX;
+        var fixY = (dy !== 0 && actualDy !== 0) ? Math.round(errY * (dy / actualDy) * 100) / 100 : errY;
+        if (fixX === 0 && fixY === 0) break;
+        before = after;
+        dx = fixX;
+        dy = fixY;
+        Studio._translateLayerPx(layer, fixX, fixY);
+    }
+};
+
+Studio._rectsMatch = function (a, b, tol) {
+    if (!a || !b) return false;
+    var t = tol || 1;
+    return Math.abs(a.left - b.left) <= t &&
+        Math.abs(a.top - b.top) <= t &&
+        Math.abs(a.right - b.right) <= t &&
+        Math.abs(a.bottom - b.bottom) <= t;
+};
+
+Studio._moveLayerIntoContainerTop = function (destContainer, targetLayer) {
+    if (!destContainer || !targetLayer || typeof targetLayer.move !== 'function') return;
+    var placeBefore = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEBEFORE) ? ElementPlacement.PLACEBEFORE : 'before';
+    if (destContainer.artLayers && typeof destContainer.artLayers.add === 'function') {
+        var dummy = null;
+        try { dummy = destContainer.artLayers.add(); } catch (_) { dummy = null; }
+        if (dummy && typeof dummy.remove === 'function') {
+            try { targetLayer.move(dummy, placeBefore); }
+            finally { try { dummy.remove(); } catch (_) {} }
+            return;
+        }
+    }
+    var placeInside = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEATBEGINNING) ? ElementPlacement.PLACEATBEGINNING : 'beginning';
+    targetLayer.move(destContainer, placeInside);
+};
+
 Studio._moveChildrenIntoContainer = function (srcContainer, destContainer) {
     if (!srcContainer || !destContainer || !srcContainer.layers) return;
+    var placeBefore = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEBEFORE) ? ElementPlacement.PLACEBEFORE : 'before';
+    // PS CC 2018 对空画板直接用 PLACEATBEGINNING / INSIDE 会错位或抛 Illegal Argument，
+    // 统一在目标容器内建临时占位层并按首层 PLACEBEFORE 依次移入，可兼容 CC 2015~2025 且严格保持原堆叠顺序
+    if (destContainer.artLayers && typeof destContainer.artLayers.add === 'function') {
+        var dummy = null;
+        try {
+            dummy = destContainer.artLayers.add();
+        } catch (_) {
+            dummy = null;
+        }
+        if (dummy && typeof dummy.remove === 'function') {
+            try {
+                var guard = srcContainer.layers.length + 8;
+                while (srcContainer.layers.length > 0 && guard-- > 0) {
+                    var head = srcContainer.layers[0];
+                    if (!head || typeof head.move !== 'function') break;
+                    head.move(dummy, placeBefore);
+                }
+            } finally {
+                try { dummy.remove(); } catch (_) {}
+            }
+            return;
+        }
+    }
     var placement = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEATBEGINNING) ? ElementPlacement.PLACEATBEGINNING : 'beginning';
-    while (srcContainer.layers.length > 0) {
+    var fallbackGuard = srcContainer.layers.length + 8;
+    while (srcContainer.layers.length > 0 && fallbackGuard-- > 0) {
         var last = srcContainer.layers[srcContainer.layers.length - 1];
         if (!last || typeof last.move !== 'function') break;
         last.move(destContainer, placement);
@@ -2039,34 +2611,50 @@ Studio._applyPendingArtboards = function () {
     var placeBefore = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEBEFORE) ? ElementPlacement.PLACEBEFORE : 'before';
     var placeAfter = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEAFTER) ? ElementPlacement.PLACEAFTER : 'after';
     var i;
+    // convert 阶段一：在任何新画板建立之前，先把所有松散分组缩放并精准平移到 targetRect（带实测比例自校准），
+    // 既避免画板内移子层被 AM move(pixelsUnit) 放大或被自动嵌套踢出成为孤立像素层，也杜绝新建后再平移 newAb 造成间距翻倍
+    for (i = 0; i < items.length; i++) {
+        var pre = items[i];
+        if (!pre.changed || pre.skipped || pre.op !== 'convert') continue;
+        var preLayer = Studio._selectLayerById(doc, pre.id) || pre.ref;
+        if (!preLayer) continue;
+        pre._resolvedLayer = preLayer;
+        if (itemScaleNeeded(pre.scale) && typeof preLayer.resize === 'function') {
+            var pct = pre.scale * 100;
+            preLayer.resize(pct, pct, typeof AnchorPosition !== 'undefined' ? AnchorPosition.MIDDLECENTER : undefined);
+        }
+        if (pre.contentOffset.dx !== 0 || pre.contentOffset.dy !== 0) {
+            Studio._translateLayerExactPx(preLayer, pre.contentOffset.dx, pre.contentOffset.dy);
+        }
+    }
+
     for (i = 0; i < items.length; i++) {
         var it = items[i];
         if (!it.changed || it.skipped) continue;
-        var layer = Studio._selectLayerById(doc, it.id) || it.ref;
+        var layer = it._resolvedLayer || Studio._selectLayerById(doc, it.id) || it.ref;
         if (!layer) continue;
 
         if (it.op === 'convert') {
-            if (itemScaleNeeded(it.scale) && typeof layer.resize === 'function') {
-                var pct = it.scale * 100;
-                layer.resize(pct, pct, typeof AnchorPosition !== 'undefined' ? AnchorPosition.MIDDLECENTER : undefined);
-            }
-            Studio._translateLayerPx(layer, it.contentOffset.dx, it.contentOffset.dy);
             if (typeof executeAction === 'function' && typeof ActionDescriptor === 'function' && typeof stringIDToTypeID === 'function') {
+                // convert 阶段二：内容已在 targetRect 内就位，在 targetRect 建空画板并用占位法移入子层；绝不再平移 newAb 或再调 AM move
+                Studio._selectLayerById(doc, it.id);
                 Studio._createArtboardDesc(it.targetRect, it.newName, it.bg);
                 var newAb = doc.activeLayer;
                 if (newAb && newAb !== layer) {
-                    // 将新建画板排回原组相邻位置并按批处理顺序串联，避免 PS 散落到顶层与原位倒序拆分
+                    Studio._moveChildrenIntoContainer(layer, newAb);
+                    // 将非空新画板排回原组相邻位置并按批处理顺序串联
                     if (typeof newAb.move === 'function') {
                         try {
                             if (prevAb) newAb.move(prevAb, placeAfter);
                             else newAb.move(layer, placeBefore);
                         } catch (_) {}
                     }
-                    Studio._moveChildrenIntoContainer(layer, newAb);
                     try { layer.remove(); } catch (_) {}
                     prevAb = newAb;
                     if (newAb.id !== undefined) resultContainerIds.push(newAb.id);
                 } else {
+                    Studio._selectLayerById(doc, layer.id);
+                    Studio._editArtboardProps(it.targetRect, null, false);
                     prevAb = layer;
                     if (layer.id !== undefined) resultContainerIds.push(layer.id);
                 }
@@ -2078,8 +2666,17 @@ Studio._applyPendingArtboards = function () {
                 if (layer.id !== undefined) resultContainerIds.push(layer.id);
             }
         } else if (it.op === 'arrange') {
-            Studio._translateLayerPx(layer, it.contentOffset.dx, it.contentOffset.dy);
-            if (typeof executeAction !== 'function') {
+            if (it.contentOffset.dx !== 0 || it.contentOffset.dy !== 0) {
+                Studio._translateLayerPx(layer, it.contentOffset.dx, it.contentOffset.dy);
+            }
+            if (typeof executeAction === 'function' && typeof stringIDToTypeID === 'function') {
+                // CC 2018 对画板调用 DOM translate() 只移动子层不更新画板框；若 _artboardRectOf 未匹配 targetRect 则补调 editArtboardProps 锁定目标框
+                var curArrRect = Studio._artboardRectOf(layer);
+                if (!Studio._rectsMatch(curArrRect, it.targetRect, 1)) {
+                    Studio._selectLayerById(doc, it.id);
+                    Studio._editArtboardProps(it.targetRect, null, false);
+                }
+            } else {
                 layer.artboardRect = it.targetRect;
             }
         } else if (it.op === 'fit' || it.op === 'inherit') {
@@ -2118,8 +2715,10 @@ Studio._applyPendingArtboards = function () {
             if (doc.layerSets && typeof doc.layerSets.add === 'function') {
                 var grp = doc.layerSets.add();
                 grp.name = it.oldName;
-                if (typeof grp.move === 'function') grp.move(layer, placeBefore);
                 Studio._moveChildrenIntoContainer(layer, grp);
+                if (typeof grp.move === 'function') {
+                    try { grp.move(layer, placeBefore); } catch (_) {}
+                }
                 try { layer.remove(); } catch (_) {}
                 if (grp && grp.id !== undefined) resultContainerIds.push(grp.id);
             } else {
@@ -2129,8 +2728,9 @@ Studio._applyPendingArtboards = function () {
         }
     }
     if (resultContainerIds.length > 0) {
-        Studio._collapseLayerContainers(doc, resultContainerIds);
+        Studio._collapseLayerContainers(doc, resultContainerIds, false, true);
     }
+    Studio._deselectAllLayers(doc);
     function itemScaleNeeded(s) { return typeof s === 'number' && s < 0.9999; }
 };
 
@@ -2502,15 +3102,15 @@ Studio._gatherLayerCopyDocInfo = function (doc, sourceIds, includeChildren, gath
         if (!Object.prototype.hasOwnProperty.call(selectedIds, sid)) continue;
         if (sourceIdSet[sid] || sourceDescSet[sid]) continue;
         var qInfo = Studio._amGetLayerQuickInfo(Number(sid));
-        if (qInfo) {
-            if (qInfo.kindCode !== 7 && qInfo.parentId !== null && qInfo.parentId > 0) {
+        if (qInfo && qInfo.parentId !== null) {
+            if (qInfo.kindCode !== 7 && qInfo.parentId > 0) {
                 var pStr = String(qInfo.parentId);
                 if (!sourceIdSet[pStr] && !sourceDescSet[pStr]) {
                     childSelectedContainerIds[pStr] = true;
                     if (selectedRefId === null) selectedRefId = qInfo.id;
                     needDeepWalk = true;
                 }
-            } else if (qInfo.kindCode === 7 && qInfo.parentId !== null && qInfo.parentId > 0) {
+            } else if (qInfo.kindCode === 7 && qInfo.parentId > 0) {
                 needDeepWalk = true;
             }
         } else {
@@ -3269,6 +3869,7 @@ Studio._applyPendingLayerCopies = function () {
             }
             if (typeof dup.move === 'function') {
                 if (prevDup) dup.move(prevDup, placeAfter);
+                else if (item.placement === 'inside') Studio._moveLayerIntoContainerTop(anchor, dup);
                 else dup.move(anchor, placement);
             }
             if (cp.targetName) {

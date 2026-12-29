@@ -237,6 +237,13 @@ test('窄屏分段控件防挤字：4 列分段只放短词，协议栏保持 3 
           `${host} 的 4 列分段按钮「${text}」过长（${text.length} 字）：280px 窄面板里会被挤成省略号，请改用 2 列或 3 列`);
       }
     }
+    for (const m of html.matchAll(/<div[^>]*class="[^"]*\bsegmented\b[^"]*"[^>]*data-count="5"[^>]*>([\s\S]*?)<\/div>/g)) {
+      const labels = [...m[1].matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map((b) => b[1].trim());
+      for (const text of labels) {
+        assert.ok(text.length <= 2,
+          `${host} 的 5 列分段按钮「${text}」过长（${text.length} 字）：280px 窄面板里每格仅 ~47px，必须控制在 2 字短词`);
+      }
+    }
     const proto = html.match(/<div id="proto-buttons"[^>]*>([\s\S]*?)<\/div>/);
     assert.ok(proto, host + ' 缺少 #proto-buttons');
     assert.match(proto[0], /data-count="3"/, host + ' 的 #proto-buttons 应为 3 列一排');
@@ -519,6 +526,10 @@ test('图层组批处理模式 groupRename 控件与预览区在两端及模板�
     'group-rename-note', 'group-action-seg', 'group-scope', 'group-dir', 'group-rename-kind-row', 'group-rename-kind',
     'group-rename-row', 'group-new-name-row', 'group-new-name', 'group-seq-pos-row', 'group-seq-pos',
     'group-find-row', 'group-find', 'group-replace-row', 'group-replace',
+    'group-wrap-scope-row', 'group-wrap-scope', 'group-wrap-group-row', 'group-wrap-group',
+    'group-wrap-row', 'group-wrap-strip-copy-row', 'group-wrap-strip-copy', 'group-wrap-collapse-row', 'group-wrap-collapse',
+    'group-smart-scope-row', 'group-smart-scope', 'group-smart-existing-row', 'group-smart-existing',
+    'group-smart-row', 'group-smart-strip-copy-row', 'group-smart-strip-copy',
     'group-format', 'group-format-label', 'group-digits',
     'group-extra-row', 'group-start', 'group-strip', 'group-strip-text', 'group-rename-dir-row', 'group-rename-dir',
     'group-clean-row', 'group-strip-copy', 'group-preview-btn', 'group-rename-preview'
@@ -533,9 +544,9 @@ test('图层组批处理模式 groupRename 控件与预览区在两端及模板�
     for (const id of groupIds) {
       assert.ok(html.includes('id="' + id + '"'), name + ' 缺少 #' + id);
     }
-    assert.match(html, /id="group-action-seg"[^>]*data-count="3"/, name + ' 的 #group-action-seg 必须为 3 段操作');
-    for (const wideId of ['group-start-row', 'group-new-name-row', 'group-find-row']) {
-      assert.match(html, new RegExp('id="' + wideId + '"[^>]*class="wide\\b'),
+    assert.match(html, /id="group-action-seg"[^>]*data-count="5"/, name + ' 的 #group-action-seg 必须为 5 段操作');
+    for (const wideId of ['group-start-row', 'group-new-name-row', 'group-find-row', 'group-wrap-scope-row', 'group-wrap-strip-copy-row', 'group-smart-scope-row']) {
+      assert.match(html, new RegExp('id="' + wideId + '"[^>]*class="[^"]*\\bwide\\b'),
         name + ' 的 #' + wideId + ' 必须带 .wide 与左列中缝对齐');
     }
   }
@@ -546,6 +557,10 @@ test('图层组批处理模式 groupRename 控件与预览区在两端及模板�
       label + ' 的 syncGroupRenameControls 必须在「批量加序号」下隐藏 #group-clean-row，仅在「批量去前后缀」显示');
     assert.match(src, /groupStripCopy:\s*groupAction === 'clean'/,
       label + ' 的 values() 仅在「批量去前后缀」开启 groupStripCopy，不在「批量加序号」重复清理拷贝后缀');
+    assert.match(src, /\$\('group-wrap-row'\)\.classList\.toggle\('hidden',\s*!\(onGroup\s*&&\s*wrapOnly\)\)/,
+      label + ' 的 syncGroupRenameControls 必须仅在「分别打组」下显示 #group-wrap-row');
+    assert.match(src, /\$\('group-smart-row'\)\.classList\.toggle\('hidden',\s*!\(onGroup\s*&&\s*smartOnly\)\)/,
+      label + ' 的 syncGroupRenameControls 必须仅在「转为智能」下显示 #group-smart-row');
   }
 });
 

@@ -213,6 +213,157 @@
     };
   }
 
+  function planWrapLayerGroups(nodes, options) {
+    var opts = options || {};
+    var wrapGroup = opts.wrapGroup === 'wrap' ? 'wrap' : 'skip';
+    var stripCopy = !!opts.stripCopy;
+    var list = Array.isArray(nodes) ? nodes : [];
+    var items = [];
+    var wrapped = 0;
+    var skippedLocked = 0;
+    var skippedGroup = 0;
+    var skippedOther = 0;
+
+    for (var i = 0; i < list.length; i++) {
+      var node = list[i];
+      if (!node) continue;
+      var oldName = String(node.name || '');
+      var reason = '';
+      if (node.isBackground) {
+        reason = 'background';
+        skippedOther++;
+      } else if (node.isArtboard) {
+        reason = 'artboard';
+        skippedOther++;
+      } else if (node.locked) {
+        reason = 'locked';
+        skippedLocked++;
+      } else if (node.isGroup && wrapGroup !== 'wrap') {
+        reason = 'group';
+        skippedGroup++;
+      } else if (node.hasSelectedAncestor) {
+        reason = 'ancestor';
+        skippedOther++;
+      }
+
+      if (reason) {
+        items.push({
+          id: node.id,
+          oldName: oldName,
+          newName: oldName,
+          depth: node.depth || 0,
+          changed: false,
+          skipped: true,
+          reason: reason,
+          op: 'wrap'
+        });
+        continue;
+      }
+
+      var base = stripCopy ? stripCopySuffix(oldName) : oldName;
+      var groupName = base.replace(/^\s+|\s+$/g, '') ? base : (oldName || '图层组');
+      wrapped++;
+      items.push({
+        id: node.id,
+        oldName: oldName,
+        newName: groupName,
+        depth: node.depth || 0,
+        changed: true,
+        skipped: false,
+        reason: '',
+        op: 'wrap'
+      });
+    }
+
+    return {
+      items: items,
+      total: items.length,
+      wrapped: wrapped,
+      renamed: wrapped,
+      skippedLocked: skippedLocked,
+      skippedGroup: skippedGroup,
+      skippedOther: skippedOther,
+      unchanged: 0
+    };
+  }
+
+  function planSmartObjects(nodes, options) {
+    var opts = options || {};
+    var existingSmart = opts.existingSmart === 'wrap' ? 'wrap' : 'skip';
+    var stripCopy = !!opts.stripCopy;
+    var list = Array.isArray(nodes) ? nodes : [];
+    var items = [];
+    var converted = 0;
+    var skippedLocked = 0;
+    var skippedSmart = 0;
+    var skippedOther = 0;
+
+    for (var i = 0; i < list.length; i++) {
+      var node = list[i];
+      if (!node) continue;
+      var oldName = String(node.name || '');
+      var reason = '';
+      if (node.isBackground) {
+        reason = 'background';
+        skippedOther++;
+      } else if (node.isArtboard) {
+        reason = 'artboard';
+        skippedOther++;
+      } else if (node.locked) {
+        reason = 'locked';
+        skippedLocked++;
+      } else if (node.isGroup && node.isEmptyGroup) {
+        reason = 'empty';
+        skippedOther++;
+      } else if (node.isSmartObject && existingSmart !== 'wrap') {
+        reason = 'smart';
+        skippedSmart++;
+      } else if (node.hasSelectedAncestor) {
+        reason = 'ancestor';
+        skippedOther++;
+      }
+
+      if (reason) {
+        items.push({
+          id: node.id,
+          oldName: oldName,
+          newName: oldName,
+          depth: node.depth || 0,
+          changed: false,
+          skipped: true,
+          reason: reason,
+          op: 'smart'
+        });
+        continue;
+      }
+
+      var base = stripCopy ? stripCopySuffix(oldName) : oldName;
+      var targetName = base.replace(/^\s+|\s+$/g, '') ? base : (oldName || '智能对象');
+      converted++;
+      items.push({
+        id: node.id,
+        oldName: oldName,
+        newName: targetName,
+        depth: node.depth || 0,
+        changed: true,
+        skipped: false,
+        reason: '',
+        op: 'smart'
+      });
+    }
+
+    return {
+      items: items,
+      total: items.length,
+      converted: converted,
+      renamed: converted,
+      skippedLocked: skippedLocked,
+      skippedSmart: skippedSmart,
+      skippedOther: skippedOther,
+      unchanged: 0
+    };
+  }
+
   function normalizeRect(r) {
     if (!r) return null;
     var left = Number(r.left);
@@ -1035,29 +1186,48 @@
       if (mode === 'groupRename') {
         var dryRun = !!input.dryRun;
         var gFmt = ['underscore', 'dash', 'dot', 'bracket', 'none'].indexOf(input.groupFormat) >= 0 ? input.groupFormat : 'underscore';
-        var gAct = ['prefix', 'rename', 'clean'].indexOf(input.groupAction) >= 0
+        var gAct = ['prefix', 'rename', 'clean', 'wrap', 'smart'].indexOf(input.groupAction) >= 0
           ? input.groupAction
           : (gFmt === 'none' ? 'clean' : 'prefix');
-        var renameOpts = {
-          action: gAct,
-          renameKind: input.groupRenameKind === 'replace' ? 'replace' : 'custom',
-          customName: String(input.groupNewName === undefined ? '' : input.groupNewName).trim(),
-          seqPosition: ['before', 'none'].indexOf(input.groupSeqPos) >= 0 ? input.groupSeqPos : 'after',
-          findText: String(input.groupFind === undefined ? '' : input.groupFind),
-          replaceText: String(input.groupReplace === undefined ? '' : input.groupReplace),
-          scope: ['nested', 'active', 'all_layers'].indexOf(input.groupScope) >= 0 ? input.groupScope : 'top',
-          direction: input.groupDir === 'bottom_up' ? 'bottom_up' : 'top_down',
-          format: gFmt,
-          digits: ['auto', '1', '2', '3'].indexOf(String(input.groupDigits || 'auto')) >= 0 ? String(input.groupDigits || 'auto') : 'auto',
-          startIndex: input.groupStart === undefined ? 1 : Number(input.groupStart),
-          stripExisting: input.groupStrip !== false,
-          stripCopy: input.groupStripCopy !== false,
-          dryRun: dryRun
-        };
+        var isWrapAct = gAct === 'wrap';
+        var isSmartAct = gAct === 'smart';
+        var renameOpts = isWrapAct
+          ? {
+            action: 'wrap',
+            scope: input.groupWrapScope === 'top' ? 'top' : 'selected',
+            wrapGroup: input.groupWrapGroup === 'wrap' ? 'wrap' : 'skip',
+            stripCopy: !!input.groupWrapStripCopy,
+            collapse: input.groupWrapCollapse !== false,
+            dryRun: dryRun
+          }
+          : isSmartAct
+            ? {
+              action: 'smart',
+              scope: ['active_children', 'top_layers', 'top_groups'].indexOf(input.groupSmartScope) >= 0 ? input.groupSmartScope : 'selected',
+              existingSmart: input.groupSmartExisting === 'wrap' ? 'wrap' : 'skip',
+              stripCopy: !!input.groupSmartStripCopy,
+              dryRun: dryRun
+            }
+            : {
+              action: gAct,
+              renameKind: input.groupRenameKind === 'replace' ? 'replace' : 'custom',
+              customName: String(input.groupNewName === undefined ? '' : input.groupNewName).trim(),
+              seqPosition: ['before', 'none'].indexOf(input.groupSeqPos) >= 0 ? input.groupSeqPos : 'after',
+              findText: String(input.groupFind === undefined ? '' : input.groupFind),
+              replaceText: String(input.groupReplace === undefined ? '' : input.groupReplace),
+              scope: ['nested', 'active', 'all_layers'].indexOf(input.groupScope) >= 0 ? input.groupScope : 'top',
+              direction: input.groupDir === 'bottom_up' ? 'bottom_up' : 'top_down',
+              format: gFmt,
+              digits: ['auto', '1', '2', '3'].indexOf(String(input.groupDigits || 'auto')) >= 0 ? String(input.groupDigits || 'auto') : 'auto',
+              startIndex: input.groupStart === undefined ? 1 : Number(input.groupStart),
+              stripExisting: input.groupStrip !== false,
+              stripCopy: input.groupStripCopy !== false,
+              dryRun: dryRun
+            };
         change({
           mode: 'groupRename',
           status: 'preparing',
-          message: dryRun ? '正在扫描 Photoshop 图层…' : '正在批量处理图层名称…',
+          message: dryRun ? '正在扫描 Photoshop 图层…' : (isWrapAct ? '正在批量为图层分别打组…' : (isSmartAct ? '正在批量转为智能对象…' : '正在批量处理图层名称…')),
           previews: [],
           origin: null,
           textLayers: null,
@@ -1070,29 +1240,63 @@
           errorCode: ''
         });
         return host.renameLayerGroups(renameOpts).then(function (res) {
-          var out = res || { items: [], total: 0, renamed: 0, skippedLocked: 0, unchanged: 0 };
+          var out = res || { items: [], total: 0, renamed: 0, wrapped: 0, converted: 0, skippedLocked: 0, skippedGroup: 0, skippedSmart: 0, skippedOther: 0, unchanged: 0 };
           var items = Array.isArray(out.items) ? out.items : [];
           var total = typeof out.total === 'number' ? out.total : items.length;
           var renamed = typeof out.renamed === 'number' ? out.renamed : 0;
+          var wrapped = typeof out.wrapped === 'number' ? out.wrapped : renamed;
+          var converted = typeof out.converted === 'number' ? out.converted : renamed;
           var skippedLocked = typeof out.skippedLocked === 'number' ? out.skippedLocked : 0;
+          var skippedGroup = typeof out.skippedGroup === 'number' ? out.skippedGroup : 0;
+          var skippedSmart = typeof out.skippedSmart === 'number' ? out.skippedSmart : 0;
+          var skippedOther = typeof out.skippedOther === 'number' ? out.skippedOther : 0;
           var lockNote = skippedLocked ? ('（跳过 ' + skippedLocked + ' 项已锁定）') : '';
-          var isCleanOnly = renameOpts.action === 'clean' || renameOpts.format === 'none';
-          var isCustomRename = renameOpts.action === 'rename';
-          var noun = renameOpts.scope === 'all_layers' ? '图层与组' : '图层组';
-          var applyVerb = isCleanOnly ? '一键批量移除' : (isCustomRename ? '一键批量改名' : '批量添加前缀');
-          var msg = total === 0
-            ? ('当前范围内没有找到可处理的' + noun + '。')
-            : dryRun
-              ? ('已预览 ' + total + ' 项，预计更新 ' + renamed + ' 项' + lockNote + '；确认后点击「' + applyVerb + '」。')
-              : renamed === 0
-                ? ('所有' + noun + (isCustomRename && renameOpts.renameKind === 'replace' ? '均未命中或名称未变化' : '名称均已符合规则') + '，无需改动' + lockNote + '。')
-                : isCleanOnly
-                  ? ('已清理 ' + renamed + ' 项' + noun + '名称' + lockNote + '（按 Ctrl+Z 可一步撤销）。')
-                  : isCustomRename
-                    ? ('已重命名 ' + renamed + ' 项' + noun + lockNote + '（按 Ctrl+Z 可一步撤销）。')
-                    : ('已为 ' + renamed + ' 项' + noun + '添加序列前缀' + lockNote + '（按 Ctrl+Z 可一步撤销）。');
+          var msg = '';
+          if (isWrapAct) {
+            var skipParts = [];
+            if (skippedGroup) skipParts.push(skippedGroup + ' 项已是组');
+            if (skippedLocked) skipParts.push(skippedLocked + ' 项已锁定');
+            if (skippedOther) skipParts.push(skippedOther + ' 项不可打组');
+            var wrapSkipNote = skipParts.length ? ('（跳过 ' + skipParts.join('、') + '）') : '';
+            msg = total === 0
+              ? '当前范围内没有找到可打组的图层。'
+              : dryRun
+                ? ('已预览 ' + total + ' 项，预计分别建组 ' + wrapped + ' 个' + wrapSkipNote + '；确认后点击「一键分别打组」。')
+                : wrapped === 0
+                  ? ('当前选中项均不符合打组条件' + wrapSkipNote + '，未新建分组。')
+                  : ('已为 ' + wrapped + ' 个图层分别打组并按图层名命名' + wrapSkipNote + '（按 Ctrl+Z 可一步撤销）。');
+          } else if (isSmartAct) {
+            var smartSkipParts = [];
+            if (skippedSmart) smartSkipParts.push(skippedSmart + ' 项已是智能对象');
+            if (skippedLocked) smartSkipParts.push(skippedLocked + ' 项已锁定');
+            if (skippedOther) smartSkipParts.push(skippedOther + ' 项不可转换');
+            var smartSkipNote = smartSkipParts.length ? ('（跳过 ' + smartSkipParts.join('、') + '）') : '';
+            msg = total === 0
+              ? '当前范围内没有找到可转为智能对象的图层或分组。'
+              : dryRun
+                ? ('已预览 ' + total + ' 项，预计转为智能对象 ' + converted + ' 项' + smartSkipNote + '；确认后点击「一键转智能对象」。')
+                : converted === 0
+                  ? ('当前目标均不符合转换条件' + smartSkipNote + '，未执行转换。')
+                  : ('已将 ' + converted + ' 项转为智能对象' + smartSkipNote + '（按 Ctrl+Z 可一步撤销）。');
+          } else {
+            var isCleanOnly = renameOpts.action === 'clean' || renameOpts.format === 'none';
+            var isCustomRename = renameOpts.action === 'rename';
+            var noun = renameOpts.scope === 'all_layers' ? '图层与组' : '图层组';
+            var applyVerb = isCleanOnly ? '一键批量移除' : (isCustomRename ? '一键批量改名' : '批量添加前缀');
+            msg = total === 0
+              ? ('当前范围内没有找到可处理的' + noun + '。')
+              : dryRun
+                ? ('已预览 ' + total + ' 项，预计更新 ' + renamed + ' 项' + lockNote + '；确认后点击「' + applyVerb + '」。')
+                : renamed === 0
+                  ? ('所有' + noun + (isCustomRename && renameOpts.renameKind === 'replace' ? '均未命中或名称未变化' : '名称均已符合规则') + '，无需改动' + lockNote + '。')
+                  : isCleanOnly
+                    ? ('已清理 ' + renamed + ' 项' + noun + '名称' + lockNote + '（按 Ctrl+Z 可一步撤销）。')
+                    : isCustomRename
+                      ? ('已重命名 ' + renamed + ' 项' + noun + lockNote + '（按 Ctrl+Z 可一步撤销）。')
+                      : ('已为 ' + renamed + ' 项' + noun + '添加序列前缀' + lockNote + '（按 Ctrl+Z 可一步撤销）。');
+          }
           change({
-            status: dryRun || total === 0 ? 'idle' : 'applied',
+            status: dryRun || total === 0 || (isWrapAct && wrapped === 0) || (isSmartAct && converted === 0) ? 'idle' : 'applied',
             message: msg,
             groupRenameItems: items,
             groupRenameDryRun: dryRun,
@@ -1100,7 +1304,7 @@
           });
           return out;
         }).catch(function (error) {
-          change({ status: 'error', message: error.message || '图层组重命名失败。', errorCode: (error && error.code) || '' });
+          change({ status: 'error', message: error.message || (isWrapAct ? '批量打组失败。' : (isSmartAct ? '批量转智能对象失败。' : '图层组重命名失败。')), errorCode: (error && error.code) || '' });
           throw error;
         });
       }
@@ -1814,6 +2018,8 @@
     stripGroupPrefix: stripGroupPrefix,
     formatGroupPrefix: formatGroupPrefix,
     planGroupRenames: planGroupRenames,
+    planWrapLayerGroups: planWrapLayerGroups,
+    planSmartObjects: planSmartObjects,
     planArtboards: planArtboards,
     planLayerCopies: planLayerCopies
   };

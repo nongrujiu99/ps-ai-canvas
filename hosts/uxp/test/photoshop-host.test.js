@@ -312,6 +312,19 @@ test('UXP renameLayerGroups handles top/nested/active, skips locked groups, work
   assert.equal(grpLayer.name, '提字分层');
   assert.equal(artChild.name, '图层 2');
   assert.equal(bgLayer.name, '背景');
+
+  // 存在 action.batchPlay 时执行改名后应取消全部选中
+  const renameBatch = [];
+  const hostWithAm = createHost({
+    app: s.app,
+    imaging: s.imaging,
+    core: s.core,
+    constants: s.constants,
+    action: { async batchPlay(cmds) { renameBatch.push(cmds); return []; } }
+  });
+  s.doc.layers = [{ id: 301, name: '旧组', kind: 'GROUP', allLocked: false, layers: [] }];
+  await hostWithAm.renameLayerGroups({ scope: 'top', format: 'underscore', dryRun: false });
+  assert.equal(renameBatch.flat().slice(-1)[0]._obj, 'selectNoLayers');
 });
 
 test('UXP batchArtboards supports multi-selection convert by base layer, grid arrange, ungroup cleanup, and single modal', async () => {
@@ -388,7 +401,7 @@ test('UXP batchArtboards supports multi-selection convert by base layer, grid ar
   assert.equal(g2.isArtboard, false);
 });
 
-test('UXP batchArtboards collapses converted artboards via layerSectionExpanded and keeps selection on containers', async () => {
+test('UXP batchArtboards collapses converted artboards via layerSectionExpanded and deselects layers at end', async () => {
   const s = scene({ mode: 'RGB', depth: 'EIGHT' });
   s.constants.LayerKind = { GROUP: 'GROUP' };
   s.constants.ElementPlacement = { PLACEINSIDE: 'PLACEINSIDE' };
@@ -427,8 +440,7 @@ test('UXP batchArtboards collapses converted artboards via layerSectionExpanded 
   assert.ok(collapseCmd, '转换完成后应向画板发送 layerSectionExpanded=false 折叠指令');
   assert.equal(collapseCmd.to, false);
   assert.equal(collapseCmd._target[1]._id, 201);
-  assert.equal(flat[flat.length - 1]._obj, 'select');
-  assert.equal(flat[flat.length - 1]._target[0]._id, 201);
+  assert.equal(flat[flat.length - 1]._obj, 'selectNoLayers');
 });
 
 test('UXP pickLayerCopySources / scanLayerCopyTargets / copyLayersToTargets supports relative coords and independent SO', async () => {
@@ -616,4 +628,114 @@ test('UXP pickLayerCopySources / scanLayerCopyTargets / copyLayersToTargets supp
     dryRun: true
   });
   assert.equal(strictDry.appliedTargets, 1, '缺少「标题」的画板 1 默认跳过，只写入画板 2');
+});
+
+test('UXP renameLayerGroups action=wrap wraps selected layers into named groups, collapses them, and skips background/group', async () => {
+  const s = scene({ mode: 'RGB', depth: 'EIGHT' });
+  s.constants.LayerKind = { GROUP: 'GROUP', NORMAL: 'NORMAL' };
+  let modals = 0;
+  let nextId = 500;
+  const collapsed = {};
+  const batchCalls = [];
+  s.core.executeAsModal = async (fn) => { modals++; return fn(); };
+
+  const l1 = { id: 1, name: '产品主体 拷贝 2', kind: 'NORMAL', allLocked: false, isBackgroundLayer: false };
+  const l2 = { id: 2, name: '价格标签', kind: 'NORMAL', allLocked: false, isBackgroundLayer: false };
+  const g1 = { id: 3, name: '已有分组', kind: 'GROUP', allLocked: false, layers: [] };
+  const bg = { id: 4, name: '背景', kind: 'NORMAL', allLocked: true, isBackgroundLayer: true };
+  s.doc.layers = [l1, l2, g1, bg];
+  s.doc.activeLayers = [l1, l2, g1, bg];
+  s.doc.createLayerGroup = async ({ name, fromLayers }) => {
+    const grp = { id: nextId++, name, kind: 'GROUP', layers: [...fromLayers] };
+    const idx = s.doc.layers.indexOf(fromLayers[0]);
+    if (idx >= 0) s.doc.layers.splice(idx, 1, grp);
+    return grp;
+  };
+  const action = {
+    async batchPlay(cmds) {
+      batchCalls.push(cmds);
+      for (const c of cmds) {
+        if (c._obj === 'set' && c._target && c._target[0] && c._target[0]._property === 'layerSectionExpanded') {
+          collapsed[c._target[1]._id] = c.to;
+        } else if (c._obj === 'selectNoLayers') {
+          s.doc.activeLayers = [];
+        }
+      }
+      return [];
+    }
+  };
+  const host = createHost({ app: s.app, imaging: s.imaging, core: s.core, constants: s.constants, action });
+
+  const dry = await host.renameLayerGroups({ action: 'wrap', scope: 'selected', wrapGroup: 'skip', stripCopy: true, dryRun: true });
+  assert.equal(dry.wrapped, 2);
+  assert.equal(dry.skippedGroup, 1);
+  assert.equal(modals, 0);
+
+  const applied = await host.renameLayerGroups({ action: 'wrap', scope: 'selected', wrapGroup: 'skip', stripCopy: true, collapse: true, dryRun: false });
+  assert.equal(applied.wrapped, 2);
+  assert.equal(modals, 1);
+  assert.equal(s.doc.layers[0].kind, 'GROUP');
+  assert.equal(s.doc.layers[0].name, '产品主体');
+  assert.deepEqual(s.doc.layers[0].layers, [l1]);
+  assert.equal(s.doc.layers[1].kind, 'GROUP');
+  assert.equal(s.doc.layers[1].name, '价格标签');
+  assert.deepEqual(s.doc.layers[1].layers, [l2]);
+  assert.equal(collapsed[s.doc.layers[0].id], false);
+  assert.equal(collapsed[s.doc.layers[1].id], false);
+  assert.deepEqual(s.doc.activeLayers, [], 'UXP 分别打组执行完后不得保留选中状态');
+  assert.equal(batchCalls.flat().slice(-1)[0]._obj, 'selectNoLayers');
+});
+
+test('UXP renameLayerGroups action=smart converts layers and non-empty groups via newPlacedLayer and deselects at end', async () => {
+  const s = scene({ mode: 'RGB', depth: 'EIGHT' });
+  s.constants.LayerKind = { GROUP: 'GROUP', NORMAL: 'NORMAL', SMARTOBJECT: 'SMARTOBJECT' };
+  let modals = 0;
+  let nextSoId = 700;
+  const batchCalls = [];
+  s.core.executeAsModal = async (fn) => { modals++; return fn(); };
+
+  const l1 = { id: 1, name: '产品主图 拷贝 2', kind: 'NORMAL', allLocked: false, isBackgroundLayer: false };
+  const g1 = { id: 2, name: '装饰组', kind: 'GROUP', allLocked: false, layers: [{ id: 21, name: '子层', kind: 'NORMAL' }] };
+  const gEmpty = { id: 3, name: '空组', kind: 'GROUP', allLocked: false, layers: [] };
+  const lSo = { id: 4, name: '已是智能', kind: 'SMARTOBJECT', allLocked: false, isBackgroundLayer: false };
+  s.doc.layers = [l1, g1, gEmpty, lSo];
+  s.doc.activeLayers = [l1, g1, gEmpty, lSo];
+
+  const action = {
+    async batchPlay(cmds) {
+      batchCalls.push(cmds);
+      for (const c of cmds) {
+        if (c._obj === 'select' && c._target && c._target[0] && c._target[0]._id !== undefined) {
+          const hit = s.doc.layers.find((x) => x.id === c._target[0]._id);
+          if (hit) s.doc.activeLayers = [hit];
+        } else if (c._obj === 'newPlacedLayer' && s.doc.activeLayers[0]) {
+          const cur = s.doc.activeLayers[0];
+          const so = { id: nextSoId++, name: cur.name, kind: 'SMARTOBJECT', allLocked: false };
+          const idx = s.doc.layers.indexOf(cur);
+          if (idx >= 0) s.doc.layers.splice(idx, 1, so);
+          s.doc.activeLayers = [so];
+        } else if (c._obj === 'selectNoLayers') {
+          s.doc.activeLayers = [];
+        }
+      }
+      return [];
+    }
+  };
+  const host = createHost({ app: s.app, imaging: s.imaging, core: s.core, constants: s.constants, action });
+
+  const dry = await host.renameLayerGroups({ action: 'smart', scope: 'selected', existingSmart: 'skip', stripCopy: true, dryRun: true });
+  assert.equal(dry.converted, 2);
+  assert.equal(dry.skippedSmart, 1);
+  assert.equal(dry.skippedOther, 1);
+  assert.equal(modals, 0);
+
+  const applied = await host.renameLayerGroups({ action: 'smart', scope: 'selected', existingSmart: 'skip', stripCopy: true, dryRun: false });
+  assert.equal(applied.converted, 2);
+  assert.equal(modals, 1);
+  assert.equal(s.doc.layers[0].kind, 'SMARTOBJECT');
+  assert.equal(s.doc.layers[0].name, '产品主图');
+  assert.equal(s.doc.layers[1].kind, 'SMARTOBJECT');
+  assert.equal(s.doc.layers[1].name, '装饰组');
+  assert.deepEqual(s.doc.activeLayers, []);
+  assert.equal(batchCalls.flat().slice(-1)[0]._obj, 'selectNoLayers');
 });

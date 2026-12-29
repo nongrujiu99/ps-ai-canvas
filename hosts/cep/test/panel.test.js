@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createController, planGroupRenames, planArtboards, planLayerCopies, stripCopySuffix, stripGroupPrefix } = require('../js/panel');
+const { createController, planGroupRenames, planWrapLayerGroups, planSmartObjects, planArtboards, planLayerCopies, stripCopySuffix, stripGroupPrefix } = require('../js/panel');
 
 function fake() {
   const calls = [];
@@ -936,6 +936,156 @@ test('groupRename 模式纯本地调用 host.renameLayerGroups，不触发 servi
   assert.equal(calls.filter((x) => x === 'capture' || String(x).startsWith('service.')).length, 0);
 });
 
+test('planWrapLayerGroups 与 groupAction=wrap 支持按图层名称分别打组、去拷贝、跳组/背景/锁定及撤销提示', async () => {
+  const nodes = [
+    { id: 1, name: '主图产品 拷贝 2', isGroup: false, isArtboard: false, isBackground: false, locked: false, depth: 0 },
+    { id: 2, name: '已有组', isGroup: true, isArtboard: false, isBackground: false, locked: false, depth: 0 },
+    { id: 3, name: '组内角标', isGroup: false, isArtboard: false, isBackground: false, locked: false, depth: 1, hasSelectedAncestor: true },
+    { id: 4, name: '锁定图层', isGroup: false, isArtboard: false, isBackground: false, locked: true, depth: 0 },
+    { id: 5, name: '画板 1', isGroup: true, isArtboard: true, isBackground: false, locked: false, depth: 0 },
+    { id: 6, name: '背景', isGroup: false, isArtboard: false, isBackground: true, locked: true, depth: 0 }
+  ];
+
+  // 默认跳过已有组、保留原图层名称（含「拷贝」）
+  const skipPlan = planWrapLayerGroups(nodes, { wrapGroup: 'skip', stripCopy: false });
+  assert.equal(skipPlan.total, 6);
+  assert.equal(skipPlan.wrapped, 1);
+  assert.equal(skipPlan.skippedGroup, 1);
+  assert.equal(skipPlan.skippedLocked, 1);
+  assert.equal(skipPlan.skippedOther, 3);
+  assert.equal(skipPlan.items[0].newName, '主图产品 拷贝 2');
+  assert.equal(skipPlan.items[1].reason, 'group');
+  assert.equal(skipPlan.items[2].reason, 'ancestor');
+  assert.equal(skipPlan.items[3].reason, 'locked');
+  assert.equal(skipPlan.items[4].reason, 'artboard');
+  assert.equal(skipPlan.items[5].reason, 'background');
+
+  // 开启「仍套一组」与「去尾部拷贝」
+  const wrapAll = planWrapLayerGroups(nodes, { wrapGroup: 'wrap', stripCopy: true });
+  assert.equal(wrapAll.wrapped, 2);
+  assert.equal(wrapAll.items[0].newName, '主图产品');
+  assert.equal(wrapAll.items[1].newName, '已有组');
+
+  const received = [];
+  const host = {
+    renameLayerGroups: async (opts) => {
+      received.push(opts);
+      return {
+        items: [{ id: 1, oldName: '主图产品 拷贝 2', newName: '主图产品', depth: 0, changed: true, skipped: false, reason: '', op: 'wrap' }],
+        total: 1,
+        wrapped: 1,
+        renamed: 1,
+        skippedLocked: 0,
+        skippedGroup: 0,
+        skippedOther: 0,
+        dryRun: opts.dryRun
+      };
+    }
+  };
+  const c = createController({ host, service: {}, wait: async () => {} });
+  c.setMode('groupRename');
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'wrap',
+    groupWrapScope: 'selected',
+    groupWrapGroup: 'skip',
+    groupWrapStripCopy: true,
+    groupWrapCollapse: true,
+    dryRun: true
+  });
+  assert.equal(received[0].action, 'wrap');
+  assert.equal(received[0].stripCopy, true);
+  assert.equal(received[0].collapse, true);
+  assert.equal(c.state().status, 'idle');
+  assert.match(c.state().message, /预计分别建组 1 个/);
+
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'wrap',
+    groupWrapScope: 'selected',
+    groupWrapGroup: 'skip',
+    groupWrapStripCopy: true,
+    groupWrapCollapse: true,
+    dryRun: false
+  });
+  assert.equal(c.state().status, 'applied');
+  assert.match(c.state().message, /已为 1 个图层分别打组并按图层名命名/);
+  assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
+});
+
+test('planSmartObjects 与 groupAction=smart 支持批量转智能对象、跳过已有/空组/背景/画板/锁定及去拷贝后缀', async () => {
+  const nodes = [
+    { id: 1, name: '主图产品 拷贝 2', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 2, name: '包装组', isGroup: true, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 3, name: '组内层', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 1, hasSelectedAncestor: true },
+    { id: 4, name: '空分组', isGroup: true, isEmptyGroup: true, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 5, name: '已是智能', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: true, locked: false, depth: 0 },
+    { id: 6, name: '画板 1', isGroup: true, isEmptyGroup: false, isArtboard: true, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 7, name: '锁定层', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: true, depth: 0 },
+    { id: 8, name: '背景', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: true, isSmartObject: false, locked: true, depth: 0 }
+  ];
+
+  const skipPlan = planSmartObjects(nodes, { existingSmart: 'skip', stripCopy: false });
+  assert.equal(skipPlan.total, 8);
+  assert.equal(skipPlan.converted, 2);
+  assert.equal(skipPlan.skippedSmart, 1);
+  assert.equal(skipPlan.skippedLocked, 1);
+  assert.equal(skipPlan.skippedOther, 4);
+  assert.equal(skipPlan.items[0].newName, '主图产品 拷贝 2');
+  assert.equal(skipPlan.items[2].reason, 'ancestor');
+  assert.equal(skipPlan.items[3].reason, 'empty');
+  assert.equal(skipPlan.items[4].reason, 'smart');
+  assert.equal(skipPlan.items[5].reason, 'artboard');
+
+  const wrapExisting = planSmartObjects(nodes, { existingSmart: 'wrap', stripCopy: true });
+  assert.equal(wrapExisting.converted, 3);
+  assert.equal(wrapExisting.items[0].newName, '主图产品');
+
+  const received = [];
+  const host = {
+    renameLayerGroups: async (opts) => {
+      received.push(opts);
+      return {
+        items: [{ id: 1, oldName: '主图产品 拷贝 2', newName: '主图产品', depth: 0, changed: true, skipped: false, reason: '', op: 'smart' }],
+        total: 1,
+        converted: 1,
+        renamed: 1,
+        skippedLocked: 0,
+        skippedSmart: 0,
+        skippedOther: 0,
+        dryRun: opts.dryRun
+      };
+    }
+  };
+  const c = createController({ host, service: {}, wait: async () => {} });
+  c.setMode('groupRename');
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'smart',
+    groupSmartScope: 'top_groups',
+    groupSmartExisting: 'skip',
+    groupSmartStripCopy: true,
+    dryRun: true
+  });
+  assert.equal(received[0].action, 'smart');
+  assert.equal(received[0].scope, 'top_groups');
+  assert.equal(received[0].stripCopy, true);
+  assert.equal(c.state().status, 'idle');
+  assert.match(c.state().message, /预计转为智能对象 1 项/);
+
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'smart',
+    groupSmartScope: 'selected',
+    groupSmartExisting: 'skip',
+    groupSmartStripCopy: true,
+    dryRun: false
+  });
+  assert.equal(c.state().status, 'applied');
+  assert.match(c.state().message, /已将 1 项转为智能对象/);
+  assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
+});
+
 test('stripCopySuffix 与 format=none 支持一键清除尾部「拷贝 / copy」后缀且不误伤正文数字', () => {
   assert.equal(stripCopySuffix('提字分层 拷贝 24'), '提字分层');
   assert.equal(stripCopySuffix('提字分层 拷贝 2 拷贝 3'), '提字分层');
@@ -1113,6 +1263,156 @@ test('artboard 模式纯本地调用 host.batchArtboards，不触发 service 与
   assert.match(c.state().message, /已将 2 个分组转为画板/);
   assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
   assert.equal(calls.filter((x) => x === 'capture' || String(x).startsWith('service.')).length, 0);
+});
+
+test('planWrapLayerGroups 与 groupAction=wrap 支持按图层名称分别打组、去拷贝、跳组/背景/锁定及撤销提示', async () => {
+  const nodes = [
+    { id: 1, name: '主图产品 拷贝 2', isGroup: false, isArtboard: false, isBackground: false, locked: false, depth: 0 },
+    { id: 2, name: '已有组', isGroup: true, isArtboard: false, isBackground: false, locked: false, depth: 0 },
+    { id: 3, name: '组内角标', isGroup: false, isArtboard: false, isBackground: false, locked: false, depth: 1, hasSelectedAncestor: true },
+    { id: 4, name: '锁定图层', isGroup: false, isArtboard: false, isBackground: false, locked: true, depth: 0 },
+    { id: 5, name: '画板 1', isGroup: true, isArtboard: true, isBackground: false, locked: false, depth: 0 },
+    { id: 6, name: '背景', isGroup: false, isArtboard: false, isBackground: true, locked: true, depth: 0 }
+  ];
+
+  // 默认跳过已有组、保留原图层名称（含「拷贝」）
+  const skipPlan = planWrapLayerGroups(nodes, { wrapGroup: 'skip', stripCopy: false });
+  assert.equal(skipPlan.total, 6);
+  assert.equal(skipPlan.wrapped, 1);
+  assert.equal(skipPlan.skippedGroup, 1);
+  assert.equal(skipPlan.skippedLocked, 1);
+  assert.equal(skipPlan.skippedOther, 3);
+  assert.equal(skipPlan.items[0].newName, '主图产品 拷贝 2');
+  assert.equal(skipPlan.items[1].reason, 'group');
+  assert.equal(skipPlan.items[2].reason, 'ancestor');
+  assert.equal(skipPlan.items[3].reason, 'locked');
+  assert.equal(skipPlan.items[4].reason, 'artboard');
+  assert.equal(skipPlan.items[5].reason, 'background');
+
+  // 开启「仍套一组」与「去尾部拷贝」
+  const wrapAll = planWrapLayerGroups(nodes, { wrapGroup: 'wrap', stripCopy: true });
+  assert.equal(wrapAll.wrapped, 2);
+  assert.equal(wrapAll.items[0].newName, '主图产品');
+  assert.equal(wrapAll.items[1].newName, '已有组');
+
+  const received = [];
+  const host = {
+    renameLayerGroups: async (opts) => {
+      received.push(opts);
+      return {
+        items: [{ id: 1, oldName: '主图产品 拷贝 2', newName: '主图产品', depth: 0, changed: true, skipped: false, reason: '', op: 'wrap' }],
+        total: 1,
+        wrapped: 1,
+        renamed: 1,
+        skippedLocked: 0,
+        skippedGroup: 0,
+        skippedOther: 0,
+        dryRun: opts.dryRun
+      };
+    }
+  };
+  const c = createController({ host, service: {}, wait: async () => {} });
+  c.setMode('groupRename');
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'wrap',
+    groupWrapScope: 'selected',
+    groupWrapGroup: 'skip',
+    groupWrapStripCopy: true,
+    groupWrapCollapse: true,
+    dryRun: true
+  });
+  assert.equal(received[0].action, 'wrap');
+  assert.equal(received[0].stripCopy, true);
+  assert.equal(received[0].collapse, true);
+  assert.equal(c.state().status, 'idle');
+  assert.match(c.state().message, /预计分别建组 1 个/);
+
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'wrap',
+    groupWrapScope: 'selected',
+    groupWrapGroup: 'skip',
+    groupWrapStripCopy: true,
+    groupWrapCollapse: true,
+    dryRun: false
+  });
+  assert.equal(c.state().status, 'applied');
+  assert.match(c.state().message, /已为 1 个图层分别打组并按图层名命名/);
+  assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
+});
+
+test('planSmartObjects 与 groupAction=smart 支持批量转智能对象、跳过已有/空组/背景/画板/锁定及去拷贝后缀', async () => {
+  const nodes = [
+    { id: 1, name: '主图产品 拷贝 2', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 2, name: '包装组', isGroup: true, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 3, name: '组内层', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 1, hasSelectedAncestor: true },
+    { id: 4, name: '空分组', isGroup: true, isEmptyGroup: true, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 5, name: '已是智能', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: true, locked: false, depth: 0 },
+    { id: 6, name: '画板 1', isGroup: true, isEmptyGroup: false, isArtboard: true, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 7, name: '锁定层', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: true, depth: 0 },
+    { id: 8, name: '背景', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: true, isSmartObject: false, locked: true, depth: 0 }
+  ];
+
+  const skipPlan = planSmartObjects(nodes, { existingSmart: 'skip', stripCopy: false });
+  assert.equal(skipPlan.total, 8);
+  assert.equal(skipPlan.converted, 2);
+  assert.equal(skipPlan.skippedSmart, 1);
+  assert.equal(skipPlan.skippedLocked, 1);
+  assert.equal(skipPlan.skippedOther, 4);
+  assert.equal(skipPlan.items[0].newName, '主图产品 拷贝 2');
+  assert.equal(skipPlan.items[2].reason, 'ancestor');
+  assert.equal(skipPlan.items[3].reason, 'empty');
+  assert.equal(skipPlan.items[4].reason, 'smart');
+  assert.equal(skipPlan.items[5].reason, 'artboard');
+
+  const wrapExisting = planSmartObjects(nodes, { existingSmart: 'wrap', stripCopy: true });
+  assert.equal(wrapExisting.converted, 3);
+  assert.equal(wrapExisting.items[0].newName, '主图产品');
+
+  const received = [];
+  const host = {
+    renameLayerGroups: async (opts) => {
+      received.push(opts);
+      return {
+        items: [{ id: 1, oldName: '主图产品 拷贝 2', newName: '主图产品', depth: 0, changed: true, skipped: false, reason: '', op: 'smart' }],
+        total: 1,
+        converted: 1,
+        renamed: 1,
+        skippedLocked: 0,
+        skippedSmart: 0,
+        skippedOther: 0,
+        dryRun: opts.dryRun
+      };
+    }
+  };
+  const c = createController({ host, service: {}, wait: async () => {} });
+  c.setMode('groupRename');
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'smart',
+    groupSmartScope: 'top_groups',
+    groupSmartExisting: 'skip',
+    groupSmartStripCopy: true,
+    dryRun: true
+  });
+  assert.equal(received[0].action, 'smart');
+  assert.equal(received[0].scope, 'top_groups');
+  assert.equal(received[0].stripCopy, true);
+  assert.equal(c.state().status, 'idle');
+  assert.match(c.state().message, /预计转为智能对象 1 项/);
+
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'smart',
+    groupSmartScope: 'selected',
+    groupSmartExisting: 'skip',
+    groupSmartStripCopy: true,
+    dryRun: false
+  });
+  assert.equal(c.state().status, 'applied');
+  assert.match(c.state().message, /已将 1 项转为智能对象/);
+  assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
 });
 
 test('planLayerCopies 支持画板相对坐标、不选目标默认全部画板/分组、同名优先匹配、智能对象开关与背景保护', () => {
@@ -1417,4 +1717,154 @@ test('layerCopy 模式纯本地调用 host.copyLayersToTargets，不触发 servi
   assert.equal(c.state().layerCopyDryRun, false);
   assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
   assert.equal(calls.filter((x) => x === 'capture' || String(x).startsWith('service.')).length, 0);
+});
+
+test('planWrapLayerGroups 与 groupAction=wrap 支持按图层名称分别打组、去拷贝、跳组/背景/锁定及撤销提示', async () => {
+  const nodes = [
+    { id: 1, name: '主图产品 拷贝 2', isGroup: false, isArtboard: false, isBackground: false, locked: false, depth: 0 },
+    { id: 2, name: '已有组', isGroup: true, isArtboard: false, isBackground: false, locked: false, depth: 0 },
+    { id: 3, name: '组内角标', isGroup: false, isArtboard: false, isBackground: false, locked: false, depth: 1, hasSelectedAncestor: true },
+    { id: 4, name: '锁定图层', isGroup: false, isArtboard: false, isBackground: false, locked: true, depth: 0 },
+    { id: 5, name: '画板 1', isGroup: true, isArtboard: true, isBackground: false, locked: false, depth: 0 },
+    { id: 6, name: '背景', isGroup: false, isArtboard: false, isBackground: true, locked: true, depth: 0 }
+  ];
+
+  // 默认跳过已有组、保留原图层名称（含「拷贝」）
+  const skipPlan = planWrapLayerGroups(nodes, { wrapGroup: 'skip', stripCopy: false });
+  assert.equal(skipPlan.total, 6);
+  assert.equal(skipPlan.wrapped, 1);
+  assert.equal(skipPlan.skippedGroup, 1);
+  assert.equal(skipPlan.skippedLocked, 1);
+  assert.equal(skipPlan.skippedOther, 3);
+  assert.equal(skipPlan.items[0].newName, '主图产品 拷贝 2');
+  assert.equal(skipPlan.items[1].reason, 'group');
+  assert.equal(skipPlan.items[2].reason, 'ancestor');
+  assert.equal(skipPlan.items[3].reason, 'locked');
+  assert.equal(skipPlan.items[4].reason, 'artboard');
+  assert.equal(skipPlan.items[5].reason, 'background');
+
+  // 开启「仍套一组」与「去尾部拷贝」
+  const wrapAll = planWrapLayerGroups(nodes, { wrapGroup: 'wrap', stripCopy: true });
+  assert.equal(wrapAll.wrapped, 2);
+  assert.equal(wrapAll.items[0].newName, '主图产品');
+  assert.equal(wrapAll.items[1].newName, '已有组');
+
+  const received = [];
+  const host = {
+    renameLayerGroups: async (opts) => {
+      received.push(opts);
+      return {
+        items: [{ id: 1, oldName: '主图产品 拷贝 2', newName: '主图产品', depth: 0, changed: true, skipped: false, reason: '', op: 'wrap' }],
+        total: 1,
+        wrapped: 1,
+        renamed: 1,
+        skippedLocked: 0,
+        skippedGroup: 0,
+        skippedOther: 0,
+        dryRun: opts.dryRun
+      };
+    }
+  };
+  const c = createController({ host, service: {}, wait: async () => {} });
+  c.setMode('groupRename');
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'wrap',
+    groupWrapScope: 'selected',
+    groupWrapGroup: 'skip',
+    groupWrapStripCopy: true,
+    groupWrapCollapse: true,
+    dryRun: true
+  });
+  assert.equal(received[0].action, 'wrap');
+  assert.equal(received[0].stripCopy, true);
+  assert.equal(received[0].collapse, true);
+  assert.equal(c.state().status, 'idle');
+  assert.match(c.state().message, /预计分别建组 1 个/);
+
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'wrap',
+    groupWrapScope: 'selected',
+    groupWrapGroup: 'skip',
+    groupWrapStripCopy: true,
+    groupWrapCollapse: true,
+    dryRun: false
+  });
+  assert.equal(c.state().status, 'applied');
+  assert.match(c.state().message, /已为 1 个图层分别打组并按图层名命名/);
+  assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
+});
+
+test('planSmartObjects 与 groupAction=smart 支持批量转智能对象、跳过已有/空组/背景/画板/锁定及去拷贝后缀', async () => {
+  const nodes = [
+    { id: 1, name: '主图产品 拷贝 2', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 2, name: '包装组', isGroup: true, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 3, name: '组内层', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 1, hasSelectedAncestor: true },
+    { id: 4, name: '空分组', isGroup: true, isEmptyGroup: true, isArtboard: false, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 5, name: '已是智能', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: true, locked: false, depth: 0 },
+    { id: 6, name: '画板 1', isGroup: true, isEmptyGroup: false, isArtboard: true, isBackground: false, isSmartObject: false, locked: false, depth: 0 },
+    { id: 7, name: '锁定层', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: false, isSmartObject: false, locked: true, depth: 0 },
+    { id: 8, name: '背景', isGroup: false, isEmptyGroup: false, isArtboard: false, isBackground: true, isSmartObject: false, locked: true, depth: 0 }
+  ];
+
+  const skipPlan = planSmartObjects(nodes, { existingSmart: 'skip', stripCopy: false });
+  assert.equal(skipPlan.total, 8);
+  assert.equal(skipPlan.converted, 2);
+  assert.equal(skipPlan.skippedSmart, 1);
+  assert.equal(skipPlan.skippedLocked, 1);
+  assert.equal(skipPlan.skippedOther, 4);
+  assert.equal(skipPlan.items[0].newName, '主图产品 拷贝 2');
+  assert.equal(skipPlan.items[2].reason, 'ancestor');
+  assert.equal(skipPlan.items[3].reason, 'empty');
+  assert.equal(skipPlan.items[4].reason, 'smart');
+  assert.equal(skipPlan.items[5].reason, 'artboard');
+
+  const wrapExisting = planSmartObjects(nodes, { existingSmart: 'wrap', stripCopy: true });
+  assert.equal(wrapExisting.converted, 3);
+  assert.equal(wrapExisting.items[0].newName, '主图产品');
+
+  const received = [];
+  const host = {
+    renameLayerGroups: async (opts) => {
+      received.push(opts);
+      return {
+        items: [{ id: 1, oldName: '主图产品 拷贝 2', newName: '主图产品', depth: 0, changed: true, skipped: false, reason: '', op: 'smart' }],
+        total: 1,
+        converted: 1,
+        renamed: 1,
+        skippedLocked: 0,
+        skippedSmart: 0,
+        skippedOther: 0,
+        dryRun: opts.dryRun
+      };
+    }
+  };
+  const c = createController({ host, service: {}, wait: async () => {} });
+  c.setMode('groupRename');
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'smart',
+    groupSmartScope: 'top_groups',
+    groupSmartExisting: 'skip',
+    groupSmartStripCopy: true,
+    dryRun: true
+  });
+  assert.equal(received[0].action, 'smart');
+  assert.equal(received[0].scope, 'top_groups');
+  assert.equal(received[0].stripCopy, true);
+  assert.equal(c.state().status, 'idle');
+  assert.match(c.state().message, /预计转为智能对象 1 项/);
+
+  await c.run({
+    mode: 'groupRename',
+    groupAction: 'smart',
+    groupSmartScope: 'selected',
+    groupSmartExisting: 'skip',
+    groupSmartStripCopy: true,
+    dryRun: false
+  });
+  assert.equal(c.state().status, 'applied');
+  assert.match(c.state().message, /已将 1 项转为智能对象/);
+  assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
 });

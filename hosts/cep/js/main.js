@@ -322,7 +322,9 @@
         runBtn.classList.remove('is-stop');
         var cleanOnly = groupAction === 'clean';
         var renameOnly = groupAction === 'rename';
-        var gLabel = s.status === 'error' ? '重试' : (cleanOnly ? '一键批量移除' : (renameOnly ? '一键批量改名' : '批量添加前缀'));
+        var wrapOnly = groupAction === 'wrap';
+        var smartOnly = groupAction === 'smart';
+        var gLabel = s.status === 'error' ? '重试' : (smartOnly ? '一键转智能对象' : (wrapOnly ? '一键分别打组' : (cleanOnly ? '一键批量移除' : (renameOnly ? '一键批量改名' : '批量添加前缀'))));
         if (runBtn.textContent !== gLabel) runBtn.textContent = gLabel;
       }
       return;
@@ -490,17 +492,38 @@
       box.innerHTML = '';
       return;
     }
+    var isWrapPreview = items[0] && items[0].op === 'wrap';
+    var isSmartPreview = items[0] && items[0].op === 'smart';
     var changedCount = 0;
     for (var i = 0; i < items.length; i++) if (items[i].changed) changedCount++;
-    var headTitle = state.groupRenameDryRun
-      ? ('预览 · 共 ' + items.length + ' 组（待更新 ' + changedCount + '）')
-      : ('已处理 · 共 ' + items.length + ' 组（已更新 ' + changedCount + '）');
+    var headTitle = isWrapPreview
+      ? (state.groupRenameDryRun
+        ? ('打组预览 · 共 ' + items.length + ' 项（将建 ' + changedCount + ' 组）')
+        : ('已打组 · 共 ' + items.length + ' 项（已建 ' + changedCount + ' 组）'))
+      : isSmartPreview
+        ? (state.groupRenameDryRun
+          ? ('转换预览 · 共 ' + items.length + ' 项（将转 ' + changedCount + ' 项）')
+          : ('已转换 · 共 ' + items.length + ' 项（已转 ' + changedCount + ' 项）'))
+      : (state.groupRenameDryRun
+        ? ('预览 · 共 ' + items.length + ' 组（待更新 ' + changedCount + '）')
+        : ('已处理 · 共 ' + items.length + ' 组（已更新 ' + changedCount + '）'));
+    var skipReasonMap = {
+      locked: '已锁定（跳过）',
+      background: '背景层（跳过）',
+      artboard: '画板（跳过）',
+      empty: '空分组（跳过）',
+      smart: '已是智能（跳过）',
+      group: '已是组（跳过）',
+      ancestor: '随父组（跳过）'
+    };
     var rows = '';
     for (var j = 0; j < items.length; j++) {
       var it = items[j];
       var cls = 'group-rename-item' + (it.skipped ? ' is-locked' : (!it.changed ? ' is-unchanged' : ''));
       var indent = it.depth > 0 ? '<span class="group-rename-depth">' + new Array(it.depth + 1).join('└ ') + '</span>' : '';
-      var rightText = it.skipped ? '已锁定（跳过）' : it.newName;
+      var rightText = it.skipped
+        ? (skipReasonMap[it.reason] || '已锁定（跳过）')
+        : (it.op === 'wrap' ? ('组：' + it.newName) : (it.op === 'smart' ? ('智能：' + it.newName) : it.newName));
       rows += '<div class="' + cls + '">' + indent
         + '<span class="group-rename-old" title="' + escapeGroupHtml(it.oldName) + '">' + escapeGroupHtml(it.oldName) + '</span>'
         + '<span class="group-rename-arrow" aria-hidden="true">→</span>'
@@ -749,10 +772,16 @@
     if ($('layer-copy-note')) $('layer-copy-note').classList.toggle('hidden', mode !== 'layerCopy');
     if ($('lc-source-strip')) $('lc-source-strip').classList.toggle('hidden', mode !== 'layerCopy');
     if ($('input-strip')) $('input-strip').classList.toggle('hidden', mode === 'groupRename' || mode === 'artboard' || mode === 'layerCopy');
-    if ($('group-scope-row')) $('group-scope-row').classList.toggle('hidden', mode !== 'groupRename');
+    if ($('group-scope-row')) $('group-scope-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction === 'wrap' || groupAction === 'smart');
     if ($('group-dir-row')) $('group-dir-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'prefix');
     if ($('group-rename-kind-row')) $('group-rename-kind-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'rename');
     if ($('group-rename-row')) $('group-rename-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'rename');
+    if ($('group-wrap-scope-row')) $('group-wrap-scope-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'wrap');
+    if ($('group-wrap-group-row')) $('group-wrap-group-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'wrap');
+    if ($('group-wrap-row')) $('group-wrap-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'wrap');
+    if ($('group-smart-scope-row')) $('group-smart-scope-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'smart');
+    if ($('group-smart-existing-row')) $('group-smart-existing-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'smart');
+    if ($('group-smart-row')) $('group-smart-row').classList.toggle('hidden', mode !== 'groupRename' || groupAction !== 'smart');
     if ($('group-format-row')) $('group-format-row').classList.toggle('hidden', mode !== 'groupRename');
     if ($('group-digits-row')) $('group-digits-row').classList.toggle('hidden', mode !== 'groupRename');
     if ($('group-extra-row')) $('group-extra-row').classList.toggle('hidden', mode !== 'groupRename');
@@ -833,6 +862,10 @@
       StudioMotion.syncSelect($('group-dir'));
       StudioMotion.syncSelect($('group-format'));
       StudioMotion.syncSelect($('group-digits'));
+      StudioMotion.syncSelect($('group-wrap-scope'));
+      StudioMotion.syncSelect($('group-wrap-group'));
+      StudioMotion.syncSelect($('group-smart-scope'));
+      StudioMotion.syncSelect($('group-smart-existing'));
       StudioMotion.syncSelect($('ab-scope'));
       StudioMotion.syncSelect($('ab-naming'));
       StudioMotion.syncSelect($('ab-sort'));
@@ -896,7 +929,7 @@
       };
     }
     if (mode === 'groupRename') {
-      var gAct = ['prefix', 'rename', 'clean'].indexOf(groupAction) >= 0 ? groupAction : 'prefix';
+      var gAct = ['prefix', 'rename', 'clean', 'wrap', 'smart'].indexOf(groupAction) >= 0 ? groupAction : 'prefix';
       var gDirEl = gAct === 'rename' ? $('group-rename-dir') : $('group-dir');
       return {
         mode: 'groupRename',
@@ -912,7 +945,14 @@
         groupDigits: $('group-digits') ? $('group-digits').value : 'auto',
         groupStart: $('group-start') ? Number($('group-start').value) : 1,
         groupStrip: !($('group-strip') && !$('group-strip').checked),
-        groupStripCopy: groupAction === 'clean' && !($('group-strip-copy') && !$('group-strip-copy').checked)
+        groupStripCopy: groupAction === 'clean' && !($('group-strip-copy') && !$('group-strip-copy').checked),
+        groupWrapScope: $('group-wrap-scope') ? $('group-wrap-scope').value : 'selected',
+        groupWrapGroup: $('group-wrap-group') ? $('group-wrap-group').value : 'skip',
+        groupWrapStripCopy: !!($('group-wrap-strip-copy') && $('group-wrap-strip-copy').checked),
+        groupWrapCollapse: !($('group-wrap-collapse') && !$('group-wrap-collapse').checked),
+        groupSmartScope: $('group-smart-scope') ? $('group-smart-scope').value : 'selected',
+        groupSmartExisting: $('group-smart-existing') ? $('group-smart-existing').value : 'skip',
+        groupSmartStripCopy: !!($('group-smart-strip-copy') && $('group-smart-strip-copy').checked)
       };
     }
     var prompt = $('prompt').value;
@@ -2148,6 +2188,8 @@
     var cleanOnly = groupAction === 'clean';
     var prefixOnly = groupAction === 'prefix';
     var renameOnly = groupAction === 'rename';
+    var wrapOnly = groupAction === 'wrap';
+    var smartOnly = groupAction === 'smart';
     var onGroup = controller.state().mode === 'groupRename';
     var renameKind = $('group-rename-kind') && $('group-rename-kind').value === 'replace' ? 'replace' : 'custom';
     var seqPos = $('group-seq-pos') ? $('group-seq-pos').value : 'after';
@@ -2163,9 +2205,16 @@
         StudioMotion.syncThumb($('group-action-seg'), true);
       }
     }
+    if ($('group-scope-row')) $('group-scope-row').classList.toggle('hidden', !(onGroup && !wrapOnly && !smartOnly));
     if ($('group-dir-row')) $('group-dir-row').classList.toggle('hidden', !(onGroup && prefixOnly));
     if ($('group-rename-kind-row')) $('group-rename-kind-row').classList.toggle('hidden', !(onGroup && renameOnly));
     if ($('group-rename-row')) $('group-rename-row').classList.toggle('hidden', !(onGroup && renameOnly));
+    if ($('group-wrap-scope-row')) $('group-wrap-scope-row').classList.toggle('hidden', !(onGroup && wrapOnly));
+    if ($('group-wrap-group-row')) $('group-wrap-group-row').classList.toggle('hidden', !(onGroup && wrapOnly));
+    if ($('group-wrap-row')) $('group-wrap-row').classList.toggle('hidden', !(onGroup && wrapOnly));
+    if ($('group-smart-scope-row')) $('group-smart-scope-row').classList.toggle('hidden', !(onGroup && smartOnly));
+    if ($('group-smart-existing-row')) $('group-smart-existing-row').classList.toggle('hidden', !(onGroup && smartOnly));
+    if ($('group-smart-row')) $('group-smart-row').classList.toggle('hidden', !(onGroup && smartOnly));
     if ($('group-new-name-row')) $('group-new-name-row').classList.toggle('hidden', !showCustom);
     if ($('group-seq-pos-row')) $('group-seq-pos-row').classList.toggle('hidden', !showCustom);
     if ($('group-find-row')) $('group-find-row').classList.toggle('hidden', !showReplace);
@@ -2182,13 +2231,20 @@
     syncParamRowPacking();
     hideEmptyParamRow();
     updateRunButton();
+    if (onGroup && typeof StudioMotion !== 'undefined' && StudioMotion.syncSelect) {
+      StudioMotion.syncSelect($('group-scope'));
+      StudioMotion.syncSelect($('group-wrap-scope'));
+      StudioMotion.syncSelect($('group-wrap-group'));
+      StudioMotion.syncSelect($('group-smart-scope'));
+      StudioMotion.syncSelect($('group-smart-existing'));
+    }
   }
   if ($('group-action-seg')) {
     $('group-action-seg').addEventListener('click', function (ev) {
       var btn = ev.target && ev.target.closest ? ev.target.closest('.seg[data-group-action]') : null;
       if (!btn || !$('group-action-seg').contains(btn)) return;
       var rawAct = btn.getAttribute('data-group-action');
-      var next = ['prefix', 'rename', 'clean'].indexOf(rawAct) >= 0 ? rawAct : 'prefix';
+      var next = ['prefix', 'rename', 'clean', 'wrap', 'smart'].indexOf(rawAct) >= 0 ? rawAct : 'prefix';
       if (next === groupAction) return;
       groupAction = next;
       syncGroupRenameControls();

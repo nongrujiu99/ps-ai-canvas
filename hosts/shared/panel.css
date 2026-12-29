@@ -577,6 +577,8 @@ details[open] summary{color:var(--text)}
 .segmented[data-count="3"] .seg{font-size:11.5px;padding:7px 2px}
 .segmented[data-count="4"]{grid-template-columns:repeat(4,1fr)}
 .segmented[data-count="4"] .seg{font-size:11.5px;padding:7px 2px}
+.segmented[data-count="5"]{grid-template-columns:repeat(5,1fr)}
+.segmented[data-count="5"] .seg{font-size:11.5px;padding:7px 2px}
 .seg{display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:7px;background:transparent;color:var(--text-dim);padding:0 4px;height:30px;cursor:pointer;font:inherit;font-size:12px;line-height:1.25;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .seg:hover{color:var(--text-bright)}
 .seg.active{background:var(--accent-veil);color:var(--text-bright);font-weight:600;box-shadow:inset 0 0 0 1px var(--accent)}

@@ -61,7 +61,7 @@
         <button class="mode" data-tool-id="translate" data-mode="edit" data-preset-tool="translate" type="button" title="图像原位翻译（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg><span>翻译</span></button>
         <button class="mode" data-tool-id="extractText" data-mode="extractText" type="button" title="图片文字转可编辑文字图层（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V4h16v3"/><path d="M12 4v16"/><path d="M9 20h6"/><path d="M17 14h4M19 12v4"/></svg><span>提字分层</span></button>
         <button class="mode" data-tool-id="variation" data-mode="edit" data-preset-tool="variation" type="button" title="电商场景洗图：微改过重或同款再造（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="11" height="14" rx="2"/><path d="M17 7h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-1"/></svg><span>洗图</span></button>
-        <button class="mode" data-tool-id="groupRename" data-mode="groupRename" type="button" title="按图层组顺序批量添加数字序列前缀（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h3M4 12h3M4 18h3"/><path d="M10 6h10M10 12h10M10 18h10"/></svg><span>组序号</span></button>
+        <button class="mode" data-tool-id="groupRename" data-mode="groupRename" type="button" title="批量加序号、改名、清理名称、分别打组或转为智能对象（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h3M4 12h3M4 18h3"/><path d="M10 6h10M10 12h10M10 18h10"/></svg><span>图层组</span></button>
         <button class="mode" data-tool-id="artboard" data-mode="artboard" type="button" title="批量把选中分组转为画板、自动/自定义排列与常规整理（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="7" height="12" rx="1"/><rect x="13" y="6" width="7" height="12" rx="1"/><path d="M4 3h4M13 3h4"/></svg><span>画板</span></button>
         <button class="mode" data-tool-id="layerCopy" data-mode="layerCopy" type="button" title="把选中的图层组或智能对象复制到目标分组或画板指定层（按住拖动可调顺序）"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="11" height="11" rx="1.5"/><path d="M9 17v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-2"/><path d="M13 13l4 4M17 13v4h-4"/></svg><span>定点复制</span></button>
       </nav>
@@ -139,11 +139,13 @@
       <div id="cutout-note" class="note hidden">结果是透明底 PNG，单独成一个图层，原图层不动。</div>
       <div id="decompose-note" class="note hidden">按层数一层一张透明底 PNG，按张数计费；原图层不动，一次撤销即可还原。</div>
       <div id="extract-text-note" class="note hidden">识别画面文字并无痕擦除背景，生成<b>无字底图 + 可编辑文字图层组</b>；有选区时只处理选区内文字。</div>
-      <div id="group-rename-note" class="note hidden">按顺序批量为图层组/图层加序号、重命名或移除前后缀；<b>纯本地执行</b>，支持 Ctrl+Z 一步撤销。</div>
-      <div id="group-action-seg" class="segmented group-action-seg hidden" data-count="3" role="group" aria-label="批处理操作">
-        <button type="button" class="seg active" data-group-action="prefix">批量加序号</button>
-        <button type="button" class="seg" data-group-action="rename">批量重命名</button>
-        <button type="button" class="seg" data-group-action="clean">批量去前后缀</button>
+      <div id="group-rename-note" class="note hidden">批量加序号、改名、清理名称、分别打组或转为智能对象；<b>纯本地执行</b>，支持 Ctrl+Z 一步撤销。</div>
+      <div id="group-action-seg" class="segmented group-action-seg hidden" data-count="5" role="group" aria-label="批处理操作">
+        <button type="button" class="seg active" data-group-action="prefix" title="批量添加数字序列前缀">序号</button>
+        <button type="button" class="seg" data-group-action="rename" title="批量统一改名或查找替换">改名</button>
+        <button type="button" class="seg" data-group-action="clean" title="批量移除数字前缀与尾部拷贝">清理</button>
+        <button type="button" class="seg" data-group-action="wrap" title="将当前/选中或顶层图层分别打组">打组</button>
+        <button type="button" class="seg" data-group-action="smart" title="将图层或分组批量转为智能对象">智能</button>
       </div>
       <div id="artboard-note" class="note hidden">批量把选中分组转为画板，按组命名并自动/自定义排列；<b>纯本地执行</b>，支持 Ctrl+Z 一步撤销。</div>
       <div id="artboard-action-seg" class="segmented group-action-seg hidden" data-count="3" role="group" aria-label="画板批处理操作">
@@ -207,6 +209,10 @@
         <label id="group-scope-row" class="wide hidden" for="group-scope"><span>作用范围</span><select id="group-scope"><option value="top" selected>顶层图层组</option><option value="nested">含嵌套子组</option><option value="active">当前选中组内</option><option value="all_layers">全部组与图层</option></select></label>
         <label id="group-dir-row" class="hidden" for="group-dir"><span>排序方向</span><select id="group-dir"><option value="top_down" selected>从上到下</option><option value="bottom_up">从下到上</option></select></label>
         <label id="group-rename-kind-row" class="hidden" for="group-rename-kind"><span>改名方式</span><select id="group-rename-kind"><option value="custom" selected>统一改名</option><option value="replace">查找替换</option></select></label>
+        <label id="group-wrap-scope-row" class="wide hidden" for="group-wrap-scope"><span>目标图层</span><select id="group-wrap-scope"><option value="selected" selected>当前或选中图层</option><option value="top">全部顶层图层</option></select></label>
+        <label id="group-wrap-group-row" class="hidden" for="group-wrap-group"><span>遇已有组</span><select id="group-wrap-group"><option value="skip" selected>跳过不套</option><option value="wrap">仍套一组</option></select></label>
+        <label id="group-smart-scope-row" class="wide hidden" for="group-smart-scope"><span>目标对象</span><select id="group-smart-scope"><option value="selected" selected>当前或选中图层/组</option><option value="active_children">当前选中组内子层</option><option value="top_layers">全部顶层普通图层</option><option value="top_groups">全部顶层图层组</option></select></label>
+        <label id="group-smart-existing-row" class="hidden" for="group-smart-existing"><span>已是智能</span><select id="group-smart-existing"><option value="skip" selected>跳过不套</option><option value="wrap">再转一层</option></select></label>
         <label id="ab-scope-row" class="wide hidden" for="ab-scope"><span id="ab-scope-label">作用范围</span><select id="ab-scope"><option value="selected" selected>选中分组</option><option value="all_top">全部顶层分组</option></select></label>
         <label id="ab-naming-row" class="hidden" for="ab-naming"><span>命名规则</span><select id="ab-naming"><option value="keep" selected>保持原组名</option><option value="prefix">01_组名</option><option value="suffix">组名_01</option></select></label>
         <label id="ab-sort-row" class="hidden" for="ab-sort"><span>排序依据</span><select id="ab-sort"><option value="top_down" selected>图层从上到下</option><option value="bottom_up">图层从下到上</option><option value="by_name">按名称排序</option></select></label>
@@ -240,6 +246,13 @@
       </div>
       <div id="group-clean-row" class="param-row hidden">
         <label id="group-strip-copy-row" class="param-check" for="group-strip-copy"><span>拷贝后缀</span><span class="check-box"><input id="group-strip-copy" type="checkbox" checked><span>清除尾部「拷贝 / copy」</span></span></label>
+      </div>
+      <div id="group-wrap-row" class="param-row hidden">
+        <label id="group-wrap-strip-copy-row" class="wide param-check" for="group-wrap-strip-copy"><span>组名处理</span><span class="check-box" title="清除图层名称尾部的「拷贝 / copy」"><input id="group-wrap-strip-copy" type="checkbox"><span>去尾部「拷贝」</span></span></label>
+        <label id="group-wrap-collapse-row" class="param-check" for="group-wrap-collapse"><span>建组后</span><span class="check-box"><input id="group-wrap-collapse" type="checkbox" checked><span>折叠新组</span></span></label>
+      </div>
+      <div id="group-smart-row" class="param-row hidden">
+        <label id="group-smart-strip-copy-row" class="param-check" for="group-smart-strip-copy"><span>命名处理</span><span class="check-box" title="转换后清除名称尾部的「拷贝 / copy」"><input id="group-smart-strip-copy" type="checkbox"><span>清除尾部「拷贝 / copy」</span></span></label>
       </div>
       <div id="ab-size-row" class="param-row hidden">
         <label id="ab-size-mode-row" class="wide" for="ab-size-mode"><span>画板尺寸</span><select id="ab-size-mode"><option value="base_layer" selected>按组内底图/最底层</option><option value="inherit">继承文档/首画板</option></select></label>
