@@ -96,6 +96,29 @@ if (fs.existsSync(path.join(root, '.git'))) {
       if (strict) fail(msg);
       else console.warn('[WARN] ' + msg);
     }
+
+    const uiStyleTouched = changedFiles.some((f) =>
+      f === 'hosts/shared/panel.css' || f === 'hosts/shared/theme.js'
+    );
+    const uiGuideTouched = changedFiles.some((f) => f === 'docs/ui-style-guide.md');
+    if (uiStyleTouched && !uiGuideTouched) {
+      const msg = '检测到本次修改了 hosts/shared/panel.css 或 theme.js，但尚未同步更新 docs/ui-style-guide.md（含 §9.3 版本记录）。';
+      if (strict) fail(msg);
+      else console.warn('[WARN] ' + msg);
+    }
+
+    const surfaceTouched = changedFiles.some((f) =>
+      f === 'package.json'
+      || f === 'hosts/cep/CSXS/manifest.xml'
+      || f === 'hosts/uxp/manifest.json'
+      || f === 'service/src/contract.js'
+    );
+    const publicDocsTouched = changedFiles.some((f) =>
+      f === 'README.md' || f === 'docs/capabilities.md'
+    );
+    if (surfaceTouched && !publicDocsTouched) {
+      console.warn('[WARN] 检测到本次修改了清单/版本/契约文件（package.json / manifest / contract.js），提交前请确认 README.md 与 docs/capabilities.md 是否需要同步。');
+    }
   } catch (_) {
     // 非 git 环境或无权限时静默跳过
   }

@@ -908,6 +908,13 @@
 - **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)（`坑 #51` / `坑 #52` 守卫）与 [hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)（`clearLocalResult` 用例）。
 - **验证**：已执行 `npm run sync`、`npm run verify:ui`、`npm run verify:log` 与 `npm run verify:all` 全量校验。
 
+### 2026-12-31 · 补齐 UI 规范同步与提交前文档防漏守卫
+- **改了什么**：
+  - [docs/ui-style-guide.md](docs/ui-style-guide.md)：补齐提交 `c30396c` 遗漏的规范同步——§3.1 更新 CEP/UXP 面板内边距与 `10px` 滚动条固定占位说明、§5.2 登记 `.uxp-host` 宿主隔离 class、§8 补充 `.has-thumb` 防双琥珀边框与 `.src-seg-btn.on` 点击保活规则，并在 §9.3 追加记录。
+  - [scripts/verify-engineering-log.js](scripts/verify-engineering-log.js)：新增文档同步守卫——修改 `hosts/shared/panel.css` 或 `hosts/shared/theme.js` 未同步 `docs/ui-style-guide.md` 时输出 `[WARN]`（`--strict` 模式直接 `[FAIL]`）；修改清单/版本/契约文件时提示复核 `README.md` 与 `docs/capabilities.md`。
+  - [AGENTS.md](AGENTS.md)：第 5 节固化「提交推送前默认先完成文档核对与补齐」的协作纪律。
+- **验证**：已执行 `npm run verify:log` 与 `npm run verify:ui` 校验通过。
+
 ---
 
 ## 五、后续记录模板（每次改动追加）

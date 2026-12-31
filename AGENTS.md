@@ -131,4 +131,4 @@ DOM 结构改动后，`preview/live.html` 需同步同一套 id。
 
 1. **动手前必读**：在修改渠道/协议/安装脚本/面板交互/排查 Bug 前，必须先查阅 `docs/engineering-log.md` 第 1 节（能力边界）和第 3 节（踩坑清单，含「同类排查」线索），严禁重踩已解决的问题。
 2. **修坑必加测**：每修复一个真实 Bug 或性能回归，必须补写至少 1 条对应的自动化回归测试（如凭据缓存调用次数、协议联动状态、窄屏字数守卫、安装脚本检查），防止后续改动再次改坏。
-3. **改完必记账（自动守卫校验）**：每次完成功能变更、Bug 修复或真机实测结论后，必须在 `docs/engineering-log.md` 追加记录（新坑同步写入第 3 节，包含 **现象 / 根因 / 修复 / 同类排查 / 守护测试**），并在交付前通过 `npm run verify:log`（已串联进 `verify` / `verify:all`，自动拦下 `坑 #N` 漏补、缺字段及改核心代码未更新日志的情况）。
+3. **改完必记账与同步文档（自动守卫校验）**：每次完成功能变更、Bug 修复或真机实测结论后，必须在 `docs/engineering-log.md` 追加记录（新坑同步写入第 3 节，包含 **现象 / 根因 / 修复 / 同类排查 / 守护测试**）；涉及 `hosts/shared/panel.css` 或 `hosts/shared/theme.js` 的改动必须同步更新 `docs/ui-style-guide.md`（含 §9.3 版本记录）；涉及版本/清单/契约的对外变化须复核 `README.md` 与 `docs/capabilities.md`。**提交推送前默认先完成文档核对与补齐**，并通过 `npm run verify:log`（已串联进 `verify` / `verify:all`，`--strict` 用于 `verify:release`）。
