@@ -9,7 +9,7 @@
   选区编辑 · 产品精修 · 人像精修 · 提字分层 · 电商洗图 · 图层组 · 画板 · 定点复制 · 去杂物/换背景/调色/打光/修复/改字/翻译 · 溶图 · 扩图 · 放大 · 抠图 · 分层
 </p>
 
-[![Version](https://img.shields.io/badge/version-v1.29.0-d99026?style=flat-square)](https://github.com/nongrujiu99/ps-ai-canvas/releases/tag/v1.29.0)
+[![Version](https://img.shields.io/badge/version-v1.29.1-d99026?style=flat-square)](https://github.com/nongrujiu99/ps-ai-canvas/releases/tag/v1.29.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-2b313a?style=flat-square)](#环境要求)
 [![Photoshop](https://img.shields.io/badge/Photoshop-CC%202018%20--%202025%2B%20(CEP%20%26%20UXP)-2b313a?style=flat-square)](#快速安装)
 [![Node.js](https://img.shields.io/badge/Node.js-20.9%2B-3c873a?style=flat-square)](#环境要求)

@@ -915,6 +915,10 @@
   - [AGENTS.md](AGENTS.md)：第 5 节固化「提交推送前默认先完成文档核对与补齐」的协作纪律。
 - **验证**：已执行 `npm run verify:log` 与 `npm run verify:ui` 校验通过。
 
+### 2026-12-31 · v1.29.1（补丁发行版：CC 2018 画板兼容、滚动条/滑块焦点修复与文档守卫）
+- **改了什么**：同步全仓五处版本号（`package.json`、`service/package.json`、`hosts/cep/CSXS/manifest.xml`、`hosts/uxp/manifest.json`、`hosts/shared/channel-view.js` 及其双端副本）以及 `README.md` 徽章、`docs/capabilities.md` 更新日期与 `docs/ui-style-guide.md` 版本号至 `v1.29.1`，并打标推送 `v1.29.1`。
+- **验证**：执行 `npm run sync` 与 `npm run verify:release` 全量严格校验通过。
+
 ---
 
 ## 五、后续记录模板（每次改动追加）

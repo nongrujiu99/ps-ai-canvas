@@ -486,7 +486,7 @@ CEP 在 PS 2018–2020 上是 **Chromium 61**。以下语法写了会**整条规
 `.legacy-focus.pointer` 下撤掉焦点线。鼠标用户看不到多余的框，键盘用户照样知道自己停在哪。
 现代宿主有 `:focus-visible`，这套不生效，也不需要。
 
-> **滑块与选中态保活补充（v1.29.0 规范同步）**：
+> **滑块与选中态保活补充（v1.29.1）**：
 > - 启用滑动选框（`.has-thumb`）的 `.segmented` / `.track-row`，其选中项在 `.legacy-focus.pointer` 下必须显式写 `box-shadow:none`，避免点击后按钮自身焦点框与 `.seg-thumb` 叠成双琥珀边框；键盘焦点仍保留 `inset 0 0 0 2px var(--focus-line)`。
 > - `#src-seg` 的选中项 `.src-seg-btn.on` 在 `.legacy-focus.pointer` 下必须保留 `inset 0 0 0 1px var(--accent)`，防止被通用 `button:focus` 清掉选中描边。
 
@@ -598,7 +598,7 @@ node --test hosts/cep/test/*.test.js hosts/uxp/test/*.test.js
 | v1.27.4 | 2026-12-29 | **升级「定点复制」（`layerCopy`）指定参考层严谨度**：① `扫目标` 改为聚合全部目标容器的子层名称与命中数（如 `组 21（28/29）`），不再仅局限于第 1 个画板；② `#lc-match` 升级为「参考方式」（`按图层名称` \| `按名称关键词` \| `从上数·第N层` \| `从下数·倒数第N层`），配齐可编辑关键词/手填名称 `#lc-ref-keyword`、图层类型过滤 `#lc-ref-kind`、1 基数字层号 `#lc-ref-index` 与层级范围 `#lc-ref-depth`；③ 新增显式「缺层时」策略 `#lc-missing`（默认 `跳过并提示`，不再悄悄按层序误插；可选 `放容器最顶部` / `放容器最底部` / `按同层序兜底`），预览列表醒目标注缺层跳过或兜底原因。零新增 CSS token、字号、圆角或间距。 |
 | v1.28.0 | 2026-12-29 | **v1.28.0 封版**：聚合纯本地「画板（`artboard`）」与「定点复制（`layerCopy`）」两大工作流，入口扩展至 20 项（含跨画板聚合扫描参考层、4 种参考定位与显式缺层策略、CEP/UXP 大文档性能优化）。 |
 | v1.29.0 | 2026-12-30 | **「图层组」升级 5 段短词并新增「打组 / 智能」+ 画板两阶段自校准修复**：① 原「组序号」更名为「图层组」，`#group-action-seg` 精简为 5 格 2 字短词（`序号` \| `改名` \| `清理` \| `打组` \| `智能`），新增批量分别打组与原地批量转智能对象；② 修复「分组转画板」新建画板二次平移及空白踢出问题（坑 #45 / #46），新增 `jsx-guard.test.js` 静态红线守卫与 `scripts/ps-smoke-check.jsx` 真机冒烟脚本。 |
-| v1.29.0 文档同步 | 2026-12-31 | **滚动条固定占位、左右等宽对齐与滑动选框焦点规范补齐**（补齐提交 `c30396c`）：① §3.1 同步 CEP `html{overflow-y:scroll}` + `10px` 滚动条轨道 + `.panel{padding:14px 4px 22px 14px}`（`4 + 10 = 14px` 左右对称）与 UXP 维持 `14px 14px 22px`；② §5.2 登记 `.uxp-host` 宿主隔离 class（由 `theme.js` 挂载）；③ §8 补充 `.has-thumb` 防双琥珀边框与 `.src-seg-btn.on` 点击保活规则；④ `scripts/verify-engineering-log.js` 增加 `panel.css`/`theme.js` 改动必须同步本规范的自动守卫。 |
+| v1.29.1 | 2026-12-31 | **滚动条固定占位、左右等宽对齐、滑动选框焦点修复与文档守卫发版**（含提交 `c30396c` / `1f6c126`）：① §3.1 同步 CEP `html{overflow-y:scroll}` + `10px` 滚动条轨道 + `.panel{padding:14px 4px 22px 14px}`（`4 + 10 = 14px` 左右对称）与 UXP 维持 `14px 14px 22px`；② §5.2 登记 `.uxp-host` 宿主隔离 class（由 `theme.js` 挂载）；③ §8 补充 `.has-thumb` 防双琥珀边框与 `.src-seg-btn.on` 点击保活规则；④ `scripts/verify-engineering-log.js` 增加 `panel.css`/`theme.js` 改动必须同步本规范的自动守卫。 |
 
 ---
 
