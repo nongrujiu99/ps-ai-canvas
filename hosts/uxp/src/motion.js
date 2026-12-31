@@ -208,6 +208,17 @@
   }
 
   // ── 弹性滑动选框 ──────────────────────────────────────────────────────────
+  var thumbTracks = [];
+  var thumbResizeBound = false;
+
+  function bindThumbResize() {
+    if (thumbResizeBound || typeof window === 'undefined' || !window.addEventListener) return;
+    thumbResizeBound = true;
+    window.addEventListener('resize', function () {
+      syncAllThumbs(true);
+    });
+  }
+
   function ensureThumb(track) {
     if (!track || typeof document === 'undefined') return null;
     var thumb = track.querySelector('.seg-thumb');
@@ -218,6 +229,8 @@
       track.insertBefore(thumb, track.firstChild);
     }
     track.classList.add('has-thumb');
+    if (thumbTracks.indexOf(track) < 0) thumbTracks.push(track);
+    bindThumbResize();
     return thumb;
   }
 
@@ -236,15 +249,46 @@
       thumb.style.opacity = '0';
       return;
     }
+    var x = active.offsetLeft;
+    var y = active.offsetTop;
     if (instant || reducedMotion()) thumb.classList.add('no-anim');
     else thumb.classList.remove('no-anim');
     thumb.style.opacity = '1';
     thumb.style.width = w + 'px';
     thumb.style.height = h + 'px';
-    thumb.style.transform = 'translate(' + active.offsetLeft + 'px,' + active.offsetTop + 'px)';
+    thumb.style.transform = 'translate(' + x + 'px,' + y + 'px)';
     if (instant) {
       thumb.offsetWidth;
       thumb.classList.remove('no-anim');
+    }
+    // 若同一帧内后续 DOM 增删触发竖向滚动条显隐（容器宽度变化），下一帧无感补齐位置，避免胶囊错位。
+    if (typeof requestAnimationFrame === 'function') {
+      if (track.__thumbSyncRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(track.__thumbSyncRaf);
+      }
+      track.__thumbSyncRaf = requestAnimationFrame(function () {
+        track.__thumbSyncRaf = 0;
+        if (typeof document !== 'undefined' && document.body && !document.body.contains(track)) return;
+        var cur = track.querySelector('.active, .on');
+        if (!cur || !(cur.offsetWidth > 0 && cur.offsetHeight > 0)) return;
+        if (cur.offsetLeft !== x || cur.offsetTop !== y || cur.offsetWidth !== w || cur.offsetHeight !== h) {
+          syncThumb(track, true);
+        }
+      });
+    }
+  }
+
+  function syncAllThumbs(instant) {
+    var forceInstant = instant !== false;
+    for (var i = thumbTracks.length - 1; i >= 0; i--) {
+      var trk = thumbTracks[i];
+      if (!trk || (typeof document !== 'undefined' && document.body && !document.body.contains(trk))) {
+        thumbTracks.splice(i, 1);
+        continue;
+      }
+      if (trk.offsetWidth > 0 && (!trk.classList || !trk.classList.contains('hidden'))) {
+        syncThumb(trk, forceInstant);
+      }
     }
   }
 
@@ -360,6 +404,7 @@
     enhanceAllSelects: enhanceAllSelects,
     closeOpenSelect: closeOpenSelect,
     syncThumb: syncThumb,
+    syncAllThumbs: syncAllThumbs,
     startDotMatrix: startDotMatrix,
     stopDotMatrix: stopDotMatrix,
     bindSubtlePull: bindSubtlePull

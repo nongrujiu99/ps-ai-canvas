@@ -492,6 +492,54 @@
 - **同类排查**：严禁把仍停在旧坐标的图层塞进新位置画板后再用 `AM move(offset)` 追赶移动；必须先让内容就位，再套入目标画板。
 - **守护测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js)（断言阶段一全部松散平移必须先于首个 `Mk`、模拟 `8×` 偏移自校准回到 `±1px` 且画板非空、间距 exact `100px`）与 [hosts/cep/test/jsx-guard.test.js](hosts/cep/test/jsx-guard.test.js)（第 6 条禁在 `batchArtboards` 使用 `_amMoveOffset` 并强制阶段一先调用 `_translateLayerExactPx`）。
 
+### 坑 #47：CC 2018 顶层新建空画板占位层外逃与跨步坐标漂移
+- **现象**：PS CC 2018 下顶层 `artLayers.add()` 或移入子层时机不当会外逃到根层级或打散分组并出现跨步漂移。
+- **根因**：CC 2018 Auto-Nesting 会把空画板下占位层弹出，且单轴归零时 `_translateLayerExactPx` 提前中止校准。
+- **修复**：在 [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 新增 `Studio._isLayerInsideContainer` 校验占位层归属并在 stage1/stage2 复校 `_expectedLeft/_expectedTop`，修正 `_translateLayerExactPx` 单轴校准判断。
+- **同类排查**：向新容器内建占位层前必须验证父容器归属，不得依赖隐式 `artLayers.add()` 默认挂靠。
+- **守护测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js) → `batchArtboards 防止 CC 2018 顶层新建空画板占位外逃、先搬后移打散图层组与跨步坐标漂移（坑 #47）`。
+
+### 坑 #48：PS CC 2018 `editArtboardEvent` 传 `changeSizes=1` 导致画板框塌缩为 `0×0` 点画板
+- **现象**：PS CC 2018 调用 `editArtboardEvent` 修改 `artboardRect` 时若携带 `changeSizes: 1`，画板尺寸塌缩为 `0×0`。
+- **根因**：CC 2018 下 `editArtboardEvent` 对 `changeSizes=1` 的描述符处理与新版 PS 不一致。
+- **修复**：[hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 的 `Studio._createArtboardDesc` 与 `Studio._editArtboardProps` 在 CC 2018 优先省略 `changeSizes=1` 并回读 `_artboardRectOf` 校验防塌缩。
+- **同类排查**：修改 `editArtboardEvent` 参数时需在 CC 2018 上验证 `artboardRect` 是否塌缩。
+- **守护测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js) → `batchArtboards 防止 PS CC 2018 editArtboardEvent 传 changeSizes=1 导致画板框塌缩为 0×0 点画板（坑 #48）`。
+
+### 坑 #49：CC 2018 `LayerSet` AM bounds 滞后缓存导致 Stage 2 重复平移及子层被画板居中对齐
+- **现象**：CC 2018 下 `LayerSet` 在 Stage 1 平移后其自身 AM bounds 存在 `left=0` 滞后缓存，导致 Stage 2 重复推偏或子层被画板自动居中。
+- **根因**：CC 2018 非画板 `LayerSet` 的组级 `bounds` 未随 `translate()` 实时更新。
+- **修复**：[hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 的 `Studio._boundsRectOf` 对非画板非空 `LayerSet` 优先调用 `Studio._unionChildBounds` 并支持 `includeHidden` 兜底。
+- **同类排查**：读取刚位移过的 `LayerSet` 坐标时，需优先对子图层做实时 AM bounds 并集。
+- **守护测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js) → `batchArtboards 防止 CC 2018 LayerSet AM bounds 滞后缓存导致 Stage 2 重复平移及子层被画板居中对齐（坑 #49）`。
+
+### 坑 #50：CC 2018 `arrange` 1px 舍入误差累积及 `ungroup` 删占位层前未删空画板导致底层被自动嵌套吸回
+- **现象**：`arrange` 下 `Studio._rectsMatch(a, b, tol)` 因 `var t = tol || 1` 把 `tol=0` 改写为 `1`，放行 `1px` 舍入漂移；`ungroup` 在未删空画板前先删 `dummy`，触发 CC 2018 Auto-Nesting 把最底层 `ArtLayer` 重新吸回空画板。
+- **根因**：`_rectsMatch` 误用 `tol || 1`，以及 `ungroup` 删除 `srcContainer` 晚于 `dummy.remove()`。
+- **修复**：[hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 修复 `_rectsMatch` 仅 `tol === undefined || tol === null` 默认 `1` 且 `arrange` 传 `tol=0`；`_moveChildrenIntoContainer` 新增 `removeEmptySrc` 参数在 `dummy.remove()` 前先删除空画板；同步统一 `_applyPendingWrapGroups` / `ungroup` 改名 / `_applyPendingLayerCopies`。
+- **同类排查**：画板内图层搬回普通组时必须先销毁空画板再删占位层；精确校对不得用 `tol || 1`。
+- **守护测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js) → `batchArtboards 防止 arrange 1px 舍入误差累积及 ungroup 删占位层前未删空画板导致底层被自动嵌套吸回（坑 #50）` 与 [hosts/cep/test/jsx-guard.test.js](hosts/cep/test/jsx-guard.test.js)。
+
+### 坑 #51：CEP 分段控件（`.segmented.has-thumb`）点选后出现双琥珀框叠加 + 滚动条切换导致滑动胶囊横向错位
+- **现象**：在 PS CC 2018 切换到「图层组」点选 `清理`、`打组` 等 5 段分段项时：① 当前项同时出现两层不重合的琥珀边框（焦点消失后仅剩偏移的一个）；② 框体与文字相对错位 `4~9px`（`清理` 偏右、`打组` 偏左、`打组` 贴右边框），且切换子操作后下方仍残留上一子操作的预览列表与完成提示。
+- **根因**：
+  1. **CSS 优先级压倒**：[hosts/shared/panel.css](hosts/shared/panel.css) 中 `.legacy-focus.pointer .seg.active:focus`（权重 `0,4,0`）高于 `.segmented.has-thumb .seg.active`（`0,3,0`），导致 Chromium 61（CEP）鼠标点中按钮后仍在 `<button>` 上画出 `box-shadow:inset 0 0 0 1px var(--accent)`，与 `.seg-thumb` 叠成双框。
+  2. **滑动测量先于滚动条与高度变化**：[hosts/cep/js/main.js](hosts/cep/js/main.js)（与 `uxp/src/main.js`）在 `syncGroupRenameControls` / `syncArtboardControls` **开头**就调用 `StudioMotion.syncThumb(..., true)`，随后才显隐参数行与 `hideEmptyParamRow()`，`render()` 渲染预览列表也可能触发展开/收起竖向滚动条（~15px）；[hosts/shared/motion.js](hosts/shared/motion.js) 又缺少 `resize` 与下一帧位置漂移校对，导致 `.seg-thumb` 一直停在滚动条切换前的旧宽度/旧 `offsetLeft`。
+  3. 切换 `group-action-seg` / `artboard-action-seg` 时未清理上一子操作的 `groupRenameItems` / `artboardItems` 与提示状态。
+- **修复**：
+  1. [hosts/shared/panel.css](hosts/shared/panel.css)：补充 `.segmented.has-thumb .seg.active:focus` 等更高权重规则——`.legacy-focus.pointer` 鼠标点选彻底清空 `box-shadow:none`，键盘焦点仅叠加中性 `--focus-line`，禁止与 `.seg-thumb` 叠画双琥珀线。
+  2. [hosts/shared/motion.js](hosts/shared/motion.js)：`syncThumb` 增加下一帧 `requestAnimationFrame` 布局复检（`offsetLeft/Top/Width/Height` 变化即瞬时修正），新增 `syncAllThumbs()` 并监听窗口 `resize`。
+  3. [hosts/cep/js/main.js](hosts/cep/js/main.js)、[hosts/uxp/src/main.js](hosts/uxp/src/main.js) 与 [hosts/shared/panel.js](hosts/shared/panel.js)：将 `syncThumb` 移至 `syncGroupRenameControls` / `syncArtboardControls` 显隐与打包完毕之后，`render()` 与 `modeChanged()` 末尾调用 `syncAllThumbs(true)`，并新增 `controller.clearLocalResult()` 在点击切换分段子操作时清掉上一子操作残留提示与预览列表。
+- **同类排查**：任何使用 `.seg-thumb` 绝对定位滑块叠加在交互按钮上的容器，均需确保：① 禁用 `.has-thumb` 下按钮自身 `.active:focus` 规则里的高权重强调色 `box-shadow`；② 在一切能引发滚动条/高度变化的 DOM 操作（含预览列表渲染）**之后**重算滑块位置。
+- **守护测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js) → `滑动选框 .seg-thumb 禁止鼠标点出双琥珀边框，且在显隐切换/预览/尺寸变化后重算对齐（坑 #51）` 与 [hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)。
+
+### 坑 #52：`html,body` 使用 `overflow-y:auto` 导致有无滚动条切换时主面板整体左右抖动及预留滚动槽后左右边距不对称
+- **现象**：① 切「产品」（有竖向滚动条）与「人像」（无滚动条）时，中间的所有按钮、下拉框与文本会明显左右跳动一下；② 固定预留滚动条后若右内边距仍为 `14px`，右侧视觉留白会变成 `14px + 滚动条宽`，明显比左侧 `14px` 宽一截。
+- **根因**：[hosts/shared/panel.css](hosts/shared/panel.css) 原对 `html,body` 使用 `overflow-y:auto`，导致 Chromium 61 视口可用宽度随滚动条出现/消失突变；固定滚动条后 `.panel` 仍保持 `padding:14px 14px`，把滚动条轨道宽度叠加到了右边距上。
+- **修复**：[hosts/shared/panel.css](hosts/shared/panel.css) 改为 `html{height:auto;min-height:100%;overflow-y:scroll;overflow-x:hidden}`、`::-webkit-scrollbar{width:10px;height:10px}`（内缩 `2px` 边距，`6px` 拇指），`.panel` 设为 `padding:14px 4px 22px 14px`（右 `4px + 10px` 槽宽 = 严格 `14px`，与左 `14px` 完全等宽；无滚动条时滚动槽为纯 `var(--bg)` 隐形），并通过 [hosts/shared/theme.js](hosts/shared/theme.js) 识别 UXP 宿主挂 `.uxp-host` 维持原生 `14px 14px`。
+- **同类排查**：固定预留滚动条宽度的 CEP 面板，`.panel` 右内边距必须按「目标边距 − 滚动条轨道宽」精确扣减（并通过 `uxp-host` 隔离非 WebKit 滚动条宿主）。
+- **守护测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js) → 断言 `html{overflow-y:scroll}`、`width:10px` 滚动条及 `.panel{padding:14px 4px 22px 14px}` 对称对齐。
+
 ---
 
 ## 四、变更日志（Changelog）
@@ -842,6 +890,23 @@
 - **能实现 / 不能实现**：在任意已打开的 Photoshop 文档中无需本地服务即可将选中图层、选中非空分组、组内子层或顶层图层/分组各自原地转为智能对象，支持去尾部「拷贝」、预览清单及 `Ctrl+Z` 一步撤销；未直连运行中 Photoshop 时真实宿主行为需在 PS 面板中实测一次。
 - **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)（含 `data-count="5"` ≤2 字窄屏守卫）、[hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)、[hosts/uxp/test/panel.test.js](hosts/uxp/test/panel.test.js)、[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js) 与 [hosts/uxp/test/photoshop-host.test.js](hosts/uxp/test/photoshop-host.test.js)。
 - **验证**：已执行 `npm run sync`、`npm run verify:ui` 与 `npm run verify:all` 全量校验。
+
+### 2026-12-30 · CC 2018 批处理画板兼容与本地 CEP Junction 校验（坑 #47~#50）
+- **改了什么**：
+  - [scripts/sync-shared.js](scripts/sync-shared.js) 新增 `inspectLocalCepExtension()` 巡检本机 `%APPDATA%\Adobe\CEP\extensions\org.studio.aiimg` 联接与过期状态。
+  - [hosts/cep/jsx/bridge.jsx](hosts/cep/jsx/bridge.jsx) 修复 CC 2018 画板占位外逃与漂移（坑 #47）、`editArtboardEvent` `changeSizes=1` 塌缩 `0×0`（坑 #48）、非画板 `LayerSet` bounds 滞后居中（坑 #49）及 `arrange` `tol=0` / `ungroup` 先删空画板再删占位层防吸回（坑 #50）。
+- **防回归测试**：[hosts/cep/test/bridge-logic.test.js](hosts/cep/test/bridge-logic.test.js)、[hosts/cep/test/jsx-guard.test.js](hosts/cep/test/jsx-guard.test.js) 与 [hosts/cep/test/panel-parity.test.js](hosts/cep/test/panel-parity.test.js)。
+- **验证**：已在 PS CC 2018（`19.1.5`）临时文档完成 9 项批处理实测，并执行 `npm run sync`、`npm run verify:ui` 与 `npm run verify:all`。
+
+### 2026-12-30 · 修复分段控件 `.seg-thumb` 双琥珀边框叠框与滚动条引发的横向错位（坑 #51）
+- **改了什么**：
+  - [hosts/shared/panel.css](hosts/shared/panel.css)：补充 `.legacy-focus.pointer .segmented.has-thumb .seg.active:focus` 等高权重覆盖（`box-shadow:none`），键盘焦点仅保留 `--focus-line`，消除 CEP 点击后按钮残留边框与 `.seg-thumb` 叠成双框；顺查全量界面，补齐 `#src-seg` 的 `.src-seg-btn.on` 在 `.legacy-focus.pointer` 下的选中描边保活规则，避免点击后被 `button:focus` 擦掉边框。
+  - [hosts/shared/motion.js](hosts/shared/motion.js)：新增 `syncAllThumbs()` 与 `window.resize` 监听，并在 `syncThumb()` 内增加下一帧 `requestAnimationFrame` 偏移自校准。
+  - [hosts/shared/panel.js](hosts/shared/panel.js)、[hosts/cep/js/main.js](hosts/cep/js/main.js) 与 [hosts/uxp/src/main.js](hosts/uxp/src/main.js)：将 `syncThumb` 移至所有行显隐及 `hideEmptyParamRow()` 之后，`render()` / `modeChanged()` / `closeSettings()` 末尾调用 `StudioMotion.syncAllThumbs(true)`，新增 `controller.clearLocalResult()` 在切换分段子操作时清掉上一子操作的残留状态与预览清单，并在 `paintUpscaleRows()` 结尾补齐 `upscale-mode` / `upscale-strength` 下拉同步。
+- **能实现 / 不能实现**：在自动化静态守卫与控制器单元测试中验证聚焦框清理、先排布后定位顺序及残留状态清理；实际 PS CC 2018 宿主内视觉表现待用户在扩展中关闭重开面板后目视复核。
+- **踩过的坑与修复**：详见坑 #51、坑 #52（`html` 恒定 `overflow-y:scroll` 消除有无滚动条切换时的 12px 左右抖动）。
+- **防回归测试**：[hosts/cep/test/ui-guard.test.js](hosts/cep/test/ui-guard.test.js)（`坑 #51` / `坑 #52` 守卫）与 [hosts/cep/test/panel.test.js](hosts/cep/test/panel.test.js)（`clearLocalResult` 用例）。
+- **验证**：已执行 `npm run sync`、`npm run verify:ui`、`npm run verify:log` 与 `npm run verify:all` 全量校验。
 
 ---
 

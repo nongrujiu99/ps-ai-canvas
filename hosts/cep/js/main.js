@@ -414,6 +414,7 @@
     renderArtboardPreview(state);
     renderLayerCopyPreview(state);
     renderPreviews(state);
+    if (typeof StudioMotion !== 'undefined' && StudioMotion.syncAllThumbs) StudioMotion.syncAllThumbs(true);
   }
   function renderLayerCopyPreview(state) {
     var box = $('layer-copy-preview');
@@ -598,6 +599,10 @@
     if ($('prompt-head')) $('prompt-head').classList.toggle('hidden', hidePrompt);
     if ($('prompt')) $('prompt').classList.toggle('hidden', hidePrompt);
     paintUpscaleNote();
+    if (typeof StudioMotion !== 'undefined' && StudioMotion.syncSelect) {
+      StudioMotion.syncSelect($('upscale-mode'));
+      StudioMotion.syncSelect($('upscale-strength'));
+    }
     return redraw;
   }
   // 参数行自动并排打包：当质量档隐藏导致第一排只剩 1 项、且第二排（背景处理/选区保护）
@@ -880,6 +885,7 @@
       StudioMotion.syncSelect($('ab-origin-mode'));
     }
     paintProvider();
+    if (typeof StudioMotion !== 'undefined' && StudioMotion.syncAllThumbs) StudioMotion.syncAllThumbs(true);
   }
   function values() {
     var mode = controller.state().mode;
@@ -1231,6 +1237,7 @@
     $('settings').classList.add('hidden');
     if ($('main-view')) $('main-view').classList.remove('hidden');
     refreshProvider();
+    if (typeof StudioMotion !== 'undefined' && StudioMotion.syncAllThumbs) StudioMotion.syncAllThumbs(true);
   }
 
   function adoptToken() {
@@ -2056,7 +2063,7 @@
   if ($('artboard-preview-btn')) $('artboard-preview-btn').addEventListener('click', function () {
     controller.run(Object.assign({}, values(), { dryRun: true })).catch(showError);
   });
-  function syncArtboardControls() {
+  function syncArtboardControls(thumbInstant) {
     var onAb = controller.state().mode === 'artboard';
     var isConvert = artboardAction === 'convert';
     var isArrange = artboardAction === 'arrange';
@@ -2070,9 +2077,6 @@
       var abBtns = $('artboard-action-seg').querySelectorAll('.seg[data-artboard-action]');
       for (var bi = 0; bi < abBtns.length; bi++) {
         abBtns[bi].classList.toggle('active', abBtns[bi].getAttribute('data-artboard-action') === artboardAction);
-      }
-      if (onAb && typeof StudioMotion !== 'undefined' && StudioMotion.syncThumb) {
-        StudioMotion.syncThumb($('artboard-action-seg'), true);
       }
     }
 
@@ -2168,6 +2172,9 @@
       StudioMotion.syncSelect($('ab-align'));
       StudioMotion.syncSelect($('ab-bg'));
     }
+    if (onAb && $('artboard-action-seg') && typeof StudioMotion !== 'undefined' && StudioMotion.syncThumb) {
+      StudioMotion.syncThumb($('artboard-action-seg'), thumbInstant !== false);
+    }
   }
   if ($('artboard-action-seg')) {
     $('artboard-action-seg').addEventListener('click', function (ev) {
@@ -2177,14 +2184,15 @@
       var next = ['convert', 'arrange', 'cleanup'].indexOf(rawAct) >= 0 ? rawAct : 'convert';
       if (next === artboardAction) return;
       artboardAction = next;
-      syncArtboardControls();
+      if (typeof controller.clearLocalResult === 'function') controller.clearLocalResult();
+      syncArtboardControls(false);
     });
   }
   if ($('ab-clean-op')) $('ab-clean-op').addEventListener('change', syncArtboardControls);
   if ($('ab-size-mode')) $('ab-size-mode').addEventListener('change', syncArtboardControls);
   if ($('ab-layout')) $('ab-layout').addEventListener('change', syncArtboardControls);
   if ($('ab-origin-mode')) $('ab-origin-mode').addEventListener('change', syncArtboardControls);
-  function syncGroupRenameControls() {
+  function syncGroupRenameControls(thumbInstant) {
     var cleanOnly = groupAction === 'clean';
     var prefixOnly = groupAction === 'prefix';
     var renameOnly = groupAction === 'rename';
@@ -2200,9 +2208,6 @@
       var actBtns = $('group-action-seg').querySelectorAll('.seg[data-group-action]');
       for (var ai = 0; ai < actBtns.length; ai++) {
         actBtns[ai].classList.toggle('active', actBtns[ai].getAttribute('data-group-action') === groupAction);
-      }
-      if (onGroup && typeof StudioMotion !== 'undefined' && StudioMotion.syncThumb) {
-        StudioMotion.syncThumb($('group-action-seg'), true);
       }
     }
     if ($('group-scope-row')) $('group-scope-row').classList.toggle('hidden', !(onGroup && !wrapOnly && !smartOnly));
@@ -2238,6 +2243,9 @@
       StudioMotion.syncSelect($('group-smart-scope'));
       StudioMotion.syncSelect($('group-smart-existing'));
     }
+    if (onGroup && $('group-action-seg') && typeof StudioMotion !== 'undefined' && StudioMotion.syncThumb) {
+      StudioMotion.syncThumb($('group-action-seg'), thumbInstant !== false);
+    }
   }
   if ($('group-action-seg')) {
     $('group-action-seg').addEventListener('click', function (ev) {
@@ -2247,7 +2255,8 @@
       var next = ['prefix', 'rename', 'clean', 'wrap', 'smart'].indexOf(rawAct) >= 0 ? rawAct : 'prefix';
       if (next === groupAction) return;
       groupAction = next;
-      syncGroupRenameControls();
+      if (typeof controller.clearLocalResult === 'function') controller.clearLocalResult();
+      syncGroupRenameControls(false);
     });
   }
   if ($('group-rename-kind')) $('group-rename-kind').addEventListener('change', syncGroupRenameControls);

@@ -121,8 +121,29 @@ test('bridge.jsx 遵守 PS CC 2018 容器/画板兼容红线（防占位错位�
     'batchArtboards 禁止再使用易受高 DPI 放大及自动嵌套踢出影响的 AM move(offset)');
   assert.match(applyArtboardsFn, /_translateLayerExactPx\s*\(\s*preLayer\b/,
     'convert 阶段一必须先通过 _translateLayerExactPx 在松散状态下就位所有目标组并自校准');
+  assert.match(applyArtboardsFn, /newAb\.move\s*\([\s\S]*_moveChildrenIntoContainer\s*\(\s*layer\s*,\s*newAb\s*\)/,
+    'convert 阶段二必须先将空画板 newAb 移到目标栈位，再调用 _moveChildrenIntoContainer 搬入子层');
+  assert.match(moveChildrenFn, /_isLayerInsideContainer/,
+    'Studio._moveChildrenIntoContainer 必须校验占位层 dummy 是否真的落在目标容器内');
   assert.match(applyArtboardsFn, /it\.op === 'arrange'[\s\S]*_editArtboardProps/,
     'arrange 分支在平移画板后必须校对并在未同步时补发 _editArtboardProps 锁定目标框');
+  const createAbFn = extractBody(bridgeSrc, 'Studio._createArtboardDesc =');
+  const editAbFn = extractBody(bridgeSrc, 'Studio._editArtboardProps =');
+  assert.equal(/Studio\._editArtboardProps\s*\(\s*rect\b/.test(createAbFn), false,
+    '_createArtboardDesc 禁止把刚 Mk 好的画板矩形再送进含 changeSizes 的 _editArtboardProps（CC 2018 会塌缩成 0×0，见坑 #48）');
+  assert.match(editAbFn, /runEdit\s*\(\s*false\s*\)[\s\S]*_artboardRectOf/,
+    '_editArtboardProps 必须先不带 changeSizes 更新画板并核对 _artboardRectOf 防止 CC 2018 塌缩（坑 #48）');
+  const boundsRectFn = extractBody(bridgeSrc, 'Studio._boundsRectOf =');
+  const unionChildFn = extractBody(bridgeSrc, 'Studio._unionChildBounds =');
+  assert.match(boundsRectFn, /_isArtboardLayer\s*\(\s*layer\s*\)[\s\S]*_unionChildBounds[\s\S]*_amBoundsRectOf/,
+    'Studio._boundsRectOf 对非画板 LayerSet 必须优先走 _unionChildBounds 真实子层并集，不能先采信滞后的组级 AM bounds（坑 #49）');
+  assert.match(unionChildFn, /includeHidden/,
+    'Studio._unionChildBounds 必须支持全隐藏分组的 includeHidden 兜底扫描');
+  const rectsMatchFn = extractBody(bridgeSrc, 'Studio._rectsMatch =');
+  assert.equal(/tol\s*\|\|\s*1/.test(rectsMatchFn), false,
+    'Studio._rectsMatch 禁止用 tol || 1（会把 tol=0 误算成 1 导致 arrange 漏校 1px 误差，见坑 #50）');
+  assert.match(applyArtboardsFn, /it\.op === 'ungroup'[\s\S]*_moveChildrenIntoContainer\s*\(\s*layer\s*,\s*grp\s*,\s*true\s*\)/,
+    'ungroup 必须传 removeEmptySrc=true 在删 dummy 前先删除空画板（防 CC 2018 吸回底图，见坑 #50）');
 
   // 7. 批处理入口统一锁定 Pixels 标尺单位并在 finally 还原、使用 suspendHistory + DialogModes.NO
   for (const entry of ['Studio.batchArtboards =', 'Studio.copyLayersToTargets =', 'Studio.applyTextLayers =']) {

@@ -1331,6 +1331,867 @@ test('batchArtboards 兼容 CC 2018：两阶段先松散就位再占位法建画
   assert.ok(editRects.some((r) => r.left === 0 && r.top === 600 && r.bottom === 1100));
 });
 
+test('batchArtboards 防止 CC 2018 顶层新建空画板占位外逃、先搬后移打散图层组与跨步坐标漂移（坑 #47）', () => {
+  const opTrace = [];
+  let nextAbId = 401;
+  function mkDesc() {
+    const s = {};
+    return {
+      _store: s,
+      putReference: (k, v) => { s[k] = { type: 'ref', v }; },
+      putBoolean: (k, v) => { s[k] = { type: 'bool', v }; },
+      putDouble: (k, v) => { s[k] = { type: 'double', v }; },
+      putInteger: (k, v) => { s[k] = { type: 'int', v }; },
+      putString: (k, v) => { s[k] = { type: 'str', v }; },
+      putObject: (k, c, v) => { s[k] = { type: 'obj', c, v }; },
+      putEnumerated: (k, t, v) => { s[k] = { type: 'enum', t, v }; }
+    };
+  }
+  function mkRef() {
+    const p = [];
+    return {
+      _parts: p,
+      putClass: (c) => p.push({ kind: 'class', c }),
+      putProperty: (c, pr) => p.push({ kind: 'prop', c, p: pr }),
+      putIdentifier: (c, id) => p.push({ kind: 'id', c, id }),
+      putEnumerated: (c, t, v) => p.push({ kind: 'enum', c, t, v })
+    };
+  }
+  function findById(list, id) {
+    for (const item of (list || [])) {
+      if (item.id === id) return item;
+      if (item.layers) {
+        const sub = findById(item.layers, id);
+        if (sub) return sub;
+      }
+    }
+    return null;
+  }
+
+  let doc;
+  const makeChild = (id, name, rect, owner) => ({
+    id,
+    name,
+    typename: 'ArtLayer',
+    visible: true,
+    parent: owner,
+    bounds: [uv(rect[0]), uv(rect[1]), uv(rect[2]), uv(rect[3])],
+    move(target, placement) {
+      opTrace.push(`childMove:${this.name}->${target.name || target.id}:${placement}`);
+      if (this.parent && this.parent.layers) {
+        this.parent.layers = this.parent.layers.filter((x) => x !== this);
+      }
+      if (placement === 'beginning' && target && target.layers) {
+        target.layers.unshift(this);
+        this.parent = target;
+      } else if (target && target.parent && target.parent.layers) {
+        const arr = target.parent.layers;
+        const idx = arr.indexOf(target);
+        arr.splice(placement === 'after' ? idx + 1 : idx, 0, this);
+        this.parent = target.parent;
+      }
+    },
+    translate(dx, dy) {
+      this.bounds = [uv(this.bounds[0].as() + dx.value), uv(this.bounds[1].as() + dy.value), uv(this.bounds[2].as() + dx.value), uv(this.bounds[3].as() + dy.value)];
+    }
+  });
+
+  const makeGroup = (id, name, rect) => {
+    const grp = {
+      id,
+      name,
+      typename: 'LayerSet',
+      allLocked: false,
+      artboardEnabled: false,
+      get parent() { return doc; },
+      layers: [],
+      get bounds() {
+        let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+        for (const c of this.layers) {
+          l = Math.min(l, c.bounds[0].as());
+          t = Math.min(t, c.bounds[1].as());
+          r = Math.max(r, c.bounds[2].as());
+          b = Math.max(b, c.bounds[3].as());
+        }
+        return [uv(l), uv(t), uv(r), uv(b)];
+      },
+      remove() {
+        doc.layerSets = doc.layerSets.filter((x) => x !== grp);
+        doc.layers = doc.layers.filter((x) => x !== grp);
+      },
+      translate(dx, dy) {
+        for (const c of this.layers) c.translate(dx, dy);
+      }
+    };
+    grp.layers.push(
+      makeChild(id * 10 + 1, name + '-文案', [rect[0] + 100, rect[1] + 50, rect[0] + 500, rect[1] + 100], grp),
+      makeChild(id * 10 + 2, name + '-主图', [rect[0], rect[1], rect[2], rect[3]], grp)
+    );
+    return grp;
+  };
+
+  const unrelatedTop = makeGroup(90, 'F3橙', [0, 0, 100, 100]);
+  const g1 = makeGroup(1, '2橙', [300, 300, 1100, 1100]);
+  const g2 = makeGroup(2, '2紫', [300, 300, 1100, 1100]);
+  doc = {
+    id: 140,
+    width: uv(1400),
+    height: uv(1400),
+    activeLayer: g1,
+    layerSets: [unrelatedTop, g1, g2],
+    layers: [unrelatedTop, g1, g2],
+    suspendHistory(_t, code) { vm.runInContext(code, ctx); }
+  };
+
+  let mkCount = 0;
+  const ctx = vm.createContext({
+    JSON,
+    UnitValue: (v) => ({ value: v }),
+    DialogModes: { NO: 'NO' },
+    ElementPlacement: { PLACEATBEGINNING: 'beginning', PLACEBEFORE: 'before', PLACEAFTER: 'after' },
+    stringIDToTypeID: (s) => 'S:' + s,
+    charIDToTypeID: (c) => 'C:' + c,
+    ActionDescriptor: mkDesc,
+    ActionReference: mkRef,
+    executeActionGet(ref) {
+      const prop = ref._parts.find((p) => p.kind === 'prop');
+      const idPart = ref._parts.find((p) => p.kind === 'id');
+      if (prop && prop.p === 'S:targetLayersIDs') {
+        const sel = [1, 2];
+        return {
+          hasKey: (k) => k === 'S:targetLayersIDs',
+          getList: () => ({ count: sel.length, getReference: (idx) => ({ getIdentifier: () => sel[idx] }) })
+        };
+      }
+      if (prop && prop.p === 'S:artboard' && idPart) {
+        const found = findById(doc.layerSets, idPart.id);
+        if (found && found.artboardRect) {
+          const r = found.artboardRect;
+          return {
+            hasKey: (k) => k === 'S:artboard',
+            getObjectValue: () => ({
+              hasKey: (k) => k === 'S:artboardRect',
+              getObjectValue: () => ({
+                getDouble: (k) => (k === 'S:top' ? r.top : (k === 'S:left' ? r.left : (k === 'S:bottom' ? r.bottom : r.right)))
+              })
+            })
+          };
+        }
+      }
+      return { hasKey: () => false };
+    },
+    executeAction(e, d) {
+      if (e === 'C:Mk  ') {
+        mkCount++;
+        const id = nextAbId++;
+        const rStore = d && d._store['S:artboardRect'] && d._store['S:artboardRect'].v._store;
+        const initRect = rStore
+          ? { left: rStore['S:left'].v, top: rStore['S:top'].v, right: rStore['S:right'].v, bottom: rStore['S:bottom'].v }
+          : { left: 0, top: 0, right: 800, bottom: 800 };
+        const ab = {
+          id,
+          name: 'ab-' + id,
+          typename: 'LayerSet',
+          allLocked: false,
+          artboardEnabled: true,
+          artboardRect: initRect,
+          parent: doc,
+          layers: [],
+          artLayers: {
+            add() {
+              opTrace.push(`addDummy:${ab.id}`);
+              // 模拟 PS CC 2018 异常：artLayers.add() 初次把占位层挂在 doc 根层而非 ab 内
+              const dummy = {
+                id: id * 1000,
+                name: 'dummy-' + id,
+                parent: doc,
+                move(dest, placement) {
+                  opTrace.push(`dummyMove:${ab.id}->${dest.id}:${placement}`);
+                  doc.layers = doc.layers.filter((x) => x !== dummy);
+                  if (placement === 'beginning' && dest && dest.layers) {
+                    dest.layers.unshift(dummy);
+                    dummy.parent = dest;
+                  }
+                },
+                remove() {
+                  if (dummy.parent && dummy.parent.layers) {
+                    dummy.parent.layers = dummy.parent.layers.filter((x) => x !== dummy);
+                  }
+                }
+              };
+              doc.layers.unshift(dummy);
+              return dummy;
+            }
+          },
+          get bounds() { return [uv(ab.artboardRect.left), uv(ab.artboardRect.top), uv(ab.artboardRect.right), uv(ab.artboardRect.bottom)]; },
+          move(target, placement) {
+            opTrace.push(`abMove:${ab.id}->${target.id}:${placement}`);
+            for (const arr of [doc.layerSets, doc.layers]) {
+              const oldIdx = arr.indexOf(ab);
+              if (oldIdx >= 0) arr.splice(oldIdx, 1);
+              const idx = arr.indexOf(target);
+              if (idx >= 0) arr.splice(placement === 'after' ? idx + 1 : idx, 0, ab);
+            }
+          }
+        };
+        doc.layerSets.unshift(ab);
+        doc.layers.unshift(ab);
+        doc.activeLayer = ab;
+        // 模拟建首张画板时 PS CC 2018 扩画布顺带把后续松散组 2紫 推偏 (-400, +1024)
+        if (mkCount === 1) {
+          g2.translate({ value: -400 }, { value: 1024 });
+        }
+      } else if (e === 'S:editArtboardEvent' && d && d._store['S:artboard']) {
+        const abObj = d._store['S:artboard'].v;
+        if (abObj && abObj._store && abObj._store['S:artboardRect']) {
+          const r = abObj._store['S:artboardRect'].v._store;
+          if (doc.activeLayer) {
+            doc.activeLayer.artboardRect = { left: r['S:left'].v, top: r['S:top'].v, right: r['S:right'].v, bottom: r['S:bottom'].v };
+          }
+        }
+      } else if (e === 'C:slct' && d && d._store['C:null']) {
+        const idPart = d._store['C:null'].v._parts.find((p) => p.kind === 'id');
+        if (idPart) {
+          const found = findById(doc.layerSets, idPart.id);
+          if (found) doc.activeLayer = found;
+        }
+      }
+    },
+    app: { documents: [doc], activeDocument: doc }
+  });
+
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, ''), ctx);
+  const res = JSON.parse(ctx.Studio.batchArtboards({
+    action: 'convert', scope: 'selected', sizeMode: 'base_layer', layout: 'row', gapX: 100, dryRun: false
+  }));
+
+  assert.equal(res.ok, true);
+  assert.equal(res.value.applied, 2);
+  // 1. 根图层不得有被弹出的散落子图层，且顺序保持 [F3橙, 2橙(ab), 2紫(ab)]
+  assert.deepEqual(doc.layers.map((l) => l.id), [90, 401, 402]);
+  assert.equal(doc.layerSets[1].layers.length, 2);
+  assert.equal(doc.layerSets[2].layers.length, 2);
+  // 2. 必须先执行 abMove 落位，再执行 addDummy + childMove，禁止在顶部 index 0 先搬子层
+  const abMoveIdx = opTrace.indexOf('abMove:401->1:before');
+  const addDummyIdx = opTrace.indexOf('addDummy:401');
+  assert.ok(abMoveIdx >= 0 && addDummyIdx > abMoveIdx, '必须先将新画板移到原组旁再建占位层搬入子层');
+  assert.ok(opTrace.includes('dummyMove:401->401:beginning'), '若占位层被 PS 挂到文档根部，必须先移入画板再搬子层');
+  // 3. 2紫 虽在建首张画板时发生 (-400, +1024) 漂移，阶段二必须自校准拉回 (1200, 300)
+  assert.equal(doc.layerSets[2].layers[1].bounds[0].as(), 1200);
+  assert.equal(doc.layerSets[2].layers[1].bounds[1].as(), 300);
+});
+
+test('batchArtboards 防止 PS CC 2018 editArtboardEvent 传 changeSizes=1 导致画板框塌缩为 0×0 点画板（坑 #48）', () => {
+  const mkGroup = (id, name, left, top) => {
+    const mkChild = (cid, cname, cb) => ({
+      id: cid, name: cname, typename: 'ArtLayer', bounds: cb, parent: null,
+      translate(dx, dy) { moveObj(this, dx, dy); },
+      move(target, placement) {
+        const oldP = this.parent;
+        if (oldP && oldP.layers) {
+          const i = oldP.layers.indexOf(this);
+          if (i >= 0) oldP.layers.splice(i, 1);
+        }
+        const destParent = target.parent || doc;
+        if (destParent && destParent.layers) {
+          const ti = destParent.layers.indexOf(target);
+          if (ti >= 0) destParent.layers.splice(placement === 'after' ? ti + 1 : ti, 0, this);
+          this.parent = destParent;
+        }
+      }
+    });
+    const g = {
+      id, name, typename: 'LayerSet', artboardEnabled: false, allLocked: false, visible: true,
+      layers: [
+        mkChild(id * 10 + 1, `${name}_fg`, [uv(left + 80), uv(top + 80), uv(left + 720), uv(top + 720)]),
+        mkChild(id * 10 + 2, '背景', [uv(left), uv(top), uv(left + 800), uv(top + 800)])
+      ],
+      get bounds() { return unionBounds(this.layers); },
+      translate(dx, dy) { for (const c of this.layers) c.translate(dx, dy); },
+      remove() {
+        for (const arr of [doc.layerSets, doc.layers]) {
+          const idx = arr.indexOf(g);
+          if (idx >= 0) arr.splice(idx, 1);
+        }
+      }
+    };
+    g.layers.forEach((c) => { c.parent = g; });
+    return g;
+  };
+  function uv(v) { return { value: v, as() { return this.value; } }; }
+  function moveObj(layer, dx, dy) {
+    const nx = typeof dx === 'object' ? dx.value : dx;
+    const ny = typeof dy === 'object' ? dy.value : dy;
+    layer.bounds[0].value += nx; layer.bounds[1].value += ny;
+    layer.bounds[2].value += nx; layer.bounds[3].value += ny;
+  }
+  function unionBounds(layers) {
+    if (!layers.length) return [uv(0), uv(0), uv(0), uv(0)];
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    for (const c of layers) {
+      l = Math.min(l, c.bounds[0].as()); t = Math.min(t, c.bounds[1].as());
+      r = Math.max(r, c.bounds[2].as()); b = Math.max(b, c.bounds[3].as());
+    }
+    return [uv(l), uv(t), uv(r), uv(b)];
+  }
+  function findById(list, id) {
+    for (const item of list) {
+      if (Number(item.id) === Number(id)) return item;
+      if (item.layers) {
+        const sub = findById(item.layers, id);
+        if (sub) return sub;
+      }
+    }
+    return null;
+  }
+
+  const g1 = mkGroup(1, 'F3橙', 300, 300);
+  const g2 = mkGroup(2, 'F3天蓝', 300, 300);
+  const g3 = mkGroup(3, 'F3天青', 300, 300);
+  const doc = {
+    id: 99, width: uv(1400), height: uv(1400),
+    layerSets: [g1, g2, g3], layers: [g1, g2, g3], activeLayer: g1,
+    suspendHistory(_t, code) { vm.runInContext(code, ctx); }
+  };
+  let nextAbId = 600;
+  let changeSizesCalls = 0;
+
+  class AD {
+    constructor() { this._store = {}; }
+    putReference(k, v) { this._store[k] = { k, v }; }
+    putObject(k, t, v) { this._store[k] = { k, t, v }; }
+    putDouble(k, v) { this._store[k] = { k, v }; }
+    putInteger(k, v) { this._store[k] = { k, v }; }
+    putString(k, v) { this._store[k] = { k, v }; }
+    putBoolean(k, v) { this._store[k] = { k, v }; }
+    putEnumerated(k, t, v) { this._store[k] = { k, t, v }; }
+    hasKey(k) { return Object.prototype.hasOwnProperty.call(this._store, k); }
+    getObjectValue(k) { return this._store[k].v; }
+    getDouble(k) { return this._store[k].v; }
+    getUnitDoubleValue(k) { return this._store[k].v; }
+    getInteger(k) { return this._store[k].v; }
+    getBoolean(k) { return !!this._store[k].v; }
+  }
+  class AR {
+    constructor() { this._parts = []; }
+    putClass(c) { this._parts.push({ kind: 'class', c }); }
+    putProperty(p, k) { this._parts.push({ kind: 'prop', p, k }); }
+    putIdentifier(t, id) { this._parts.push({ kind: 'id', t, id }); }
+    putEnumerated(t, o, v) { this._parts.push({ kind: 'enum', t, o, v }); }
+  }
+
+  const ctx = vm.createContext({
+    JSON, Math, Number, String, Array, Object, Boolean, Infinity, isNaN,
+    UnitValue: (v) => uv(v),
+    Units: { PIXELS: 'px' },
+    DialogModes: { NO: 3 },
+    ElementPlacement: { PLACEBEFORE: 'before', PLACEAFTER: 'after', PLACEATBEGINNING: 'beginning' },
+    charIDToTypeID: (s) => `C:${s.trim()}`,
+    stringIDToTypeID: (s) => `S:${s}`,
+    ActionDescriptor: AD,
+    ActionReference: AR,
+    executeActionGet(ref) {
+      const idPart = ref._parts.find((p) => p.kind === 'id');
+      const target = idPart ? findById(doc.layers, idPart.id) : doc.activeLayer;
+      const out = new AD();
+      if (!target) return out;
+      out.putBoolean('S:artboardEnabled', !!target.artboardEnabled);
+      if (target.artboardEnabled && target.artboardRect) {
+        const ab = new AD();
+        const r = new AD();
+        r.putDouble('S:left', target.artboardRect.left);
+        r.putDouble('S:top', target.artboardRect.top);
+        r.putDouble('S:right', target.artboardRect.right);
+        r.putDouble('S:bottom', target.artboardRect.bottom);
+        ab.putObject('S:artboardRect', 'S:classFloatRect', r);
+        out.putObject('S:artboard', 'S:artboard', ab);
+      }
+      return out;
+    },
+    executeAction(evt, d) {
+      if (evt === 'C:Mk' && d && d._store['S:artboardRect']) {
+        const r = d._store['S:artboardRect'].v._store;
+        const nm = d._store['S:using'] ? d._store['S:using'].v._store['C:Nm'].v : 'AB';
+        const abId = ++nextAbId;
+        const ab = {
+          id: abId, name: nm, typename: 'LayerSet', artboardEnabled: true, allLocked: false, visible: true,
+          layers: [], parent: doc,
+          artboardRect: { left: r['S:left'].v, top: r['S:top'].v, right: r['S:right'].v, bottom: r['S:bottom'].v },
+          artLayers: {
+            add() {
+              const dm = {
+                id: ++nextAbId, name: 'dummy', typename: 'ArtLayer', parent: ab, bounds: [uv(0), uv(0), uv(0), uv(0)],
+                remove() { const idx = ab.layers.indexOf(dm); if (idx >= 0) ab.layers.splice(idx, 1); }
+              };
+              ab.layers.unshift(dm);
+              return dm;
+            }
+          },
+          get bounds() { return [uv(ab.artboardRect.left), uv(ab.artboardRect.top), uv(ab.artboardRect.right), uv(ab.artboardRect.bottom)]; },
+          move(target, placement) {
+            for (const arr of [doc.layerSets, doc.layers]) {
+              const oldIdx = arr.indexOf(ab);
+              if (oldIdx >= 0) arr.splice(oldIdx, 1);
+              const idx = arr.indexOf(target);
+              if (idx >= 0) arr.splice(placement === 'after' ? idx + 1 : idx, 0, ab);
+            }
+          }
+        };
+        ab.layers.forEach = Array.prototype.forEach;
+        doc.layerSets.unshift(ab);
+        doc.layers.unshift(ab);
+        doc.activeLayer = ab;
+      } else if (evt === 'S:editArtboardEvent' && d && d._store['S:artboard']) {
+        const abObj = d._store['S:artboard'].v;
+        if (abObj && abObj._store && abObj._store['S:artboardRect'] && doc.activeLayer) {
+          const r = abObj._store['S:artboardRect'].v._store;
+          if (d.hasKey('S:changeSizes')) {
+            changeSizesCalls++;
+            // 真实 PS CC 2018 缺陷：传 changeSizes=1 会把画板矩形塌缩成 0×0（right=left, bottom=top）
+            doc.activeLayer.artboardRect = { left: r['S:left'].v, top: r['S:top'].v, right: r['S:left'].v, bottom: r['S:top'].v };
+          } else {
+            doc.activeLayer.artboardRect = { left: r['S:left'].v, top: r['S:top'].v, right: r['S:right'].v, bottom: r['S:bottom'].v };
+          }
+        }
+      } else if (evt === 'C:slct' && d && d._store['C:null']) {
+        const idPart = d._store['C:null'].v._parts.find((p) => p.kind === 'id');
+        if (idPart) {
+          const found = findById(doc.layerSets, idPart.id);
+          if (found) doc.activeLayer = found;
+        }
+      }
+    },
+    app: { documents: [doc], activeDocument: doc }
+  });
+
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, ''), ctx);
+  const res = JSON.parse(ctx.Studio.batchArtboards({
+    action: 'convert', scope: 'all_top', sizeMode: 'base_layer', bg: 'white', layout: 'row', gapX: 100, dryRun: false
+  }));
+  assert.equal(res.ok, true);
+  assert.equal(changeSizesCalls, 0, '白底建画板与尺寸校准不应触发 CC 2018 会塌缩矩形的 changeSizes=1');
+  assert.deepEqual(doc.layerSets.map((ab) => ab.artboardRect), [
+    { left: 300, top: 300, right: 1100, bottom: 1100 },
+    { left: 1200, top: 300, right: 2000, bottom: 1100 },
+    { left: 2100, top: 300, right: 2900, bottom: 1100 }
+  ]);
+  for (const ab of doc.layerSets) {
+    assert.equal(ab.layers.length, 2, `${ab.name} 应保留全部 2 个子层`);
+  }
+
+  // arrange 同步画板框同样必须保持 800×800 不塌缩为 0×0
+  const resArr = JSON.parse(ctx.Studio.batchArtboards({
+    action: 'arrange', scope: 'all_top', layout: 'row', gapX: 200, dryRun: false
+  }));
+  assert.equal(resArr.ok, true);
+  assert.equal(changeSizesCalls, 0);
+  assert.deepEqual(doc.layerSets.map((ab) => ab.artboardRect), [
+    { left: 300, top: 300, right: 1100, bottom: 1100 },
+    { left: 1300, top: 300, right: 2100, bottom: 1100 },
+    { left: 2300, top: 300, right: 3100, bottom: 1100 }
+  ]);
+});
+
+test('batchArtboards 防止 CC 2018 LayerSet AM bounds 滞后缓存导致 Stage 2 重复平移及子层被画板居中对齐（坑 #49）', () => {
+  function uv(v) { return { value: v, as() { return this.value; } }; }
+  function moveRect(layer, dx, dy) {
+    layer._rect.left += dx; layer._rect.top += dy;
+    layer._rect.right += dx; layer._rect.bottom += dy;
+  }
+  const makeChild = (id, name, rect, visible, doc) => ({
+    id, name, typename: 'ArtLayer', visible,
+    _rect: { ...rect }, parent: null,
+    get bounds() {
+      // 模拟移出初始 800×800 画布后底图 DOM bounds 被 PS CC 2018 裁成 [0,0,0,0]
+      if (this._rect.left >= 800 && name === '底图') return [uv(0), uv(0), uv(0), uv(0)];
+      return [uv(this._rect.left), uv(this._rect.top), uv(this._rect.right), uv(this._rect.bottom)];
+    },
+    translate(dx, dy) { moveRect(this, typeof dx === 'object' ? dx.value : dx, typeof dy === 'object' ? dy.value : dy); },
+    move(target, placement) {
+      const oldP = this.parent;
+      if (oldP && oldP.layers) {
+        const i = oldP.layers.indexOf(this);
+        if (i >= 0) oldP.layers.splice(i, 1);
+      }
+      const destParent = target.parent || doc;
+      if (destParent && destParent.layers) {
+        const ti = destParent.layers.indexOf(target);
+        if (ti >= 0) destParent.layers.splice(placement === 'after' ? ti + 1 : ti, 0, this);
+        this.parent = destParent;
+        // 模拟真实 PS CC 2018：若子层被多推到新画板矩形外部，移入画板时会被自动居中
+        if (destParent.artboardEnabled && destParent.artboardRect) {
+          const abR = destParent.artboardRect;
+          const outOfAb = this._rect.right <= abR.left || this._rect.left >= abR.right || this._rect.bottom <= abR.top || this._rect.top >= abR.bottom;
+          if (outOfAb) {
+            const w = this._rect.right - this._rect.left;
+            const h = this._rect.bottom - this._rect.top;
+            const cx = Math.round((abR.left + abR.right) / 2);
+            const cy = Math.round((abR.top + abR.bottom) / 2);
+            this._rect = { left: cx - Math.round(w / 2), top: cy - Math.round(h / 2), right: cx - Math.round(w / 2) + w, bottom: cy - Math.round(h / 2) + h };
+          }
+        }
+      }
+    }
+  });
+
+  const makeGroup = (id, name, vis) => {
+    const g = {
+      id, name, typename: 'LayerSet', artboardEnabled: false, allLocked: false, visible: vis,
+      _staleAmRect: { left: 0, top: 0, right: 800, bottom: 800 }, // CC 2018 组级 AM bounds 滞留在 left=0！
+      _translateCount: 0,
+      layers: [],
+      get bounds() { return [uv(0), uv(0), uv(0), uv(0)]; },
+      translate(dx, dy) {
+        this._translateCount++;
+        const nx = typeof dx === 'object' ? dx.value : dx;
+        const ny = typeof dy === 'object' ? dy.value : dy;
+        for (const c of this.layers) {
+          c.visible = true;
+          c.translate(nx, ny);
+        }
+      },
+      remove() {
+        for (const arr of [doc.layerSets, doc.layers]) {
+          const i = arr.indexOf(g);
+          if (i >= 0) arr.splice(i, 1);
+        }
+      }
+    };
+    const pill = makeChild(id * 10 + 1, `${name}_高轴`, { left: 587, top: 28, right: 769, bottom: 117 }, vis, doc);
+    const card = makeChild(id * 10 + 2, '底图', { left: 0, top: 0, right: 800, bottom: 800 }, vis, doc);
+    pill.parent = g; card.parent = g;
+    g.layers.push(pill, card);
+    return g;
+  };
+
+  const doc = { id: 108, width: uv(800), height: uv(800), layerSets: [], layers: [], activeLayer: null, suspendHistory(_t, code) { vm.runInContext(code, ctx); } };
+  const g1 = makeGroup(1, '2橙', true);
+  const g2 = makeGroup(2, '2紫', false); // 整组隐藏，模拟多选隐藏分组场景
+  doc.layerSets.push(g1, g2);
+  doc.layers.push(g1, g2);
+  doc.activeLayer = g1;
+
+  function findById(list, id) {
+    for (const item of list) {
+      if (Number(item.id) === Number(id)) return item;
+      if (item.layers) {
+        const sub = findById(item.layers, id);
+        if (sub) return sub;
+      }
+    }
+    return null;
+  }
+  class AD {
+    constructor() { this._store = {}; }
+    putReference(k, v) { this._store[k] = { k, v }; }
+    putObject(k, t, v) { this._store[k] = { k, t, v }; }
+    putDouble(k, v) { this._store[k] = { k, v }; }
+    putInteger(k, v) { this._store[k] = { k, v }; }
+    putString(k, v) { this._store[k] = { k, v }; }
+    putBoolean(k, v) { this._store[k] = { k, v }; }
+    putEnumerated(k, t, v) { this._store[k] = { k, t, v }; }
+    hasKey(k) { return Object.prototype.hasOwnProperty.call(this._store, k); }
+    getObjectValue(k) { return this._store[k].v; }
+    getDouble(k) { return this._store[k].v; }
+    getUnitDoubleValue(k) { return this._store[k].v; }
+    getInteger(k) { return this._store[k].v; }
+    getBoolean(k) { return !!this._store[k].v; }
+  }
+  class AR {
+    constructor() { this._parts = []; }
+    putClass(c) { this._parts.push({ kind: 'class', c }); }
+    putProperty(p, k) { this._parts.push({ kind: 'prop', p, k }); }
+    putIdentifier(t, id) { this._parts.push({ kind: 'id', t, id }); }
+    putEnumerated(t, o, v) { this._parts.push({ kind: 'enum', t, o, v }); }
+  }
+  let nextAbId = 700;
+  const ctx = vm.createContext({
+    JSON, Math, Number, String, Array, Object, Boolean, Infinity, isNaN,
+    UnitValue: (v) => uv(v),
+    Units: { PIXELS: 'px' },
+    DialogModes: { NO: 3 },
+    ElementPlacement: { PLACEBEFORE: 'before', PLACEAFTER: 'after', PLACEATBEGINNING: 'beginning' },
+    charIDToTypeID: (s) => `C:${s.trim()}`,
+    stringIDToTypeID: (s) => `S:${s}`,
+    ActionDescriptor: AD,
+    ActionReference: AR,
+    executeActionGet(ref) {
+      const idPart = ref._parts.find((p) => p.kind === 'id');
+      const target = idPart ? findById(doc.layers, idPart.id) : doc.activeLayer;
+      const out = new AD();
+      if (!target) return out;
+      out.putBoolean('S:artboardEnabled', !!target.artboardEnabled);
+      if (target.artboardEnabled && target.artboardRect) {
+        const ab = new AD();
+        const r = new AD();
+        r.putDouble('S:left', target.artboardRect.left); r.putDouble('S:top', target.artboardRect.top);
+        r.putDouble('S:right', target.artboardRect.right); r.putDouble('S:bottom', target.artboardRect.bottom);
+        ab.putObject('S:artboardRect', 'S:classFloatRect', r);
+        out.putObject('S:artboard', 'S:artboard', ab);
+      } else {
+        const rect = target.typename === 'LayerSet' ? target._staleAmRect : target._rect;
+        if (rect) {
+          const r = new AD();
+          r.putDouble('S:left', rect.left); r.putDouble('S:top', rect.top);
+          r.putDouble('S:right', rect.right); r.putDouble('S:bottom', rect.bottom);
+          out.putObject('S:bounds', 'S:rect', r);
+        }
+      }
+      return out;
+    },
+    executeAction(evt, d) {
+      if (evt === 'C:Mk' && d && d._store['S:artboardRect']) {
+        const r = d._store['S:artboardRect'].v._store;
+        const nm = d._store['S:using'] ? d._store['S:using'].v._store['C:Nm'].v : 'AB';
+        const ab = {
+          id: ++nextAbId, name: nm, typename: 'LayerSet', artboardEnabled: true, allLocked: false, visible: true,
+          layers: [], parent: doc,
+          artboardRect: { left: r['S:left'].v, top: r['S:top'].v, right: r['S:right'].v, bottom: r['S:bottom'].v },
+          artLayers: {
+            add() {
+              const dm = {
+                id: ++nextAbId, name: 'dummy', typename: 'ArtLayer', parent: ab, bounds: [uv(0), uv(0), uv(0), uv(0)],
+                remove() { const idx = ab.layers.indexOf(dm); if (idx >= 0) ab.layers.splice(idx, 1); }
+              };
+              ab.layers.unshift(dm);
+              return dm;
+            }
+          },
+          get bounds() { return [uv(ab.artboardRect.left), uv(ab.artboardRect.top), uv(ab.artboardRect.right), uv(ab.artboardRect.bottom)]; },
+          move(target, placement) {
+            for (const arr of [doc.layerSets, doc.layers]) {
+              const oldIdx = arr.indexOf(ab);
+              if (oldIdx >= 0) arr.splice(oldIdx, 1);
+              const idx = arr.indexOf(target);
+              if (idx >= 0) arr.splice(placement === 'after' ? idx + 1 : idx, 0, ab);
+            }
+          }
+        };
+        ab.layers.forEach = Array.prototype.forEach;
+        doc.layerSets.unshift(ab);
+        doc.layers.unshift(ab);
+        doc.activeLayer = ab;
+      } else if (evt === 'C:slct' && d && d._store['C:null']) {
+        const idPart = d._store['C:null'].v._parts.find((p) => p.kind === 'id');
+        if (idPart) {
+          const found = findById(doc.layerSets, idPart.id);
+          if (found) doc.activeLayer = found;
+        }
+      }
+    },
+    app: { documents: [doc], activeDocument: doc }
+  });
+
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, ''), ctx);
+  const res = JSON.parse(ctx.Studio.batchArtboards({
+    action: 'convert', scope: 'all_top', sizeMode: 'base_layer', bg: 'white', layout: 'row', gapX: 100, dryRun: false
+  }));
+  assert.equal(res.ok, true);
+  assert.equal(g2._translateCount, 1, 'Stage 2 不得因 LayerSet AM bounds 滞后而对 2紫 重复平移');
+  const ab2 = doc.layerSets[1];
+  const pill2 = ab2.layers.find((c) => c.name === '2紫_高轴');
+  // 2紫 在 (900, 0) 内的高轴角标必须保留原右上角相对位置 (900+587, 0+28)，不得被居中成 (1209, 356)
+  assert.deepEqual(pill2._rect, { left: 1487, top: 28, right: 1669, bottom: 117 });
+});
+
+test('batchArtboards 防止 arrange 1px 舍入误差累积及 ungroup 删占位层前未删空画板导致底层被自动嵌套吸回（坑 #50）', () => {
+  function uv(v) { return { value: v, as() { return this.value; } }; }
+  const opLog = [];
+  const doc = { id: 110, width: uv(1000), height: uv(1000), layerSets: [], layers: [], activeLayer: null, suspendHistory(_t, code) { vm.runInContext(code, ctx); } };
+  let ab1Removed = false;
+  let nextId = 800;
+
+  const mkChild = (id, name, rect, isGroup) => {
+    const ch = {
+      id, name, typename: isGroup ? 'LayerSet' : 'ArtLayer', artboardEnabled: false, visible: true,
+      _rect: { ...rect }, parent: null,
+      layers: isGroup ? [] : undefined,
+      get bounds() { return [uv(this._rect.left), uv(this._rect.top), uv(this._rect.right), uv(this._rect.bottom)]; },
+      translate(dx, dy) {
+        const nx = typeof dx === 'object' ? dx.value : dx;
+        const ny = typeof dy === 'object' ? dy.value : dy;
+        this._rect.left += nx; this._rect.top += ny; this._rect.right += nx; this._rect.bottom += ny;
+      },
+      move(target, placement) {
+        if (this.parent && this.parent.layers) {
+          const i = this.parent.layers.indexOf(this);
+          if (i >= 0) this.parent.layers.splice(i, 1);
+        }
+        const dest = placement === 'beginning' ? target : (target.parent || doc);
+        if (dest && dest.layers) {
+          const ti = dest.layers.indexOf(target);
+          dest.layers.splice(ti >= 0 ? ti : 0, 0, this);
+          this.parent = dest;
+        }
+      }
+    };
+    return ch;
+  };
+
+  const ab1 = {
+    id: 10, name: 'G1', typename: 'LayerSet', artboardEnabled: true, allLocked: false, visible: true,
+    artboardRect: { left: 500, top: 0, right: 900, bottom: 400 },
+    layers: [], parent: doc,
+    get bounds() { return [uv(ab1.artboardRect.left), uv(ab1.artboardRect.top), uv(ab1.artboardRect.right), uv(ab1.artboardRect.bottom)]; },
+    translate(dx, dy) {
+      const nx = typeof dx === 'object' ? dx.value : dx;
+      const ny = typeof dy === 'object' ? dy.value : dy;
+      for (const c of this.layers) c.translate(nx, ny);
+      // 模拟 PS CC 2018 arrange 时 artboardRect 产生 -1px 舍入误差（top=549 而非 550）
+      ab1.artboardRect = {
+        left: ab1.artboardRect.left + nx,
+        top: ab1.artboardRect.top + ny - 1,
+        right: ab1.artboardRect.right + nx,
+        bottom: ab1.artboardRect.bottom + ny
+      };
+    },
+    remove() {
+      ab1Removed = true;
+      opLog.push('ab1.remove');
+      doc.layerSets = doc.layerSets.filter((x) => x !== ab1);
+      doc.layers = doc.layers.filter((x) => x !== ab1);
+    }
+  };
+  const nestedGrp = mkChild(11, '内嵌组', { left: 550, top: 50, right: 650, bottom: 150 }, true);
+  const baseArt = mkChild(12, '底图', { left: 500, top: 0, right: 900, bottom: 400 }, false);
+  nestedGrp.parent = ab1; baseArt.parent = ab1;
+  ab1.layers.push(nestedGrp, baseArt);
+  doc.layerSets.push(ab1); doc.layers.push(ab1); doc.activeLayer = ab1;
+
+  function findById(list, id) {
+    for (const item of list) {
+      if (Number(item.id) === Number(id)) return item;
+      if (item.layers) {
+        const sub = findById(item.layers, id);
+        if (sub) return sub;
+      }
+    }
+    return null;
+  }
+  doc.layerSets.add = () => {
+    const grp = {
+      id: ++nextId, name: '组', typename: 'LayerSet', artboardEnabled: false, allLocked: false, visible: true,
+      layers: [], parent: doc,
+      move(target, placement) {
+        for (const arr of [doc.layerSets, doc.layers]) {
+          const oi = arr.indexOf(grp); if (oi >= 0) arr.splice(oi, 1);
+          const ti = arr.indexOf(target); if (ti >= 0) arr.splice(placement === 'after' ? ti + 1 : ti, 0, grp);
+        }
+      },
+      artLayers: {
+        add() {
+          const dm = {
+            id: ++nextId, name: 'dummy', typename: 'ArtLayer', parent: grp, bounds: [uv(0), uv(0), uv(0), uv(0)],
+            remove() {
+              opLog.push('dummy.remove');
+              const idx = grp.layers.indexOf(dm);
+              if (idx >= 0) grp.layers.splice(idx, 1);
+              // 模拟 CC 2018：若删占位层时原空画板 ab1 还没被删除，底图会被自动嵌套吸回 ab1
+              if (!ab1Removed && ab1.artboardEnabled) {
+                const bi = grp.layers.indexOf(baseArt);
+                if (bi >= 0) {
+                  grp.layers.splice(bi, 1);
+                  ab1.layers.push(baseArt);
+                  baseArt.parent = ab1;
+                }
+              }
+            }
+          };
+          grp.layers.unshift(dm);
+          return dm;
+        }
+      }
+    };
+    doc.layerSets.unshift(grp);
+    doc.layers.unshift(grp);
+    return grp;
+  };
+
+  class AD {
+    constructor() { this._store = {}; }
+    putReference(k, v) { this._store[k] = { k, v }; }
+    putObject(k, t, v) { this._store[k] = { k, t, v }; }
+    putDouble(k, v) { this._store[k] = { k, v }; }
+    putInteger(k, v) { this._store[k] = { k, v }; }
+    putString(k, v) { this._store[k] = { k, v }; }
+    putBoolean(k, v) { this._store[k] = { k, v }; }
+    putEnumerated(k, t, v) { this._store[k] = { k, t, v }; }
+    hasKey(k) { return Object.prototype.hasOwnProperty.call(this._store, k); }
+    getObjectValue(k) { return this._store[k].v; }
+    getDouble(k) { return this._store[k].v; }
+    getUnitDoubleValue(k) { return this._store[k].v; }
+    getInteger(k) { return this._store[k].v; }
+    getBoolean(k) { return !!this._store[k].v; }
+  }
+  class AR {
+    constructor() { this._parts = []; }
+    putClass(c) { this._parts.push({ kind: 'class', c }); }
+    putProperty(p, k) { this._parts.push({ kind: 'prop', p, k }); }
+    putIdentifier(t, id) { this._parts.push({ kind: 'id', t, id }); }
+    putEnumerated(t, o, v) { this._parts.push({ kind: 'enum', t, o, v }); }
+  }
+
+  const ctx = vm.createContext({
+    JSON, Math, Number, String, Array, Object, Boolean, Infinity, isNaN,
+    UnitValue: (v) => uv(v),
+    Units: { PIXELS: 'px' },
+    DialogModes: { NO: 3 },
+    ElementPlacement: { PLACEBEFORE: 'before', PLACEAFTER: 'after', PLACEATBEGINNING: 'beginning' },
+    charIDToTypeID: (s) => `C:${s.trim()}`,
+    stringIDToTypeID: (s) => `S:${s}`,
+    ActionDescriptor: AD,
+    ActionReference: AR,
+    executeActionGet(ref) {
+      const idPart = ref._parts.find((p) => p.kind === 'id');
+      const target = idPart ? findById(doc.layers, idPart.id) : doc.activeLayer;
+      const out = new AD();
+      if (!target) return out;
+      out.putBoolean('S:artboardEnabled', !!target.artboardEnabled);
+      if (target.artboardEnabled && target.artboardRect) {
+        const ab = new AD();
+        const r = new AD();
+        r.putDouble('S:left', target.artboardRect.left); r.putDouble('S:top', target.artboardRect.top);
+        r.putDouble('S:right', target.artboardRect.right); r.putDouble('S:bottom', target.artboardRect.bottom);
+        ab.putObject('S:artboardRect', 'S:classFloatRect', r);
+        out.putObject('S:artboard', 'S:artboard', ab);
+      }
+      return out;
+    },
+    executeAction(evt, d) {
+      if (evt === 'S:editArtboardEvent' && d && d._store['S:artboard'] && doc.activeLayer) {
+        const r = d._store['S:artboard'].v._store['S:artboardRect'].v._store;
+        doc.activeLayer.artboardRect = { left: r['S:left'].v, top: r['S:top'].v, right: r['S:right'].v, bottom: r['S:bottom'].v };
+      } else if (evt === 'C:slct' && d && d._store['C:null']) {
+        const idPart = d._store['C:null'].v._parts.find((p) => p.kind === 'id');
+        if (idPart) {
+          const found = findById(doc.layers, idPart.id);
+          if (found) doc.activeLayer = found;
+        }
+      } else if (evt === 'C:setd' && d && d._store['C:T'] && d._store['C:T'].v && d._store['C:T'].v._store['C:Nm']) {
+        if (doc.activeLayer) doc.activeLayer.name = d._store['C:T'].v._store['C:Nm'].v;
+      }
+    },
+    app: { documents: [doc], activeDocument: doc }
+  });
+
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'jsx', 'bridge.jsx'), 'utf8').replace(/^#.*$/gm, ''), ctx);
+  // 1. arrange 发生 -1px 舍入误差时必须通过 tol=0 精确校对并补发 _editArtboardProps 拉齐到 exact (0, 550, 400, 950)
+  const arr = JSON.parse(ctx.Studio.batchArtboards({
+    action: 'arrange', scope: 'all_top', layout: 'custom', originMode: 'manual', originX: 0, originY: 550, dryRun: false
+  }));
+  assert.equal(arr.ok, true);
+  assert.deepEqual(ab1.artboardRect, { left: 0, top: 550, right: 400, bottom: 950 });
+
+  // 2. ungroup 必须在 dummy.remove() 之前删除已清空的空画板 ab1，确保底图与内嵌组均留在新组内
+  const ug = JSON.parse(ctx.Studio.batchArtboards({
+    action: 'cleanup', cleanOp: 'ungroup', scope: 'all', dryRun: false
+  }));
+  assert.equal(ug.ok, true);
+  assert.equal(doc.layerSets.length, 1);
+  assert.equal(doc.layerSets[0].layers.length, 2);
+  assert.ok(opLog.indexOf('ab1.remove') >= 0 && opLog.indexOf('ab1.remove') < opLog.indexOf('dummy.remove'));
+});
+
 test('pickLayerCopySources / scanLayerCopyTargets / copyLayersToTargets 支持跨画板相对坐标复制、独立智能对象与单次撤销', () => {
   const executed = [];
   let nextId = 500;

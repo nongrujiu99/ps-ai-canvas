@@ -126,9 +126,11 @@
 }
 
 *{box-sizing:border-box}
-html,body{height:auto;min-height:100%;overflow-y:auto;overflow-x:hidden}
-body{margin:0;min-width:280px;background:var(--bg)}
-.panel{padding:14px 14px 22px;max-width:520px;margin:0 auto}
+html{height:auto;min-height:100%;overflow-y:scroll;overflow-x:hidden}
+html.uxp-host{overflow-y:auto}
+body{margin:0;min-width:280px;min-height:100%;background:var(--bg)}
+.panel{padding:14px 4px 22px 14px;max-width:520px;margin:0 auto}
+html.uxp-host .panel{padding:14px 14px 22px}
 
 /* ── 页头：标记 + 标题 + 文档状态 ─────────────────────────────
  * 原来这里是「小字英文 eyebrow + 大标题」两行，再加一个独立的文档信息框，
@@ -476,7 +478,10 @@ details[open] summary{color:var(--text)}
 .src-seg-btn:hover{color:var(--text-bright)}
 .src-seg-btn:active{transform:scale(.96)}
 .src-seg-btn.on{color:var(--text-bright);font-weight:600;background:var(--accent-veil);box-shadow:inset 0 0 0 1px var(--accent)}
-.src-seg-btn:focus-visible{outline:0;box-shadow:inset 0 0 0 1px var(--focus-line)}
+.src-seg-btn:focus-visible,.legacy-focus .src-seg-btn:focus{outline:0;box-shadow:inset 0 0 0 1px var(--focus-line)}
+.src-seg-btn.on:focus-visible,.legacy-focus .src-seg-btn.on:focus{outline:0;box-shadow:inset 0 0 0 1px var(--accent),inset 0 0 0 2px var(--focus-line)}
+.legacy-focus.pointer .src-seg-btn:focus{outline:0;box-shadow:none}
+.legacy-focus.pointer .src-seg-btn.on:focus{outline:0;box-shadow:inset 0 0 0 1px var(--accent)}
 .input-strip-ref{display:flex;align-items:center;justify-content:space-between;min-height:36px;padding:5px 6px 5px 8px;border-top:1px solid var(--line);background:var(--surface)}
 .input-strip-ref.is-first{border-top:0}
 .ref-empty-left{display:flex;align-items:center;min-width:0;flex:1 1 auto}
@@ -636,6 +641,8 @@ details[open] summary{color:var(--text)}
 .seg-thumb.no-anim{transition:none!important}
 .segmented.has-thumb .seg,.track-row.has-thumb .track-item{position:relative;z-index:1}
 .segmented.has-thumb .seg.active,.track-row.has-thumb .track-item.active{background:transparent;box-shadow:none}
+.segmented.has-thumb .seg.active:focus-visible,.track-row.has-thumb .track-item.active:focus-visible,.legacy-focus .segmented.has-thumb .seg.active:focus,.legacy-focus .track-row.has-thumb .track-item.active:focus{outline:0;box-shadow:inset 0 0 0 2px var(--focus-line)}
+.legacy-focus.pointer .segmented.has-thumb .seg.active:focus,.legacy-focus.pointer .track-row.has-thumb .track-item.active:focus{outline:0;box-shadow:none}
 .mode.active,.mode-more.has-active{box-shadow:inset 0 1px 0 var(--specular-rim)}
 .primary:not(:disabled):not(.is-stop){box-shadow:inset 0 1px 0 var(--specular-rim)}
 .primary.is-pulling{transition:background-color .12s,border-color .12s,color .12s!important}
@@ -654,9 +661,9 @@ details[open] summary{color:var(--text)}
 .secondary:active:not(:disabled),.mini:active:not(:disabled),.icon:active{transform:scale(.955)}
 
 /* 滚动条样式只在 CEP（Chromium）生效；UXP 的 CSS 引擎会忽略不认识的伪元素，不影响其余规则。 */
-::-webkit-scrollbar{width:12px;height:12px}
+::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-track{background:var(--bg)}
-::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:6px;border:3px solid var(--bg);min-height:40px}
+::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:5px;border:2px solid var(--bg);min-height:40px}
 ::-webkit-scrollbar-thumb:hover{background:var(--text-mute)}
 ::-webkit-scrollbar-corner{background:var(--bg)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}

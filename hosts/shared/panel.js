@@ -1618,7 +1618,22 @@
       return cur && cur.snapshot ? Object.assign({}, cur.snapshot) : null;
     }
     function dispose() { if (state.capture && host.dispose) host.dispose(state.capture); change({ capture: null }); }
-    return { state: function () { return Object.assign({}, state); }, setMode: function (mode) { change({ mode: mode, scalesDerived: false, groupRenameItems: [], groupRenameDryRun: false, artboardItems: [], artboardDryRun: false, layerCopyItems: [], layerCopyDryRun: false }); }, run: run, accept: accept, cancel: cancel, dispose: dispose, navHistory: navHistory, historySnapshot: historySnapshot };
+    function clearLocalResult() {
+      if (['preparing', 'submitting', 'running'].indexOf(state.status) >= 0) return;
+      if (!state.groupRenameItems.length && !state.artboardItems.length && !state.layerCopyItems.length && state.status === 'idle' && !state.message && !state.errorCode) return;
+      change({
+        status: 'idle',
+        message: '',
+        errorCode: '',
+        groupRenameItems: [],
+        groupRenameDryRun: false,
+        artboardItems: [],
+        artboardDryRun: false,
+        layerCopyItems: [],
+        layerCopyDryRun: false
+      });
+    }
+    return { state: function () { return Object.assign({}, state); }, setMode: function (mode) { change({ mode: mode, scalesDerived: false, groupRenameItems: [], groupRenameDryRun: false, artboardItems: [], artboardDryRun: false, layerCopyItems: [], layerCopyDryRun: false }); }, clearLocalResult: clearLocalResult, run: run, accept: accept, cancel: cancel, dispose: dispose, navHistory: navHistory, historySnapshot: historySnapshot };
   }
 
   function planLayerCopies(docInfo, options) {

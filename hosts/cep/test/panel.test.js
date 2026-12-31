@@ -1868,3 +1868,25 @@ test('planSmartObjects 与 groupAction=smart 支持批量转智能对象、跳�
   assert.match(c.state().message, /已将 1 项转为智能对象/);
   assert.match(c.state().message, /Ctrl\+Z 可一步撤销/);
 });
+
+
+test('controller.clearLocalResult 在切换子操作时清掉上一子操作残留状态与预览，但运行中保持不动（坑 #51）', async () => {
+  const host = {
+    renameLayerGroups: async (opts) => ({
+      items: [{ id: 1, oldName: 'A', newName: 'A', changed: false, op: 'clean', depth: 0 }],
+      total: 1,
+      renamed: 0,
+      skippedLocked: 0,
+      dryRun: !!opts.dryRun
+    })
+  };
+  const c = createController({ host, service: {}, wait: async () => {} });
+  c.setMode('groupRename');
+  await c.run({ mode: 'groupRename', groupAction: 'clean', dryRun: false });
+  assert.equal(c.state().status, 'applied');
+  assert.equal(c.state().groupRenameItems.length, 1);
+  c.clearLocalResult();
+  assert.equal(c.state().status, 'idle');
+  assert.equal(c.state().message, '');
+  assert.equal(c.state().groupRenameItems.length, 0);
+});

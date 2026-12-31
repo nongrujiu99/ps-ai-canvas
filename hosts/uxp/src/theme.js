@@ -22,6 +22,19 @@
 
   function doc() { return typeof document === 'undefined' ? null : document; }
 
+  function isUxpEnv() {
+    if (typeof window !== 'undefined' && (window.uxp || window.__UXP__)) return true;
+    try {
+      return typeof navigator !== 'undefined' && /UXP/i.test(navigator.userAgent || '');
+    } catch (e) { return false; }
+  }
+
+  function markHostClass() {
+    var d = doc();
+    if (!d || !d.documentElement || !d.documentElement.classList) return;
+    if (isUxpEnv()) d.documentElement.classList.add('uxp-host');
+  }
+
   function store() {
     try { return typeof localStorage === 'undefined' ? null : localStorage; } catch (e) { return null; }
   }
@@ -97,6 +110,7 @@
   }
 
   function init() {
+    markHostClass();
     current = read();
     paint(current);   // 尽早着色，早于首帧绘制就不会先闪一下深色
     bind();
@@ -107,6 +121,7 @@
   // 万一是 <head> 里先跑起来，就等 DOM 就绪再绑，颜色仍然先上。
   var d = doc();
   if (d && d.readyState === 'loading' && !d.querySelector('[data-theme-value]')) {
+    markHostClass();
     current = read();
     paint(current);
     d.addEventListener('DOMContentLoaded', bind);

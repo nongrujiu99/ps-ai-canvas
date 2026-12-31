@@ -646,3 +646,46 @@ test('定点复制模式 layerCopy 控件与预览区在两端及模板中完整
     assert.match(src, /lc-missing-index-opt/, label + ' 必须在从上/下数层序模式下隐藏无效的「按同层序兜底」选项');
   }
 });
+
+test('滑动选框 .seg-thumb 禁止鼠标点出双琥珀边框，且在显隐切换/预览/尺寸变化后重算对齐（坑 #51）', () => {
+  assert.match(css, /\.legacy-focus\.pointer \.segmented\.has-thumb \.seg\.active:focus,\s*\.legacy-focus\.pointer \.track-row\.has-thumb \.track-item\.active:focus\{outline:0;box-shadow:none\}/,
+    'panel.css 必须用更高权重在 .legacy-focus.pointer 下清掉 .has-thumb 按钮点击后的残留琥珀焦点框，防止与 .seg-thumb 叠成双框');
+  assert.match(css, /\.segmented\.has-thumb \.seg\.active:focus-visible,[\s\S]*\.legacy-focus \.segmented\.has-thumb \.seg\.active:focus[\s\S]*box-shadow:inset 0 0 0 2px var\(--focus-line\)/,
+    'panel.css 对已启用 .seg-thumb 的键盘焦点只能叠中性 --focus-line，不得再画第二圈 --accent');
+  const motion = fs.readFileSync(path.join(root, 'shared', 'motion.js'), 'utf8');
+  assert.match(motion, /function syncAllThumbs\(/, 'motion.js 必须导出 syncAllThumbs 供渲染预览与布局变化后对齐全部滑动胶囊');
+  assert.match(motion, /addEventListener\('resize'/, 'motion.js 必须监听窗口 resize 重算 .seg-thumb 位置与宽度');
+  assert.match(motion, /requestAnimationFrame/, 'motion.js 的 syncThumb 需在同帧布局变更（如滚动条显隐）后复检并纠偏');
+  const cepMain = fs.readFileSync(path.join(root, 'cep', 'js', 'main.js'), 'utf8');
+  const uxpMain = fs.readFileSync(path.join(root, 'uxp', 'src', 'main.js'), 'utf8');
+  for (const [label, src] of [['CEP', cepMain], ['UXP', uxpMain]]) {
+    const grBody = src.match(/function syncGroupRenameControls[\s\S]*?\n\s*\}\r?\n\s*if \(\$\('group-action-seg'\)\)/);
+    assert.ok(grBody, label + ' 未找到 syncGroupRenameControls 函数体');
+    const grSyncIdx = grBody[0].indexOf('StudioMotion.syncThumb');
+    const grHideIdx = grBody[0].indexOf('hideEmptyParamRow()');
+    assert.ok(grSyncIdx > grHideIdx && grHideIdx > 0,
+      label + ' 的 syncGroupRenameControls 必须在所有行显隐与 hideEmptyParamRow 之后再调用 StudioMotion.syncThumb（防止滚动条变化导致偏移）');
+    const abBody = src.match(/function syncArtboardControls[\s\S]*?\n\s*\}\r?\n\s*if \(\$\('artboard-action-seg'\)\)/);
+    assert.ok(abBody, label + ' 未找到 syncArtboardControls 函数体');
+    const abSyncIdx = abBody[0].indexOf('StudioMotion.syncThumb');
+    const abHideIdx = abBody[0].indexOf('hideEmptyParamRow()');
+    assert.ok(abSyncIdx > abHideIdx && abHideIdx > 0,
+      label + ' 的 syncArtboardControls 必须在所有行显隐与 hideEmptyParamRow 之后再调用 StudioMotion.syncThumb');
+    assert.match(src, /renderPreviews\(state\);\s*(?:if \([^)]*syncAllThumbs[^)]*\) StudioMotion\.syncAllThumbs\(true\);)/,
+      label + ' 的 render() 末尾渲染完预览列表后必须调用 StudioMotion.syncAllThumbs(true)');
+    assert.match(src, /controller\.clearLocalResult/,
+      label + ' 切换分段子操作时应清理上一子操作的残留状态与预览列表');
+    assert.match(src, /function closeSettings\(\)[\s\S]*syncAllThumbs\(true\)/,
+      label + ' 的 closeSettings 返回主面板时必须调用 StudioMotion.syncAllThumbs(true)');
+    assert.match(src, /function paintUpscaleRows\([\s\S]*syncSelect\(\$\('upscale-mode'\)\)/,
+      label + ' 的 paintUpscaleRows 更新选项禁用/默认值后必须同步 StudioMotion.syncSelect($(\'upscale-mode\'))');
+  }
+  assert.match(css, /\.legacy-focus\.pointer \.src-seg-btn\.on:focus\{outline:0;box-shadow:inset 0 0 0 1px var\(--accent\)\}/,
+    'panel.css 必须保护 #src-seg 的 .src-seg-btn.on 在 .legacy-focus.pointer 点击后保留琥珀选中描边');
+  assert.match(css, /html\{[^}]*overflow-y:scroll/,
+    'panel.css 必须在根节点 html 固定 overflow-y:scroll 预留滚动条槽位，防止有/无滚动条切换时面板内容左右抖动（坑 #52）');
+  assert.match(css, /\.panel\{padding:14px 4px 22px 14px/,
+    'panel.css 必须配合 10px 滚动条槽将 .panel 右内边距收成 4px（4+10 === 14），保证左右视觉边距对称（坑 #52）');
+  assert.match(css, /::-webkit-scrollbar\{width:10px;height:10px\}/,
+    'panel.css 滚动条宽必须锁定为 10px 以与 .panel 右内边距 4px 之和对齐左侧 14px（坑 #52）');
+});

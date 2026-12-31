@@ -1,7 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { inspectLocalCepExtension } = require('../../../scripts/sync-shared');
 
 const root = path.join(__dirname, '..', '..');
 const canonical = path.join(root, 'shared', 'panel.js');
@@ -97,5 +99,44 @@ test('both host motion scripts are byte-identical copies of shared/motion.js', (
   const expected = fs.readFileSync(canonicalMotion, 'utf8');
   for (const file of motionCopies) {
     assert.equal(fs.readFileSync(file, 'utf8'), expected, path.relative(root, file) + ' 与 shared/motion.js 不一致，请重新复制');
+  }
+});
+
+test('sync-shared inspects local PS CEP extension directory for missing/copy/outdated/junction states', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-cep-check-'));
+  try {
+    const repoRoot = path.join(tmp, 'repo');
+    const repoCep = path.join(repoRoot, 'hosts', 'cep');
+    const appData = path.join(tmp, 'appdata');
+    const extDir = path.join(appData, 'Adobe', 'CEP', 'extensions', 'org.studio.aiimg');
+    fs.mkdirSync(path.join(repoCep, 'jsx'), { recursive: true });
+    fs.writeFileSync(path.join(repoCep, 'jsx', 'bridge.jsx'), 'new code', 'utf8');
+    fs.writeFileSync(path.join(repoCep, 'index.html'), '<html></html>', 'utf8');
+
+    const rMissing = inspectLocalCepExtension({ root: repoRoot, appData, platform: 'win32' });
+    assert.equal(rMissing.status, 'not_installed');
+
+    fs.mkdirSync(path.join(extDir, 'jsx'), { recursive: true });
+    fs.writeFileSync(path.join(extDir, 'jsx', 'bridge.jsx'), 'old code', 'utf8');
+    fs.writeFileSync(path.join(extDir, 'index.html'), '<html></html>', 'utf8');
+    const rOutdated = inspectLocalCepExtension({ root: repoRoot, appData, platform: 'win32' });
+    assert.equal(rOutdated.status, 'copy_outdated');
+    assert.ok(rOutdated.driftedFiles.includes('jsx/bridge.jsx'));
+    assert.equal(rOutdated.level, 'warn');
+
+    fs.writeFileSync(path.join(extDir, 'jsx', 'bridge.jsx'), 'new code', 'utf8');
+    const rCurrent = inspectLocalCepExtension({ root: repoRoot, appData, platform: 'win32' });
+    assert.equal(rCurrent.status, 'copy_current');
+    assert.equal(rCurrent.level, 'warn');
+
+    if (process.platform === 'win32') {
+      fs.rmSync(extDir, { recursive: true, force: true });
+      fs.symlinkSync(repoCep, extDir, 'junction');
+      const rLinked = inspectLocalCepExtension({ root: repoRoot, appData, platform: 'win32' });
+      assert.equal(rLinked.status, 'linked');
+      assert.equal(rLinked.level, 'ok');
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

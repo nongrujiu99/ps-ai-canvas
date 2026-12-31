@@ -1319,18 +1319,7 @@ Studio._applyPendingWrapGroups = function () {
         if (typeof grp.move === 'function') {
             try { grp.move(lyr, placeBefore); } catch (_) {}
         }
-        if (grp.artLayers && typeof grp.artLayers.add === 'function' && typeof lyr.move === 'function') {
-            var dummy = null;
-            try { dummy = grp.artLayers.add(); } catch (_) { dummy = null; }
-            if (dummy && typeof dummy.remove === 'function') {
-                try { lyr.move(dummy, placeBefore); }
-                finally { try { dummy.remove(); } catch (_) {} }
-            } else {
-                lyr.move(grp, placeInside);
-            }
-        } else if (typeof lyr.move === 'function') {
-            lyr.move(grp, placeInside);
-        }
+        Studio._moveLayerIntoContainerTop(grp, lyr);
         Studio._renameLayerItem({ id: grp.id, ref: grp, name: it.groupName });
         if (grp.id !== undefined && grp.id !== null) createdIds.push(grp.id);
     }
@@ -1924,7 +1913,7 @@ Studio._domBoundsRectOf = function (layer) {
     } catch (_) { return null; }
 };
 
-Studio._unionChildBounds = function (groupLayer, depth) {
+Studio._unionChildBounds = function (groupLayer, depth, includeHidden) {
     if (!groupLayer || !groupLayer.layers || !groupLayer.layers.length) return null;
     if ((depth || 0) > 6) return null;
     var left = Infinity;
@@ -1935,8 +1924,8 @@ Studio._unionChildBounds = function (groupLayer, depth) {
     var children = groupLayer.layers;
     for (var i = 0; i < children.length; i++) {
         var ch = children[i];
-        if (!ch || ch.visible === false) continue;
-        var cr = Studio._boundsRectOf(ch, (depth || 0) + 1);
+        if (!ch || (!includeHidden && ch.visible === false)) continue;
+        var cr = Studio._boundsRectOf(ch, (depth || 0) + 1, includeHidden);
         if (!cr) continue;
         if (cr.left < left) left = cr.left;
         if (cr.top < top) top = cr.top;
@@ -1944,21 +1933,26 @@ Studio._unionChildBounds = function (groupLayer, depth) {
         if (cr.bottom > bottom) bottom = cr.bottom;
         found = true;
     }
+    if (!found && !includeHidden) {
+        return Studio._unionChildBounds(groupLayer, depth, true);
+    }
     return found && right > left && bottom > top
         ? { left: left, top: top, right: right, bottom: bottom }
         : null;
 };
 
-Studio._boundsRectOf = function (layer, depth) {
+Studio._boundsRectOf = function (layer, depth, includeHidden) {
     if (!layer) return null;
-    // 画板文档中未编入画板的分组常被 DOM layer.bounds 裁成 0，优先走 AM bounds/boundsNoEffects 获取真实坐标
+    // PS CC 2018 对非画板 LayerSet 的 AM bounds 在 translate() 移出初始画布后仍滞留旧 left=0 缓存，
+    // 必须优先按真实子图层逐层 AM bounds 求并集，仅子层为空时才回落组级 AM/DOM bounds
+    if (layer.typename === 'LayerSet' && !Studio._isArtboardLayer(layer) && layer.layers && layer.layers.length) {
+        var childUnion = Studio._unionChildBounds(layer, depth || 0, includeHidden);
+        if (childUnion) return childUnion;
+    }
     var amRect = Studio._amBoundsRectOf(layer);
     if (amRect) return amRect;
     var domRect = Studio._domBoundsRectOf(layer);
     if (domRect) return domRect;
-    if (layer.typename === 'LayerSet' && layer.layers && layer.layers.length) {
-        return Studio._unionChildBounds(layer, depth || 0);
-    }
     return null;
 };
 
@@ -2104,39 +2098,63 @@ Studio._createArtboardDesc = function (rect, name, bg) {
     setDesc.putString(charIDToTypeID('Nm  '), String(name || '画板'));
     desc.putObject(stringIDToTypeID('using'), stringIDToTypeID('artboardSection'), setDesc);
     executeAction(charIDToTypeID('Mk  '), desc, DialogModes.NO);
-    Studio._editArtboardProps(rect, bg, true);
+    // PS CC 2018 Mk artboardSection 已按 artboardRect 建好白底画板；仅在非白底时修改背景且避免盲发 changeSizes=1 塌缩画板框
+    if (bg && bg !== 'white') {
+        Studio._editArtboardProps(null, bg, true);
+    }
 };
 
 Studio._editArtboardProps = function (rect, bg, withBg) {
     if (typeof executeAction !== 'function' || typeof ActionDescriptor !== 'function') return;
-    var editDesc = new ActionDescriptor();
-    var targetRef = new ActionReference();
-    targetRef.putEnumerated(charIDToTypeID('Lyr '), charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
-    editDesc.putReference(charIDToTypeID('null'), targetRef);
-    var abDesc = new ActionDescriptor();
-    if (rect) {
-        var rDesc = new ActionDescriptor();
-        rDesc.putDouble(stringIDToTypeID('top'), rect.top);
-        rDesc.putDouble(stringIDToTypeID('left'), rect.left);
-        rDesc.putDouble(stringIDToTypeID('bottom'), rect.bottom);
-        rDesc.putDouble(stringIDToTypeID('right'), rect.right);
-        abDesc.putObject(stringIDToTypeID('artboardRect'), stringIDToTypeID('classFloatRect'), rDesc);
-        editDesc.putInteger(stringIDToTypeID('changeSizes'), 1);
-    }
-    if (withBg) {
-        abDesc.putInteger(stringIDToTypeID('artboardBackgroundType'), Studio._artboardBgCode(bg));
-        if (bg !== 'transparent') {
-            var cDesc = new ActionDescriptor();
-            var ch = bg === 'black' ? 0 : 255;
-            cDesc.putDouble(stringIDToTypeID('red'), ch);
-            cDesc.putDouble(stringIDToTypeID('grain'), ch);
-            cDesc.putDouble(stringIDToTypeID('blue'), ch);
-            abDesc.putObject(stringIDToTypeID('color'), stringIDToTypeID('RGBColor'), cDesc);
+    function runEdit(includeChangeSizes) {
+        var editDesc = new ActionDescriptor();
+        var targetRef = new ActionReference();
+        targetRef.putEnumerated(charIDToTypeID('Lyr '), charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
+        editDesc.putReference(charIDToTypeID('null'), targetRef);
+        var abDesc = new ActionDescriptor();
+        if (rect) {
+            var rDesc = new ActionDescriptor();
+            rDesc.putDouble(stringIDToTypeID('top'), rect.top);
+            rDesc.putDouble(stringIDToTypeID('left'), rect.left);
+            rDesc.putDouble(stringIDToTypeID('bottom'), rect.bottom);
+            rDesc.putDouble(stringIDToTypeID('right'), rect.right);
+            abDesc.putObject(stringIDToTypeID('artboardRect'), stringIDToTypeID('classFloatRect'), rDesc);
+            if (includeChangeSizes) {
+                editDesc.putInteger(stringIDToTypeID('changeSizes'), 1);
+            }
         }
-        editDesc.putInteger(stringIDToTypeID('changeBackground'), 1);
+        if (withBg) {
+            abDesc.putInteger(stringIDToTypeID('artboardBackgroundType'), Studio._artboardBgCode(bg));
+            if (bg !== 'transparent') {
+                var cDesc = new ActionDescriptor();
+                var ch = bg === 'black' ? 0 : 255;
+                cDesc.putDouble(stringIDToTypeID('red'), ch);
+                cDesc.putDouble(stringIDToTypeID('grain'), ch);
+                cDesc.putDouble(stringIDToTypeID('blue'), ch);
+                abDesc.putObject(stringIDToTypeID('color'), stringIDToTypeID('RGBColor'), cDesc);
+            }
+            editDesc.putInteger(stringIDToTypeID('changeBackground'), 1);
+        }
+        editDesc.putObject(stringIDToTypeID('artboard'), stringIDToTypeID('artboard'), abDesc);
+        executeAction(stringIDToTypeID('editArtboardEvent'), editDesc, DialogModes.NO);
     }
-    editDesc.putObject(stringIDToTypeID('artboard'), stringIDToTypeID('artboard'), abDesc);
-    executeAction(stringIDToTypeID('editArtboardEvent'), editDesc, DialogModes.NO);
+    // PS CC 2018 传 changeSizes=1 会把 artboardRect 清零塌缩为 (left,top,left,top) 0×0 点画板；
+    // 先不传 changeSizes 发一次，仅当实测未生效时才回落补发 changeSizes=1（并防塌缩回退）
+    runEdit(false);
+    if (rect && typeof executeActionGet === 'function' && typeof app !== 'undefined' && app && app.activeDocument) {
+        var abLayer = null;
+        try { abLayer = app.activeDocument.activeLayer; } catch (_) { abLayer = null; }
+        if (abLayer && abLayer.id !== undefined) {
+            var afterNoFlag = Studio._artboardRectOf(abLayer);
+            if (!Studio._rectsMatch(afterNoFlag, rect, 1)) {
+                runEdit(true);
+                var afterWithFlag = Studio._artboardRectOf(abLayer);
+                if (!afterWithFlag || (afterNoFlag && !Studio._rectsMatch(afterWithFlag, rect, 1))) {
+                    runEdit(false);
+                }
+            }
+        }
+    }
 };
 
 Studio._translateLayerPx = function (layer, dx, dy) {
@@ -2162,9 +2180,9 @@ Studio._translateLayerExactPx = function (layer, dx, dy) {
         if (Math.abs(errX) <= 1 && Math.abs(errY) <= 1) break;
         var actualDx = after.left - before.left;
         var actualDy = after.top - before.top;
-        if ((dx !== 0 && actualDx === 0) || (dy !== 0 && actualDy === 0)) break;
-        var fixX = (dx !== 0 && actualDx !== 0) ? Math.round(errX * (dx / actualDx) * 100) / 100 : errX;
-        var fixY = (dy !== 0 && actualDy !== 0) ? Math.round(errY * (dy / actualDy) * 100) / 100 : errY;
+        if ((dx === 0 || actualDx === 0) && (dy === 0 || actualDy === 0)) break;
+        var fixX = Math.abs(errX) <= 1 ? 0 : ((dx !== 0 && actualDx !== 0) ? Math.round(errX * (dx / actualDx) * 100) / 100 : errX);
+        var fixY = Math.abs(errY) <= 1 ? 0 : ((dy !== 0 && actualDy !== 0) ? Math.round(errY * (dy / actualDy) * 100) / 100 : errY);
         if (fixX === 0 && fixY === 0) break;
         before = after;
         dx = fixX;
@@ -2175,32 +2193,50 @@ Studio._translateLayerExactPx = function (layer, dx, dy) {
 
 Studio._rectsMatch = function (a, b, tol) {
     if (!a || !b) return false;
-    var t = tol || 1;
+    var t = (tol === undefined || tol === null) ? 1 : tol;
     return Math.abs(a.left - b.left) <= t &&
         Math.abs(a.top - b.top) <= t &&
         Math.abs(a.right - b.right) <= t &&
         Math.abs(a.bottom - b.bottom) <= t;
 };
 
+Studio._isLayerInsideContainer = function (child, container) {
+    if (!child || !container || !child.parent) return true;
+    if (child.parent === container) return true;
+    if (container.id !== undefined && child.parent.id !== undefined) {
+        return Number(child.parent.id) === Number(container.id);
+    }
+    return false;
+};
+
 Studio._moveLayerIntoContainerTop = function (destContainer, targetLayer) {
     if (!destContainer || !targetLayer || typeof targetLayer.move !== 'function') return;
     var placeBefore = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEBEFORE) ? ElementPlacement.PLACEBEFORE : 'before';
+    var placeInside = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEATBEGINNING) ? ElementPlacement.PLACEATBEGINNING : 'beginning';
     if (destContainer.artLayers && typeof destContainer.artLayers.add === 'function') {
         var dummy = null;
         try { dummy = destContainer.artLayers.add(); } catch (_) { dummy = null; }
         if (dummy && typeof dummy.remove === 'function') {
-            try { targetLayer.move(dummy, placeBefore); }
-            finally { try { dummy.remove(); } catch (_) {} }
-            return;
+            var dummyInDest = Studio._isLayerInsideContainer(dummy, destContainer);
+            if (!dummyInDest && typeof dummy.move === 'function') {
+                try { dummy.move(destContainer, placeInside); } catch (_) {}
+                dummyInDest = Studio._isLayerInsideContainer(dummy, destContainer);
+            }
+            if (dummyInDest) {
+                try { targetLayer.move(dummy, placeBefore); }
+                finally { try { dummy.remove(); } catch (_) {} }
+                return;
+            }
+            try { dummy.remove(); } catch (_) {}
         }
     }
-    var placeInside = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEATBEGINNING) ? ElementPlacement.PLACEATBEGINNING : 'beginning';
     targetLayer.move(destContainer, placeInside);
 };
 
-Studio._moveChildrenIntoContainer = function (srcContainer, destContainer) {
+Studio._moveChildrenIntoContainer = function (srcContainer, destContainer, removeEmptySrc) {
     if (!srcContainer || !destContainer || !srcContainer.layers) return;
     var placeBefore = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEBEFORE) ? ElementPlacement.PLACEBEFORE : 'before';
+    var placeInside = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEATBEGINNING) ? ElementPlacement.PLACEATBEGINNING : 'beginning';
     // PS CC 2018 对空画板直接用 PLACEATBEGINNING / INSIDE 会错位或抛 Illegal Argument，
     // 统一在目标容器内建临时占位层并按首层 PLACEBEFORE 依次移入，可兼容 CC 2015~2025 且严格保持原堆叠顺序
     if (destContainer.artLayers && typeof destContainer.artLayers.add === 'function') {
@@ -2211,25 +2247,37 @@ Studio._moveChildrenIntoContainer = function (srcContainer, destContainer) {
             dummy = null;
         }
         if (dummy && typeof dummy.remove === 'function') {
-            try {
-                var guard = srcContainer.layers.length + 8;
-                while (srcContainer.layers.length > 0 && guard-- > 0) {
-                    var head = srcContainer.layers[0];
-                    if (!head || typeof head.move !== 'function') break;
-                    head.move(dummy, placeBefore);
-                }
-            } finally {
-                try { dummy.remove(); } catch (_) {}
+            var dummyInDest = Studio._isLayerInsideContainer(dummy, destContainer);
+            if (!dummyInDest && typeof dummy.move === 'function') {
+                try { dummy.move(destContainer, placeInside); } catch (_) {}
+                dummyInDest = Studio._isLayerInsideContainer(dummy, destContainer);
             }
-            return;
+            if (dummyInDest) {
+                try {
+                    var guard = srcContainer.layers.length + 8;
+                    while (srcContainer.layers.length > 0 && guard-- > 0) {
+                        var head = srcContainer.layers[0];
+                        if (!head || typeof head.move !== 'function') break;
+                        head.move(dummy, placeBefore);
+                    }
+                } finally {
+                    // ungroup 时必须在 dummy.remove() 之前先销毁已清空的原画板：
+                    // PS CC 2018 删除普通组内的 dummy 会触发自动嵌套重算，把同位置的底层图从组里吸回尚未删除的空画板
+                    if (removeEmptySrc && (!srcContainer.layers || srcContainer.layers.length === 0)) {
+                        try { srcContainer.remove(); } catch (_) {}
+                    }
+                    try { dummy.remove(); } catch (_) {}
+                }
+                return;
+            }
+            try { dummy.remove(); } catch (_) {}
         }
     }
-    var placement = (typeof ElementPlacement !== 'undefined' && ElementPlacement.PLACEATBEGINNING) ? ElementPlacement.PLACEATBEGINNING : 'beginning';
     var fallbackGuard = srcContainer.layers.length + 8;
     while (srcContainer.layers.length > 0 && fallbackGuard-- > 0) {
         var last = srcContainer.layers[srcContainer.layers.length - 1];
         if (!last || typeof last.move !== 'function') break;
-        last.move(destContainer, placement);
+        last.move(destContainer, placeInside);
     }
 };
 
@@ -2623,8 +2671,13 @@ Studio._applyPendingArtboards = function () {
             var pct = pre.scale * 100;
             preLayer.resize(pct, pct, typeof AnchorPosition !== 'undefined' ? AnchorPosition.MIDDLECENTER : undefined);
         }
+        var preStartBounds = Studio._boundsRectOf(preLayer) || pre.srcRect;
         if (pre.contentOffset.dx !== 0 || pre.contentOffset.dy !== 0) {
             Studio._translateLayerExactPx(preLayer, pre.contentOffset.dx, pre.contentOffset.dy);
+        }
+        if (preStartBounds) {
+            pre._expectedLeft = preStartBounds.left + pre.contentOffset.dx;
+            pre._expectedTop = preStartBounds.top + pre.contentOffset.dy;
         }
     }
 
@@ -2636,20 +2689,65 @@ Studio._applyPendingArtboards = function () {
 
         if (it.op === 'convert') {
             if (typeof executeAction === 'function' && typeof ActionDescriptor === 'function' && typeof stringIDToTypeID === 'function') {
-                // convert 阶段二：内容已在 targetRect 内就位，在 targetRect 建空画板并用占位法移入子层；绝不再平移 newAb 或再调 AM move
+                // 阶段二前再复核松散组坐标，防止 PS 建首张画板/扩画布时顺带位移后续松散组导致移入时被自动嵌套踢出
+                if (it._expectedLeft !== undefined && it._expectedTop !== undefined) {
+                    var curPreBounds = Studio._boundsRectOf(layer);
+                    if (curPreBounds) {
+                        var driftX = it._expectedLeft - curPreBounds.left;
+                        var driftY = it._expectedTop - curPreBounds.top;
+                        if (Math.abs(driftX) > 2 || Math.abs(driftY) > 2) {
+                            Studio._translateLayerExactPx(layer, driftX, driftY);
+                        }
+                    }
+                }
+                // convert 阶段二：先建画板并立即按原组邻位串联落位，再移入已就位的子层；绝不在顶层(index 0)先搬子层再长距离拖动满画板
                 Studio._selectLayerById(doc, it.id);
                 Studio._createArtboardDesc(it.targetRect, it.newName, it.bg);
                 var newAb = doc.activeLayer;
                 if (newAb && newAb !== layer) {
-                    Studio._moveChildrenIntoContainer(layer, newAb);
-                    // 将非空新画板排回原组相邻位置并按批处理顺序串联
+                    if (newAb.id !== undefined) {
+                        var abRectNow = Studio._artboardRectOf(newAb);
+                        if (!Studio._rectsMatch(abRectNow, it.targetRect, 1)) {
+                            Studio._selectLayerById(doc, newAb.id);
+                            Studio._editArtboardProps(it.targetRect, it.bg, true);
+                        }
+                    }
+                    if (it.newName && newAb.name !== it.newName) {
+                        try {
+                            if (newAb.id !== undefined) Studio._renameLayerItem({ id: newAb.id, ref: newAb, name: it.newName });
+                            else newAb.name = it.newName;
+                        } catch (_) {}
+                    }
                     if (typeof newAb.move === 'function') {
                         try {
                             if (prevAb) newAb.move(prevAb, placeAfter);
                             else newAb.move(layer, placeBefore);
                         } catch (_) {}
                     }
-                    try { layer.remove(); } catch (_) {}
+                    if (it._expectedLeft !== undefined && it._expectedTop !== undefined) {
+                        var curPreBounds2 = Studio._boundsRectOf(layer);
+                        if (curPreBounds2) {
+                            var driftX2 = it._expectedLeft - curPreBounds2.left;
+                            var driftY2 = it._expectedTop - curPreBounds2.top;
+                            if (Math.abs(driftX2) > 2 || Math.abs(driftY2) > 2) {
+                                Studio._translateLayerExactPx(layer, driftX2, driftY2);
+                            }
+                        }
+                    }
+                    if (newAb.id !== undefined) {
+                        try { Studio._selectLayerById(doc, newAb.id); } catch (_) {}
+                    }
+                    Studio._moveChildrenIntoContainer(layer, newAb);
+                    if (newAb.id !== undefined) {
+                        var abRectAfterMove = Studio._artboardRectOf(newAb);
+                        if (!Studio._rectsMatch(abRectAfterMove, it.targetRect, 1)) {
+                            Studio._selectLayerById(doc, newAb.id);
+                            Studio._editArtboardProps(it.targetRect, null, false);
+                        }
+                    }
+                    if (!layer.layers || layer.layers.length === 0) {
+                        try { layer.remove(); } catch (_) {}
+                    }
                     prevAb = newAb;
                     if (newAb.id !== undefined) resultContainerIds.push(newAb.id);
                 } else {
@@ -2670,9 +2768,10 @@ Studio._applyPendingArtboards = function () {
                 Studio._translateLayerPx(layer, it.contentOffset.dx, it.contentOffset.dy);
             }
             if (typeof executeAction === 'function' && typeof stringIDToTypeID === 'function') {
-                // CC 2018 对画板调用 DOM translate() 只移动子层不更新画板框；若 _artboardRectOf 未匹配 targetRect 则补调 editArtboardProps 锁定目标框
+                // CC 2018 对画板调用 DOM translate() 只移动子层不更新画板框（或带 ±1px 舍入误差导致下次宽高变 401px）；
+                // 必须以 tol=0 精确比对 _artboardRectOf，差 1px 即补调 _editArtboardProps 锁回目标框
                 var curArrRect = Studio._artboardRectOf(layer);
-                if (!Studio._rectsMatch(curArrRect, it.targetRect, 1)) {
+                if (!Studio._rectsMatch(curArrRect, it.targetRect, 0)) {
                     Studio._selectLayerById(doc, it.id);
                     Studio._editArtboardProps(it.targetRect, null, false);
                 }
@@ -2714,12 +2813,14 @@ Studio._applyPendingArtboards = function () {
         } else if (it.op === 'ungroup') {
             if (doc.layerSets && typeof doc.layerSets.add === 'function') {
                 var grp = doc.layerSets.add();
-                grp.name = it.oldName;
-                Studio._moveChildrenIntoContainer(layer, grp);
+                Studio._renameLayerItem({ id: grp.id, ref: grp, name: it.oldName });
                 if (typeof grp.move === 'function') {
                     try { grp.move(layer, placeBefore); } catch (_) {}
                 }
-                try { layer.remove(); } catch (_) {}
+                Studio._moveChildrenIntoContainer(layer, grp, true);
+                if (!layer.layers || layer.layers.length === 0) {
+                    try { layer.remove(); } catch (_) {}
+                }
                 if (grp && grp.id !== undefined) resultContainerIds.push(grp.id);
             } else {
                 layer.artboardEnabled = false;
@@ -3865,7 +3966,7 @@ Studio._applyPendingLayerCopies = function () {
                 Studio._convertNestedSmartObjects(doc, dup);
             }
             if (cp.dx !== 0 || cp.dy !== 0) {
-                Studio._translateLayerPx(dup, cp.dx, cp.dy);
+                Studio._translateLayerExactPx(dup, cp.dx, cp.dy);
             }
             if (typeof dup.move === 'function') {
                 if (prevDup) dup.move(prevDup, placeAfter);
